@@ -1,0 +1,6 @@
+# 启程 · 学业规划助手
+#
+# 当前版本 server.py 只使用 Python 标准库，无第三方依赖，装好 Python 3.10+ 即可运行。
+#
+# 以后新增依赖请写在这里，然后执行：
+#   .venv\Scripts\pip install -r requirements.txt

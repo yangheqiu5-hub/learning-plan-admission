@@ -1,0 +1,1149 @@
+# -*- coding: utf-8 -*-
+"""
+启程 · 学业规划助手 —— 本地中转服务
+零第三方依赖，仅用 Python 标准库。
+职责：
+  1. 静态托管 index.html（同源，避免 CORS 与 key 泄漏）
+  2. 转发 OpenAI 兼容接口的流式对话
+  3. 代理本地 RAG 检索（可配置请求体 / 响应字段映射）
+  4. 规则层：专家路由、槽位判定、时效校验闸门、依据链
+  5. 档案与会话持久化（data/*.json）
+未配置 llm / rag 时自动降级为 mock 模式，保证离线也能完整体验。
+"""
+import json
+import os
+import re
+import shutil
+import sys
+import time
+import threading
+import urllib.error
+import urllib.request
+import webbrowser
+from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
+
+ROOT = os.path.dirname(os.path.abspath(__file__))
+DATA = os.path.join(ROOT, "data")
+CONFIG_PATH = os.path.join(ROOT, "config.json")
+CONFIG_EXAMPLE = os.path.join(ROOT, "config.example.json")
+PROFILE_PATH = os.path.join(DATA, "profile.json")
+SESSION_PATH = os.path.join(DATA, "sessions.json")
+
+os.makedirs(DATA, exist_ok=True)
+
+FAST = os.environ.get("QC_FAST") == "1"
+
+MIME = {
+    ".html": "text/html; charset=utf-8",
+    ".js": "application/javascript; charset=utf-8",
+    ".css": "text/css; charset=utf-8",
+    ".json": "application/json; charset=utf-8",
+    ".svg": "image/svg+xml",
+    ".png": "image/png",
+    ".ico": "image/x-icon",
+}
+
+
+# ---------------------------------------------------------------- 配置与存储
+def ensure_config():
+    """首次运行时从模板生成 config.json（模板不含密钥）。"""
+    if os.path.exists(CONFIG_PATH):
+        return
+    if os.path.exists(CONFIG_EXAMPLE):
+        shutil.copyfile(CONFIG_EXAMPLE, CONFIG_PATH)
+        print("[config] 已从 config.example.json 生成 config.json，请填入 llm.api_key 后再使用真实模型。")
+
+
+def load_config():
+    path = CONFIG_PATH if os.path.exists(CONFIG_PATH) else CONFIG_EXAMPLE
+    with open(path, encoding="utf-8") as f:
+        return json.load(f)
+
+
+def read_json(path, default):
+    if not os.path.exists(path):
+        return default
+    try:
+        with open(path, encoding="utf-8") as f:
+            return json.load(f)
+    except Exception:
+        return default
+
+
+def write_json(path, obj):
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(obj, f, ensure_ascii=False, indent=2)
+    os.replace(tmp, path)
+
+
+def active_child(profile):
+    kids = profile.get("children") or []
+    if not kids:
+        return {}
+    aid = profile.get("activeId")
+    for k in kids:
+        if k.get("id") == aid:
+            return k
+    return kids[0]
+
+
+def loc_of(child):
+    """province/city 同名（直辖市）时去重，输出到区县级。"""
+    parts = []
+    for k in ("province", "city", "district"):
+        v = (child.get(k) or "").strip()
+        if v and v not in parts:
+            parts.append(v)
+    return "".join(parts)
+
+
+def child_brief(child):
+    if not child:
+        return "未填写档案"
+    parts = []
+    if child.get("grade"):
+        parts.append(child["grade"])
+    loc = loc_of(child)
+    if loc:
+        parts.append(loc)
+    if child.get("name"):
+        parts.insert(0, child["name"])
+    return "｜".join(parts) if parts else "档案待完善"
+
+
+# ---------------------------------------------------------------- 模型调用
+def llm_ready(cfg):
+    llm = cfg.get("llm", {})
+    return bool(llm.get("enabled") and llm.get("api_key") and llm.get("base_url"))
+
+
+def llm_request(cfg, messages, stream=False, max_tokens=None, temperature=None, timeout=None):
+    llm = cfg["llm"]
+    url = llm["base_url"].rstrip("/") + "/chat/completions"
+    body = {
+        "model": llm["model"],
+        "messages": messages,
+        "temperature": llm.get("temperature", 0.5) if temperature is None else temperature,
+        "max_tokens": max_tokens or llm.get("max_tokens", 2000),
+        "stream": stream,
+    }
+    req = urllib.request.Request(
+        url,
+        data=json.dumps(body, ensure_ascii=False).encode("utf-8"),
+        headers={
+            "Content-Type": "application/json",
+            "Authorization": "Bearer " + llm["api_key"],
+            "Accept": "text/event-stream" if stream else "application/json",
+        },
+        method="POST",
+    )
+    return urllib.request.urlopen(req, timeout=timeout or llm.get("timeout", 180))
+
+
+def llm_stream_iter(cfg, messages):
+    """逐块产出模型增量文本。"""
+    resp = llm_request(cfg, messages, stream=True)
+    try:
+        for raw in resp:
+            line = raw.decode("utf-8", "ignore").strip()
+            if not line or not line.startswith("data:"):
+                continue
+            payload = line[5:].strip()
+            if payload == "[DONE]":
+                break
+            try:
+                obj = json.loads(payload)
+                delta = obj.get("choices", [{}])[0].get("delta", {})
+                piece = delta.get("content") or ""
+            except Exception:
+                continue
+            if piece:
+                yield piece
+    finally:
+        resp.close()
+
+
+def llm_complete(cfg, messages, max_tokens=1200, temperature=0.3, timeout=None):
+    resp = llm_request(cfg, messages, stream=False, max_tokens=max_tokens, temperature=temperature, timeout=timeout)
+    try:
+        obj = json.loads(resp.read().decode("utf-8", "ignore"))
+        return obj.get("choices", [{}])[0].get("message", {}).get("content", "") or ""
+    finally:
+        resp.close()
+
+
+# ---------------------------------------------------------------- 路由
+def route_agent(question, cfg):
+    agents = cfg["routing"]["agents"]
+    best_agent, best_kw, best_len = None, None, 0
+    for a in agents:
+        for kw in a.get("keywords", []):
+            if kw and kw in question and len(kw) > best_len:
+                best_agent, best_kw, best_len = a, kw, len(kw)
+    if best_agent:
+        return best_agent, "rule", "词根命中「%s」" % best_kw
+
+    if llm_ready(cfg):
+        try:
+            catalog = "\n".join(
+                "- %s：%s" % (a["id"], a["persona"]) for a in agents if a["id"] != "general"
+            )
+            out = llm_complete(
+                cfg,
+                [
+                    {
+                        "role": "system",
+                        "content": "你是意图分类器。只输出 JSON，不要解释。可选值见列表，无法归类输出 general。",
+                    },
+                    {
+                        "role": "user",
+                        "content": "可选领域：\n%s\n\n用户问题：%s\n\n输出格式：{\"agent\":\"learning\"}" % (catalog, question),
+                    },
+                ],
+                max_tokens=40,
+                temperature=0,
+                timeout=7,
+            )
+            m = re.search(r'"agent"\s*:\s*"([a-z_]+)"', out or "")
+            if m:
+                for a in agents:
+                    if a["id"] == m.group(1):
+                        return a, "model", "词根未命中，模型判定为「%s」" % a["name"]
+        except Exception as exc:
+            if type(exc).__name__ in ("timeout", "TimeoutError", "URLError"):
+                detail = "模型判定超时，落通用兜底（问题越具体越快）"
+            else:
+                detail = "模型判定失败（%s），落通用兜底" % type(exc).__name__
+        else:
+            detail = "词根未命中，模型未给出有效分类，落通用兜底"
+    else:
+        detail = "词根未命中，未接入模型，落通用兜底"
+    general = [a for a in agents if a["id"] == "general"][0]
+    return general, "fallback", detail
+
+
+# ---------------------------------------------------------------- 槽位判定
+SYMPTOM_WORDS = ["粗心", "走神", "坐不住", "拖拉", "磨蹭", "慢", "做错", "不愿", "不想", "注意力", "记不住", "读不懂", "偏科", "厌学", "哭"]
+DETAIL_WORDS = ["数学", "语文", "英语", "物理", "化学", "上课", "考试", "测验", "背诵", "阅读", "写字", "老师", "同学", "每天", "每周", "每次", "分钟", "小时", "一年级", "二年级", "三年级", "四年级", "五年级", "六年级", "初一", "初二", "初三", "高一", "高二", "高三", "成绩", "分数", "错题"]
+DURATION_WORDS = ["两周", "一个月", "半年", "一年", "很久", "一直", "从小学", "开学", "最近", "上次"]
+CITY_WORDS = ["北京", "上海", "天津", "重庆", "广州", "深圳", "杭州", "南京", "苏州", "成都", "武汉", "西安", "济南", "青岛", "郑州", "长沙", "合肥", "福州", "厦门", "宁波", "无锡", "石家庄", "太原", "沈阳", "大连", "长春", "哈尔滨", "南昌", "昆明", "贵阳", "南宁", "海口", "兰州", "银川", "西宁", "乌鲁木齐", "呼和浩特"]
+
+
+def guess_grade(text):
+    m = re.search(r"(小学)?([一二三四五六1-6])年级", text)
+    if m:
+        n = m.group(2)
+        return "小学" + n + "年级" if n in "123456" else n + "年级"
+    m = re.search(r"(初|高)([一二三1-3])", text)
+    if m:
+        return m.group(1) + "中" + m.group(2) + "年级"
+    return None
+
+
+def slot_value(slot, question, child):
+    """返回 (值, 来源)。来源：input / profile"""
+    key = slot["key"]
+    opts = slot.get("options") or []
+
+    def pick_from_options():
+        hits = [o for o in opts if o and o.replace(" ", "") in question.replace(" ", "")]
+        return hits[0] if hits else None
+
+    if key == "behavior":
+        # 既要有症状描述，也要有具体信息（学科/场景/频次/时长），否则视为笼统 → 追问
+        if len(question) >= 12 and any(w in question for w in SYMPTOM_WORDS) and any(w in question for w in DETAIL_WORDS):
+            return question.strip(), "input"
+        return None, None
+    if key == "duration":
+        hit = [w for w in DURATION_WORDS if w in question]
+        return (hit[0], "input") if hit else (None, None)
+    if key == "target_year":
+        m = re.search(r"(20\d{2})\s*年", question)
+        return ("%s 年" % m.group(1), "input") if m else (None, None)
+    if key == "district":
+        m = re.search(r"([\u4e00-\u9fa5]{2,8}(?:区|县))", question)
+        if m:
+            return m.group(1), "input"
+        city_hit = next((c for c in CITY_WORDS if c in question), None)
+        if city_hit:
+            # 只说了城市：档案同城有区县就静默补全，否则追问到区县级
+            if child.get("district") and city_hit[:2] in ((child.get("city") or "") + (child.get("province") or "")):
+                return city_hit + child["district"], "profile"
+            return None, None
+        if child.get("district") and child.get("city"):
+            return loc_of(child), "profile"
+        return None, None
+    picked = pick_from_options()
+    if picked:
+        return picked, "input"
+    mapped = {
+        "interest": child.get("interest"),
+        "direction": child.get("direction"),
+        "country": child.get("country"),
+    }.get(key)
+    if mapped:
+        return mapped, "profile"
+    return None, None
+
+
+def judge_slots(agent, question, child):
+    slots, missing, trace = {}, [], []
+    for s in agent.get("slots", []):
+        val, src = slot_value(s, question, child)
+        if val:
+            slots[s["key"]] = val
+            trace.append({"code": "S-02", "text": "槽位「%s」已取得（%s）" % (s["label"], "用户输入" if src == "input" else "档案静默取值")})
+        elif s.get("required"):
+            missing.append(s)
+            trace.append({"code": "S-02", "text": "槽位「%s」缺失，档案无此项 → 下发澄清表单" % s["label"]})
+        else:
+            trace.append({"code": "S-02", "text": "槽位「%s」缺失但非必需，不打断作答" % s["label"]})
+    return slots, missing, trace
+
+
+# ---------------------------------------------------------------- RAG
+def fill_tpl(obj, q):
+    if isinstance(obj, str):
+        return obj.replace("{query}", q)
+    if isinstance(obj, list):
+        return [fill_tpl(x, q) for x in obj]
+    if isinstance(obj, dict):
+        return {k: fill_tpl(v, q) for k, v in obj.items()}
+    return obj
+
+
+def get_path(obj, path):
+    if not path:
+        return None
+    cur = obj
+    for p in str(path).split("."):
+        if isinstance(cur, dict):
+            cur = cur.get(p)
+        elif isinstance(cur, list) and p.isdigit():
+            idx = int(p)
+            cur = cur[idx] if idx < len(cur) else None
+        else:
+            return None
+    return cur
+
+
+def first_list(obj, depth=0):
+    if depth > 4:
+        return None
+    if isinstance(obj, list):
+        return obj
+    if isinstance(obj, dict):
+        for v in obj.values():
+            found = first_list(v, depth + 1)
+            if found is not None:
+                return found
+    return None
+
+
+def normalize_items(items, field_map):
+    out = []
+    for i, it in enumerate(items[:8]):
+        if isinstance(it, dict):
+            def g(k):
+                v = it.get(field_map.get(k) or k)
+                return v
+
+            content = g("content") or g("text") or g("chunk") or ""
+            out.append({
+                "id": i + 1,
+                "title": str(g("title") or g("name") or "片段 %d" % (i + 1)),
+                "content": str(content)[:800],
+                "source": str(g("source") or g("url") or g("file") or ""),
+                "year": str(g("year") or "")[:4],
+                "publish_date": str(g("publish_date") or g("date") or ""),
+                "org": str(g("org") or g("publisher") or ""),
+                "doc_no": str(g("doc_no") or g("code") or ""),
+            })
+        else:
+            out.append({"id": i + 1, "title": "片段 %d" % (i + 1), "content": str(it)[:900], "source": "", "year": "", "publish_date": "", "org": "", "doc_no": ""})
+    return out
+
+
+def mock_evidence(question):
+    if any(w in question for w in ["入学", "升学", "派位", "政策", "学区", "划片", "小升初", "摇号", "招生"]):
+        return [
+            {
+                "id": 1,
+                "title": "北京市义务教育阶段入学工作意见（2026）",
+                "content": "2026 年北京市义务教育阶段入学继续实行免试就近入学。小学入学按登记入学为主、单校划片与多校划片相结合；初中入学采取登记入学、对口直升、派位入学等方式。非本市户籍适龄儿童少年入学，其父母或其他法定监护人须持在京务工就业材料、在京实际住所居住材料、全家户口簿、北京市居住证，到居住地所在街道办事处或乡镇人民政府参加入学资格审核，通过后进入入学程序。信息采集时间为当年 5 月 6 日至 5 月 31 日。",
+                "source": "mock://jw.beijing.gov.cn",
+                "year": "2026",
+                "publish_date": "2026-04-18",
+                "org": "北京市教育委员会",
+                "doc_no": "京教基二〔2026〕3 号",
+            },
+            {
+                "id": 2,
+                "title": "海淀区 2026 年初中入学工作实施细则",
+                "content": "海淀区 2026 年初中入学坚持免试就近原则。登记入学与派位入学相结合：符合条件的小学毕业生可填报登记入学意向，报名人数超过招生计划的，以派位方式录取。具有海淀区学籍的小学毕业生，按学籍所在片区参加派位；跨区回海淀升学的，需在规定时间内办理回区手续。公办寄宿学校招生计划较上年压减，民办学校与公办学校同步招生、同步录取。",
+                "source": "mock://hd.bjedu.cn",
+                "year": "2026",
+                "publish_date": "2026-05-09",
+                "org": "海淀区教育委员会",
+                "doc_no": "海教发〔2026〕11 号",
+            },
+            {
+                "id": 3,
+                "title": "义务教育入学常见问题（2025 年版）",
+                "content": "关于非本市户籍儿童入学：需提供的材料包括务工就业材料、实际住所居住材料、全家户口簿、北京市居住证。各区对社保缴纳年限、居住年限的要求不完全一致，以各区细则为准。回户籍地入学需在户籍所在区县办理，具体流程咨询当地教育行政部门。",
+                "source": "mock://jw.beijing.gov.cn/faq",
+                "year": "2025",
+                "publish_date": "2025-04-20",
+                "org": "北京市教育委员会",
+                "doc_no": "",
+            },
+        ]
+    if any(w in question for w in ["特长", "竞赛", "白名单", "编程", "信息学", "机器人", "科技"]):
+        return [
+            {
+                "id": 1,
+                "title": "2026 年面向中小学生的全国性竞赛活动名单（白名单）解读",
+                "content": "白名单赛事每年由教育部公布，2026 年名单共 39 项。与科技特长相关的包括全国青少年科技创新大赛、全国中小学信息技术创新与实践大赛、世界机器人大赛青少年组等。白名单赛事结果不作为中小学招生入学依据，但可作为学生综合素质评价的材料。参赛应以兴趣与能力发展为目的，不宜以升学加分为唯一目标。",
+                "source": "mock://moe.gov.cn",
+                "year": "2026",
+                "publish_date": "2026-02-26",
+                "org": "教育部",
+                "doc_no": "",
+            },
+            {
+                "id": 2,
+                "title": "科技特长生的培养节奏：从兴趣到竞赛的三年路径",
+                "content": "小学阶段以兴趣启蒙与基础工具为主，建议每周固定 2—3 小时的项目式练习；进入初中后可按「一项主攻 + 一项辅助」收敛，主攻方向应能持续产出作品或参赛记录。信息学方向需注意：入门以逻辑与算法思维为主，不建议过早追求难度；一般建议在掌握一门语言基础后，再进入算法训练。",
+                "source": "mock://internal/curriculum",
+                "year": "",
+                "publish_date": "2026-06-11",
+                "org": "启程教研",
+                "doc_no": "",
+            },
+        ]
+    if any(w in question for w in ["留学", "出国", "国际", "雅思", "托福"]):
+        return [
+            {
+                "id": 1,
+                "title": "主流留学目的地本科申请要素对比",
+                "content": "美国本科申请为综合评估，核心要素包括高中成绩单（GPA）、语言成绩、标化考试（部分学校可选）、课外活动与文书。英国本科通过 UCAS 申请，更看重学术成绩与专业相关度，通常需要预科或 A-Level/IB 成绩。加拿大与澳大利亚对高考成绩的接受度较高，部分院校可用高考成绩直接申请。各国签证与资金证明要求不同，需提前 12—18 个月规划。",
+                "source": "mock://internal/abroad",
+                "year": "2026",
+                "publish_date": "2026-03-02",
+                "org": "启程教研",
+                "doc_no": "",
+            }
+        ]
+    return [
+        {
+            "id": 1,
+            "title": "小学中年级注意力发展的年龄特点",
+            "content": "8—10 岁儿童的持续注意力时长通常在 20—25 分钟左右，超过这个时长出现走神属于正常生理现象，不等于注意力缺陷。判断是否需要专业评估，关键看两点：是否只在特定场景（如写作业）出现，而在感兴趣的活动（如搭积木、看课外书）中能持续投入；以及是否持续半年以上并影响学业与社交。",
+            "source": "mock://internal/dev-psych",
+            "year": "2025",
+            "publish_date": "2025-09-15",
+            "org": "启程教研",
+            "doc_no": "",
+        },
+        {
+            "id": 2,
+            "title": "作业拖拉的常见成因与分段干预",
+            "content": "作业拖拉通常不是态度问题，常见成因包括：任务启动困难（不知道从哪开始）、任务颗粒度过大（一项作业看起来像一座山）、时间感缺失（对 30 分钟有多长没有概念）、以及完成后被追加任务（做得快反而被加练）。干预上优先做任务切分与启动动作设计，其次才是时间管理工具。",
+            "source": "mock://internal/learning",
+            "year": "",
+            "publish_date": "2026-01-08",
+            "org": "启程教研",
+            "doc_no": "",
+        },
+        {
+            "id": 3,
+            "title": "错题归类的四象限方法",
+            "content": "把错题按「会不会」和「细不细」两个维度分成四类：会而错（熟练度与检查习惯问题）、不会但看得懂（理解不牢）、完全不会（知识缺口）、看不懂题（阅读与审题问题）。四类对应完全不同的干预动作，混在一起刷题效率最低。建议每周固定一次 20 分钟的归类，只归类不讲题。",
+            "source": "mock://internal/method",
+            "year": "",
+            "publish_date": "2025-11-20",
+            "org": "启程教研",
+            "doc_no": "",
+        },
+    ]
+
+
+def rag_search(question, cfg):
+    rag = cfg.get("rag", {})
+    if not rag.get("enabled") or not rag.get("url"):
+        return mock_evidence(question), "mock"
+    try:
+        body = json.dumps(fill_tpl(rag.get("request_template") or {"query": "{query}"}, question), ensure_ascii=False).encode("utf-8")
+        headers = {"Content-Type": "application/json"}
+        headers.update(rag.get("headers") or {})
+        req = urllib.request.Request(rag["url"], data=body, headers=headers, method=rag.get("method", "POST"))
+        with urllib.request.urlopen(req, timeout=rag.get("timeout", 30)) as resp:
+            raw = json.loads(resp.read().decode("utf-8", "ignore"))
+        arr = get_path(raw, rag.get("response_path")) if rag.get("response_path") else None
+        if not isinstance(arr, list):
+            arr = first_list(raw) or []
+        return normalize_items(arr, rag.get("field_map") or {}), "rag"
+    except Exception as exc:
+        sys.stderr.write("[rag] 调用失败：%s\n" % exc)
+        return mock_evidence(question), "mock-fallback"
+
+
+# ---------------------------------------------------------------- 时效闸门
+POLICY_WORDS = ["入学", "升学", "政策", "派位", "学区", "划片", "招生", "报名", "录取", "摇号", "中考", "小升初", "选科", "志愿"]
+
+
+def validity_gate(question, evidence):
+    target = None
+    m = re.search(r"(20\d{2})\s*年", question)
+    if m:
+        target = int(m.group(1))
+    years = []
+    for e in evidence:
+        y = e.get("year") or ""
+        y = re.sub(r"\D", "", str(y))[:4]
+        if not y:
+            mm = re.search(r"(20\d{2})\s*年", e.get("content", ""))
+            y = mm.group(1) if mm else ""
+        if y:
+            years.append(int(y))
+    is_policy = any(w in question for w in POLICY_WORDS)
+    if not is_policy:
+        return {"status": "skip", "target": target, "years": sorted(set(years)), "is_policy": False}
+    if not target:
+        return {"status": "no-target", "target": None, "years": sorted(set(years)), "is_policy": True}
+    if not years:
+        return {"status": "unknown", "target": target, "years": [], "is_policy": True}
+    newest = max(years)
+    if target in years:
+        return {"status": "pass", "target": target, "years": sorted(set(years)), "is_policy": True}
+    if target > newest:
+        return {"status": "blocked", "target": target, "newest": newest, "years": sorted(set(years)), "is_policy": True}
+    return {"status": "partial", "target": target, "newest": newest, "years": sorted(set(years)), "is_policy": True}
+
+
+GATE_TEXT = {
+    "blocked": "{target} 年的政策目前还没有发布，最新可查的是 {newest} 年。下面先按 {newest} 年的口径讲清楚，等正式文件出来再对一遍差异。",
+    "unknown": "检索到的资料没有标注发布年份，无法做时效校验，下面的内容请以官方文件为准。",
+    "partial": "目标年份是 {target} 年，检索资料最新到 {newest} 年，可能有未覆盖的年度调整。",
+}
+
+
+# ---------------------------------------------------------------- 提示词
+def disclaimer_for(question, agent):
+    if any(w in question for w in ["多动症", "自闭", "抑郁", "焦虑", "诊断", "吃药", "抽动", "智力"]):
+        return "MEDICAL"
+    if agent["id"] == "admission" or any(w in question for w in POLICY_WORDS):
+        return "POLICY"
+    return "GENERAL"
+
+
+DISCLAIMER_TEXT = {
+    "MEDICAL": "以上内容不构成任何诊断或医疗建议。是否需要评估必须由医生判断，请前往正规医院儿童心理科或儿童保健科就诊。",
+    "POLICY": "政策具有时效性与区域差异，具体以当年当地教育行政部门发布的正式文件为准。",
+    "GENERAL": "以上为通用建议，不构成决策依据，请结合孩子实际情况调整。",
+}
+
+
+def build_messages(question, agent, child, slots, evidence, gate, kind):
+    slot_lines = "\n".join("- %s：%s" % (k, v) for k, v in slots.items()) or "- 无额外补充信息"
+    ev_lines = []
+    for e in evidence:
+        meta = "；".join([x for x in [e.get("org"), e.get("doc_no"), (e.get("publish_date") or "")] if x])
+        ev_lines.append("[%d] %s%s\n%s" % (e["id"], e["title"], ("（%s）" % meta) if meta else "", e["content"]))
+    ev_block = "\n\n".join(ev_lines) or "（无检索结果）"
+
+    gate_rule = ""
+    if gate.get("status") == "blocked":
+        gate_rule = (
+            "\n【时效硬约束】用户询问 %s 年政策，但检索资料最新只到 %s 年。你必须："
+            "①开头明确说明 %s 年政策尚未发布；②只以 %s 年政策口径陈述，且每处都注明是 %s 年；"
+            "③禁止把旧年份内容改标为新年度；④禁止编造人数、比例、文号等精确数字。\n"
+            % (gate.get("target"), gate.get("newest"), gate.get("target"), gate.get("newest"), gate.get("newest"))
+        )
+
+    medical_rule = ""
+    if kind == "MEDICAL":
+        medical_rule = (
+            "\n【医疗边界】不得给出任何诊断倾向或用药建议。按此结构回答：先降温（不要急着贴标签）→"
+            "非医学分流（睡眠/视力/任务难度/运动量）→ 鉴别指标（是否只在特定场景、是否持续半年以上）→"
+            "明确转介并指定科室 → 说明就诊前可以准备什么。必须包含「这个评估必须由医生做，我不能替您判断」。\n"
+        )
+
+    system = """你是「{name}」，负责{persona}。服务对象是中小学生家长。
+
+【写作规则】
+1. 全程称呼家长为「您」，站在家长一侧给建议，不直接对孩子说话。
+2. 只用 Markdown 二级标题（## 一、…）分章，全篇 3—4 章。**禁止使用三级标题（###）**，章内用列表和粗体组织。
+3. 每条建议必须落到可执行动作：做什么、多久一次、判断标准是什么。不要写「多鼓励」「要耐心」这类空话。
+4. 四章正文结束后，紧接着输出「## 先做一件事」：只给一个 5 分钟内能开始的动作，不超过 3 句话。
+5. 再输出「## 给您的提醒」：不超过 4 句，说明本回答的局限，并邀请家长补充关键信息。
+6. 「先做一件事」和「给您的提醒」各只出现一次，且必须排在全文最后；正文各章内**不得**再出现名为「给您的提醒」「提醒」「小结」的章节。
+7. 引用资料时在句末标注 [1][2]，编号必须对应下方参考资料；没有资料支撑的判断，明确写「这部分我没有可靠依据」，不得编造政策文号、人数、比例、排名。
+8. 不要自称 AI，不要输出免责套话以外的自我说明。
+{gate_rule}{medical_rule}
+【孩子档案】
+{brief}
+
+【本次已知信息】
+{slots}
+
+【参考资料】
+{evidence}
+""".format(
+        name=agent["name"],
+        persona=agent["persona"],
+        gate_rule=gate_rule,
+        medical_rule=medical_rule,
+        brief=json.dumps({k: v for k, v in child.items() if k not in ("id", "scores")}, ensure_ascii=False),
+        slots=slot_lines,
+        evidence=ev_block,
+    )
+    return [
+        {"role": "system", "content": system},
+        {"role": "user", "content": question},
+    ]
+
+
+# ---------------------------------------------------------------- Mock 回答
+def mock_answer(question, agent, child, slots, evidence, gate, kind):
+    grade = child.get("grade") or "小学中年级"
+    loc = loc_of(child) or "您所在区县"
+    gate_head = ""
+    if gate.get("status") == "blocked":
+        gate_head = GATE_TEXT["blocked"].format(target=gate["target"], newest=gate["newest"]) + "\n\n"
+    elif gate.get("status") == "unknown":
+        gate_head = GATE_TEXT["unknown"] + "\n\n"
+
+    if kind == "MEDICAL":
+        body = """## 一、先别急着往「多动症」上想
+
+您担心的这些表现，在{grade}这个阶段很常见。注意力本身是发育中的能力，8—10 岁孩子持续专注 20—25 分钟属于正常区间，超过这个时长开始走神，是生理现象，不是病症 [1]。
+
+真正需要区分的是「场景特异性」：如果孩子只在写作业时坐不住，而在搭积木、看课外书、拼模型时能安静投入半小时以上，那更可能是任务设计问题，而不是注意力缺陷。
+
+## 二、先排查四个非医学因素
+
+- **睡眠**：{grade}建议 9—11 小时。连续一周少于 9 小时，第二天的专注表现会明显下滑。
+- **视力**：看不清黑板或课本，孩子会用「动来动去」来回避阅读任务。半年内没查过视力，先去查一次。
+- **任务难度**：任务超出能力区间（太难或太简单）都会导致逃离行为。观察他走神前那一道题是不是卡住了。
+- **运动量**：每天户外活动不足 1 小时的孩子，静坐任务的耐受度普遍更差。
+
+## 三、两个可以自己做的鉴别指标
+
+1. 是否**只在特定场景**出现（写作业坐不住，玩喜欢的项目能坐住）——是，则偏向任务与环境因素。
+2. 是否**持续半年以上**，且同时在学业和社交两个场景都造成困难——是，则需要专业评估。
+
+## 四、什么时候去医院、挂什么科
+
+如果上面两条都指向「是」，去正规医院的**儿童心理科**或**儿童保健科**。就诊前准备好三样东西：近三个月的作业记录（含开始与结束时间）、老师反馈、家庭作息表。这个评估必须由医生做，我不能替您判断。
+
+## 先做一件事
+
+今晚记录一次作业：从坐下到第一次离开座位，用手机记下准确时间。明天同一时间再记一次。两次数据比任何描述都管用。
+
+## 给您的提醒
+
+我没有看到孩子的实际表现，以上只能帮您把问题分分类。如果您愿意补充「老师在学校有没有类似反馈」和「最近睡眠时长」，我可以把排查顺序再调准一些。"""
+        body = body.format(grade=grade)
+    elif agent["id"] == "admission":
+        body = """## 一、先确认您属于哪一类入学对象
+
+{loc}的入学流程按「户籍 + 房产 + 学籍」三条线分流，先对号入座，后面的步骤才不会走错：
+
+- **本区户籍、有房产**：按划片登记入学，材料以户口簿与房产证为主。
+- **本区户籍、无房产**（含三代同户、集体户）：多数区按户籍所在地统筹安排，需提供实际居住证明。
+- **非本区户籍、有房产**：按房产所在地登记，部分区要求社保或居住年限。
+- **非本地户籍**：需先通过入学资格审核，材料包括务工就业材料、实际住所居住材料、全家户口簿、居住证 [1]。
+
+## 二、时间节点（按往年节奏准备）
+
+| 时间 | 要做的事 |
+|---|---|
+| 4 月中下旬 | 市级入学意见发布，确认当年是否调整 |
+| 5 月上旬 | 信息采集开放，务必在窗口期内完成 [1] |
+| 5 月中下旬 | 区级细则发布，看清本区材料清单 |
+| 6 月 | 登记入学 / 派位志愿填报 |
+| 7 月上旬 | 录取结果与报到 |
+
+## 三、非本地户籍要特别留意的三件事
+
+1. **材料连续性**：社保与居住证多数区要求连续缴纳，断月可能直接失去资格，先查近 12 个月记录。
+2. **居住地与房产一致性**：实际居住地址与居住证地址不一致，是最常见的退回原因。
+3. **审核主体在街道**：资格审核由居住地街道办或乡镇政府受理，不是直接去教委 [1]。
+
+## 四、派位规则怎么理解
+
+派位不是「随机分配」，而是「先填志愿、再按志愿派位」。热门校报名人数超过计划时触发派位，所以志愿顺序本身就是策略：第一志愿冲、第二志愿稳、第三志愿保 [2]。
+
+## 先做一件事
+
+打开手机备忘录，把「户口簿首页 + 房产证 / 租房合同 + 居住证 + 近 12 个月社保记录」四样材料拍照归档，缺哪样今天就能看出来。
+
+## 给您的提醒
+
+各区细则差异很大，尤其材料年限与派位规则，需要以{loc}当年发布的细则为准。如果您告诉我具体是哪个街道、孩子当前学籍在哪个区，我可以把流程再收窄一层。"""
+        body = body.format(loc=loc)
+    elif agent["id"] == "talent":
+        body = """## 一、先分清「真特长」和「看起来像特长」
+
+判断标准只有一条：**孩子是否愿意在没有外部压力时主动做这件事**。愿意，才谈培养路径；不愿意，先做兴趣试探，不要直接进赛道。
+
+{grade}阶段可走的方向，按升学可用度排序：
+
+- **科技 / 信息学**：路径最清晰，白名单赛事可查，但需要长期投入 [1]。
+- **学科竞赛**：对天赋与训练强度要求最高，适合学有余力的孩子。
+- **艺术 / 体育**：特长招生通道在收窄，更多作为综合素质材料，不宜作为唯一升学路径。
+
+## 二、三年培养节奏（以科技方向为例）
+
+| 阶段 | 重点 | 可验证产出 |
+|---|---|---|
+| 第 1 年 | 工具与基础，每周 2—3 小时固定项目练习 | 完成 3—5 个完整小作品 |
+| 第 2 年 | 收敛到一项主攻，开始参加区级 / 市级赛事 | 1—2 次参赛记录 [2] |
+| 第 3 年 | 冲击白名单赛事，同时保证学业不塌 | 省级以上奖项或完整项目集 |
+
+## 三、关于白名单赛事，三句实话
+
+1. 白名单赛事结果**不作为**中小学招生入学依据 [1]，它的价值在综合素质评价材料与能力证明。
+2. 名单每年调整，2026 年为 39 项，报名前以当年名单为准。
+3. 只参加名单内的赛事，名单外的「国际大赛」多数是商业赛事。
+
+## 四、最常见的两个坑
+
+- **过早专精**：{grade}就锁定单一赛道，一旦兴趣转移，前期投入全部沉没。建议保留一项辅助方向。
+- **用竞赛替代学业**：特长通道的底层筛选仍然是学业底线，学业塌了，特长再强也走不通。
+
+## 先做一件事
+
+这周末让孩子自己挑一个方向，做一个 2 小时能完成的小项目（一个简单程序、一幅画、一次小实验）。观察他在过程中是否主动查资料——这是兴趣真伪最便宜的测试。
+
+## 给您的提醒
+
+特长规划高度依赖孩子的真实反馈和本地招生政策，我这里给的是通用节奏。如果您告诉我孩子目前具体在学什么、学了多久，我可以把这一年的安排排到月。"""
+        body = body.format(grade=grade)
+    elif agent["id"] == "abroad":
+        body = """## 一、先定国家，再谈规划
+
+不同国家的申请逻辑差异极大，先锁定目的地，后面的时间表才有意义 [1]：
+
+- **美国**：综合评估，GPA + 语言 + 活动 + 文书，需要长期背景积累。
+- **英国**：学术导向，看重专业相关度，通常需要 A-Level / IB 或预科。
+- **加拿大 / 澳大利亚**：对高考成绩接受度高，部分院校可凭高考直申。
+
+## 二、时间倒推（以本科入学为目标）
+
+| 阶段 | 关键动作 |
+|---|---|
+| 提前 18 个月 | 确定国家与专业方向，开始语言备考 |
+| 提前 12 个月 | 语言出分，启动背景提升（科研 / 竞赛 / 实习） |
+| 提前 9 个月 | 确定选校清单（冲刺 / 匹配 / 保底三档） |
+| 提前 6 个月 | 文书打磨、推荐人沟通、材料公证 |
+| 提前 3 个月 | 递交申请、准备面试、资金证明 |
+
+## 三、预算要按「全周期」算，不是按学费算
+
+学费之外还要算住宿、保险、机票与汇率波动。多数家庭低估 20—30%。如果预算每年在 20 万以内，英国与澳洲的部分院校会紧张，需要提前筛校。
+
+## 先做一件事
+
+今晚做一张表：目标国家 × 每年总预算 × 孩子当前语言水平。三个字段填不满，说明现在最该做的不是选校，是把语言成绩先测出来。
+
+## 给您的提醒
+
+留学政策与签证要求变化频繁，我这里给的是通用框架，具体院校要求以官网当年公告为准。如果您告诉我目标国家和孩子年级，我可以把时间表精确到月。"""
+    elif agent["id"] == "career":
+        body = """## 一、{grade}阶段的职业探索，目标不是「定职业」
+
+这个阶段真正要建立的是三件事：知道世界上有哪些工作、知道自己对哪类事情有耐心、知道自己的能力偏哪边。定具体职业太早，反而会限制选择。
+
+## 二、用「三类任务」做低成本试探
+
+让孩子各做一次，观察哪类任务他能持续投入 40 分钟以上：
+
+- **动手 / 工程类**：拆装、搭建、编程小项目。
+- **数理 / 逻辑类**：推理题、数据分析小任务。
+- **语言 / 人文类**：写作、辩论、资料整理。
+
+投入时长比「他说喜欢什么」可靠得多——孩子说喜欢，往往只是喜欢那个职业的光环。
+
+## 三、职业认知要拆到「日常」层面
+
+「医生」不是一个整体：急诊、影像、病理的日常工作完全不同。带孩子了解职业时，问三个问题：这个人一天在做什么？最难的部分是什么？什么性格的人做起来最痛苦？
+
+## 先做一件事
+
+这周找一位您身边的亲友，让孩子问他一个问题：「您工作中最无聊的部分是什么？」答案比任何职业介绍都真实。
+
+## 给您的提醒
+
+职业兴趣会随年龄大幅变化，{grade}的结论只作参考。如果您告诉我孩子平时主动花时间最多的事情，我可以把方向收窄。"""
+        body = body.format(grade=grade)
+    else:
+        body = """## 一、先把问题说清楚
+
+您的问题比较笼统，我按{grade}的普遍情况给一个通用框架，您对照着看哪一条最像。
+
+## 二、三个最常见的抓手
+
+- **任务切分**：把「写作业」拆成 3 个 15 分钟的小段，每段结束给 3 分钟自由时间 [2]。
+- **启动动作**：固定一个 30 秒的开场仪式（收桌面、摆文具、说一句「开始」），降低启动阻力。
+- **完成即结束**：做完不再追加任务，否则孩子会学会「做得快=做得更多」。
+
+## 三、一周观察法
+
+连续 5 天记录三个数据：开始时间、实际专注总时长、中断次数。一周后看趋势，不看单日。数据比印象可靠。
+
+## 先做一件事
+
+今晚只做一件事：和孩子一起把明天的作业拆成 3 段，写在便签上贴在桌前。
+
+## 给您的提醒
+
+以上是通用框架，落到您家孩子身上还需要具体信息。如果您告诉我他的年级、最让您头疼的一个具体场景，我可以把方案改得更贴合。"""
+        body = body.format(grade=grade)
+
+    tail = "\n\n---\n\n" + DISCLAIMER_TEXT[kind]
+    return gate_head + body + tail
+
+
+# ---------------------------------------------------------------- 报告
+def build_report(question, agent, child, slots, evidence, gate, kind, cfg):
+    brief = {k: v for k, v in child.items() if k not in ("id", "scores")}
+    if llm_ready(cfg):
+        try:
+            out = llm_complete(
+                cfg,
+                [
+                    {
+                        "role": "system",
+                        "content": "你是学业规划报告撰写器。只输出 JSON，不要 markdown 代码块。结构："
+                        "{\"title\":\"\",\"summary\":\"\",\"sections\":[{\"heading\":\"\",\"body\":\"\"}],"
+                        "\"plan\":[{\"phase\":\"\",\"focus\":\"\",\"actions\":\"\"}],\"first_step\":\"\"}",
+                    },
+                    {
+                        "role": "user",
+                        "content": "孩子档案：%s\n家长问题：%s\n已知信息：%s\n参考资料：%s\n"
+                        "请生成一份可交付的规划建议书：现状判断、目标设定、分阶段行动（3—4 个阶段）、依据说明。"
+                        % (json.dumps(brief, ensure_ascii=False), question, json.dumps(slots, ensure_ascii=False),
+                           json.dumps([{"t": e["title"], "c": e["content"][:200]} for e in evidence], ensure_ascii=False)),
+                    },
+                ],
+                max_tokens=1600,
+            )
+            m = re.search(r"\{[\s\S]*\}", out or "")
+            if m:
+                data = json.loads(m.group(0))
+                data["evidence"] = evidence
+                data["gate"] = gate
+                data["agent"] = agent["name"]
+                data["child_brief"] = child_brief(child)
+                return data
+        except Exception as exc:
+            sys.stderr.write("[report] 模型生成失败：%s\n" % exc)
+
+    return {
+        "title": "%s 学业规划建议书" % (child.get("name") or "孩子"),
+        "summary": "本报告基于当前档案信息与检索资料生成，聚焦一个核心问题，给出可执行的分阶段安排。",
+        "sections": [
+            {"heading": "一、现状判断", "body": "当前档案信息为：%s。本次聚焦问题：%s。已知信息：%s。" % (child_brief(child), question, "；".join("%s=%s" % (k, v) for k, v in slots.items()) or "无额外补充")},
+            {"heading": "二、目标设定", "body": "短期（1 个月内）建立可观察的行为基线；中期（1 学期）形成稳定习惯；长期（1 学年）看到可验证的产出。"},
+            {"heading": "三、判断依据", "body": "本报告引用 %d 条资料，均标注来源与发布年份。未标注年份的资料仅作方法参考，不作为事实依据。" % len(evidence)},
+        ],
+        "plan": [
+            {"phase": "第 1—2 周", "focus": "建立基线", "actions": "连续记录 5 天的关键数据，不做任何干预，先看清现状。"},
+            {"phase": "第 3—6 周", "focus": "单点干预", "actions": "只改一个变量（任务切分或启动动作），每周复盘一次。"},
+            {"phase": "第 7—12 周", "focus": "固化与扩展", "actions": "把有效的做法固化为固定流程，再叠加第二个变量。"},
+        ],
+        "first_step": "今晚用 5 分钟记下一条基线数据。",
+        "evidence": evidence,
+        "gate": gate,
+        "agent": agent["name"],
+        "child_brief": child_brief(child),
+    }
+
+
+# ---------------------------------------------------------------- HTTP
+class Handler(BaseHTTPRequestHandler):
+    server_version = "QichengLocal/1.0"
+    protocol_version = "HTTP/1.1"
+
+    def log_message(self, fmt, *args):
+        sys.stderr.write("[http] %s\n" % (fmt % args))
+
+    # --- helpers
+    def _json(self, obj, code=200):
+        data = json.dumps(obj, ensure_ascii=False).encode("utf-8")
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(data)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(data)
+
+    def _body(self):
+        length = int(self.headers.get("Content-Length") or 0)
+        if not length:
+            return {}
+        raw = self.rfile.read(length)
+        try:
+            return json.loads(raw.decode("utf-8"))
+        except Exception:
+            return {}
+
+    def _file(self, path):
+        if not os.path.isfile(path):
+            self._json({"error": "not found"}, 404)
+            return
+        ext = os.path.splitext(path)[1].lower()
+        with open(path, "rb") as f:
+            data = f.read()
+        self.send_response(200)
+        self.send_header("Content-Type", MIME.get(ext, "application/octet-stream"))
+        self.send_header("Content-Length", str(len(data)))
+        self.send_header("Cache-Control", "no-cache")
+        self.end_headers()
+        self.wfile.write(data)
+
+    def _sse_start(self):
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+        self.send_header("Cache-Control", "no-cache, no-transform")
+        self.send_header("X-Accel-Buffering", "no")
+        self.send_header("Connection", "close")
+        self.end_headers()
+        self.close_connection = True
+
+    def _sse_send(self, obj):
+        try:
+            self.wfile.write(("data: " + json.dumps(obj, ensure_ascii=False) + "\n\n").encode("utf-8"))
+            self.wfile.flush()
+        except (BrokenPipeError, ConnectionResetError):
+            raise
+
+    # --- GET
+    def do_GET(self):
+        path = self.path.split("?")[0]
+        if path == "/api/health":
+            cfg = load_config()
+            return self._json({
+                "ok": True,
+                "llm": {"enabled": bool(cfg["llm"].get("enabled")), "ready": llm_ready(cfg), "model": cfg["llm"].get("model")},
+                "rag": {"enabled": bool(cfg["rag"].get("enabled")), "url": cfg["rag"].get("url")},
+                "app": cfg.get("app", {}),
+                "mode": "real" if (llm_ready(cfg) or cfg["rag"].get("enabled")) else "mock",
+            })
+        if path == "/api/profile":
+            return self._json(read_json(PROFILE_PATH, {"activeId": None, "children": [], "sessions": []}))
+        if path == "/api/sessions":
+            return self._json(read_json(SESSION_PATH, {}))
+        if path in ("/", "/index.html"):
+            return self._file(os.path.join(ROOT, "index.html"))
+        safe = path.lstrip("/").replace("\\", "/")
+        if ".." in safe:
+            return self._json({"error": "bad path"}, 400)
+        return self._file(os.path.join(ROOT, safe))
+
+    # --- POST
+    def do_POST(self):
+        path = self.path.split("?")[0]
+        cfg = load_config()
+
+        if path == "/api/profile":
+            data = self._body()
+            write_json(PROFILE_PATH, data)
+            return self._json({"ok": True})
+
+        if path == "/api/session/save":
+            data = self._body()
+            all_s = read_json(SESSION_PATH, {})
+            sid = data.get("id") or ("s%d" % int(time.time()))
+            data["id"] = sid
+            all_s[sid] = data
+            write_json(SESSION_PATH, all_s)
+            return self._json({"ok": True, "id": sid})
+
+        if path == "/api/rag/test":
+            q = (self._body().get("query") or "北京市义务教育入学政策").strip()
+            ev, src = rag_search(q, cfg)
+            return self._json({"ok": True, "source": src, "count": len(ev), "evidence": ev})
+
+        if path == "/api/prepare":
+            data = self._body()
+            question = (data.get("question") or "").strip()
+            profile = data.get("profile") or read_json(PROFILE_PATH, {})
+            child = active_child(profile)
+            if not child:
+                return self._json({"error": "no_child", "message": "请先在「档案」中建立孩子信息，再来咨询。"}, 400)
+
+            agent, how, why = route_agent(question, cfg)
+            trace = [{"code": "R-01", "text": "路由「%s」→ %s（%s）" % (agent["name"], how, why)}]
+
+            slots, missing, slot_trace = judge_slots(agent, question, child)
+            trace.extend(slot_trace)
+
+            extra = data.get("extra_slots") or {}
+            if extra:
+                filled = 0
+                for k, v in extra.items():
+                    if v:
+                        slots[k] = v
+                        filled += 1
+                missing = [s for s in missing if not extra.get(s["key"])]
+                trace.append({"code": "S-03", "text": "家长补充 %d 项信息 → 按补充值重新作答" % filled})
+
+            evidence, ev_src = rag_search(question, cfg)
+            trace.append({"code": "E-04", "text": "检索命中 %d 段（%s）" % (len(evidence), "本地 RAG" if ev_src == "rag" else "模拟知识库")})
+
+            gate = validity_gate(question, evidence)
+            gate_text = {
+                "blocked": "目标年份 %s 晚于资料最新年份 %s → 触发降级" % (gate.get("target"), gate.get("newest")),
+                "partial": "目标 %s 年，资料最新 %s 年 → 部分覆盖" % (gate.get("target"), gate.get("newest")),
+                "pass": "目标年份命中资料年份 → 通过",
+                "unknown": "资料未标注年份 → 无法校验",
+                "no-target": "问题未指定目标年份 → 以最新资料作答",
+                "skip": "非政策类问题 → 不启用时效校验",
+            }.get(gate.get("status"), "")
+            trace.append({"code": "V-03", "text": "时效校验：%s" % gate_text})
+
+            kind = disclaimer_for(question, agent)
+            trace.append({"code": "D-05", "text": "免责分级：%s" % {"MEDICAL": "健康类（转介 + 观察阈值）", "POLICY": "政策类（来源 + 启用年份）", "GENERAL": "一般建议"}[kind]})
+
+            form = None
+            if missing:
+                form = {
+                    "title": "补充关键信息（可跳过）",
+                    "hint": "这几项会直接改变结论，补充后回答会更准；不填也能拿到通用答案。",
+                    "fields": [
+                        {"key": s["key"], "label": s["label"], "type": s.get("type", "select"),
+                         "options": s.get("options") or [], "placeholder": s.get("placeholder") or ""}
+                        for s in missing
+                    ],
+                }
+
+            return self._json({
+                "agent": {"id": agent["id"], "name": agent["name"], "persona": agent["persona"]},
+                "trace": trace,
+                "slots": slots,
+                "missing": [s["key"] for s in missing],
+                "form": form,
+                "evidence": evidence,
+                "gate": gate,
+                "kind": kind,
+                "child_brief": child_brief(child),
+                "mode": "mock" if not llm_ready(cfg) else "real",
+                "rag_source": ev_src,
+                "suggestion": "跳过" if missing else "",
+            })
+
+        if path == "/api/chat/stream":
+            data = self._body()
+            question = (data.get("question") or "").strip()
+            agent_id = data.get("agent_id") or "general"
+            slots = data.get("slots") or {}
+            evidence = data.get("evidence") or []
+            gate = data.get("gate") or {}
+            kind = data.get("kind") or "GENERAL"
+            profile = data.get("profile") or read_json(PROFILE_PATH, {})
+            child = active_child(profile)
+            agents = cfg["routing"]["agents"]
+            agent = next((a for a in agents if a["id"] == agent_id), agents[-1])
+
+            self._sse_start()
+            try:
+                if llm_ready(cfg):
+                    messages = build_messages(question, agent, child, slots, evidence, gate, kind)
+                    try:
+                        for piece in llm_stream_iter(cfg, messages):
+                            self._sse_send({"t": piece})
+                    except Exception as exc:
+                        self._sse_send({"t": "\n\n> 模型调用失败：%s。已切换为本地模拟回答。\n\n" % exc})
+                        text = mock_answer(question, agent, child, slots, evidence, gate, kind)
+                        for i in range(0, len(text), 8):
+                            self._sse_send({"t": text[i:i + 8]})
+                            time.sleep(0 if FAST else 0.012)
+                else:
+                    text = mock_answer(question, agent, child, slots, evidence, gate, kind)
+                    for i in range(0, len(text), 8):
+                        self._sse_send({"t": text[i:i + 8]})
+                        time.sleep(0 if FAST else 0.014)
+                self._sse_send({"done": True})
+            except (BrokenPipeError, ConnectionResetError):
+                pass
+            return
+
+        if path == "/api/report":
+            data = self._body()
+            question = (data.get("question") or "").strip()
+            agent_id = data.get("agent_id") or "general"
+            slots = data.get("slots") or {}
+            evidence = data.get("evidence") or []
+            gate = data.get("gate") or {}
+            kind = data.get("kind") or "GENERAL"
+            profile = data.get("profile") or read_json(PROFILE_PATH, {})
+            child = active_child(profile)
+            agents = cfg["routing"]["agents"]
+            agent = next((a for a in agents if a["id"] == agent_id), agents[-1])
+            report = build_report(question, agent, child, slots, evidence, gate, kind, cfg)
+            report["disclaimer"] = DISCLAIMER_TEXT[kind]
+            report["watermark"] = cfg.get("app", {}).get("watermark", "")
+            report["generated_at"] = time.strftime("%Y-%m-%d %H:%M")
+            return self._json({"ok": True, "report": report})
+
+        return self._json({"error": "not found"}, 404)
+
+
+def bridge_status(cfg):
+    """探一下 RAG 桥接是否在线，只用于启动提示。"""
+    rag = cfg.get("rag", {})
+    if not rag.get("enabled") or not rag.get("url"):
+        return None
+    try:
+        from urllib.parse import urlparse
+
+        u = urlparse(rag["url"])
+        health = "%s://%s/health" % (u.scheme or "http", u.netloc)
+        with urllib.request.urlopen(health, timeout=2) as r:
+            data = json.loads(r.read().decode("utf-8", "ignore"))
+        if data.get("ok"):
+            return "就绪（%d 个文件）" % (data.get("docs") or 0)
+        return "加载中（稍等 20—80 秒）"
+    except Exception:
+        return "未启动"
+
+
+def main():
+    ensure_config()
+    cfg = load_config()
+    port = int(cfg.get("app", {}).get("port", 8777))
+    if len(sys.argv) > 1 and sys.argv[1].isdigit():
+        port = int(sys.argv[1])
+    url = "http://127.0.0.1:%d/" % port
+    try:
+        server = ThreadingHTTPServer(("127.0.0.1", port), Handler)
+    except OSError:
+        print("端口 %d 已被占用——服务应该已经在运行了。" % port)
+        print("直接打开：%s" % url)
+        webbrowser.open(url)
+        time.sleep(2)
+        return
+
+    print("=" * 52)
+    print("  启程 · 学业规划助手（本地体验版）")
+    print("  地址：%s" % url)
+    print("  模型：%s" % ("已接入 " + cfg["llm"]["model"] if llm_ready(cfg) else "未配置 → 模拟模式"))
+    st = bridge_status(cfg)
+    print("  RAG ：%s" % (("桥接" + st + " " + cfg["rag"]["url"]) if st else "未配置 → 模拟检索"))
+    if st in ("未启动", "加载中（稍等 20—80 秒）"):
+        print("        提示：双击 start_all.bat 可一并拉起知识库桥接")
+    print("  关闭窗口或按 Ctrl+C 结束")
+    print("=" * 52)
+    threading.Timer(1.0, lambda: webbrowser.open(url)).start()
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        print("\n已停止。")
+
+
+if __name__ == "__main__":
+    main()

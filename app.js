@@ -1,0 +1,700 @@
+/* 启程 · 学业规划助手 —— 前端逻辑
+   与 server.py 通过同源 /api 通信；未起服务时给出明确引导。 */
+
+const $ = (s, r) => (r || document).querySelector(s);
+const $$ = (s, r) => Array.from((r || document).querySelectorAll(s));
+
+const LS = { profile: 'qc_profile', sessions: 'qc_sessions', reports: 'qc_reports' };
+
+const S = {
+  health: null,
+  profile: { activeId: null, children: [] },
+  msgs: [],
+  reports: [],
+  streaming: false,
+  online: false,
+  pending: null,
+};
+
+const AGENT_COLOR = {
+  learning: '#1d5b87', admission: '#0f6e56', talent: '#7a4b8f',
+  abroad: '#1a5f7a', career: '#8a5a12', general: '#5e6e7e',
+};
+
+const PRESETS = [
+  { q: '2027 年北京小升初政策有什么变化？', tip: '升学政策 · 会触发时效校验' },
+  { q: '孩子三年级，数学总粗心怎么办？', tip: '学习方法 · 信息已足够，直接作答' },
+  { q: '孩子最近写作业特别拖拉，说了也没用', tip: '学习习惯 · 信息模糊，会追问' },
+  { q: '五年级想走科技特长生路线，怎么规划？', tip: '特长发展 · 与档案冲突时会提示' },
+];
+
+/* ---------------- 基础工具 ---------------- */
+function esc(s) {
+  return String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+}
+function save(key, val) { try { localStorage.setItem(key, JSON.stringify(val)); } catch (e) {} }
+function load(key, def) { try { const v = localStorage.getItem(key); return v ? JSON.parse(v) : def; } catch (e) { return def; } }
+function uid() { return 'm' + Date.now().toString(36) + Math.random().toString(36).slice(2, 5); }
+
+let toastTimer = null;
+function toast(msg) {
+  const t = $('#toast');
+  t.textContent = msg; t.classList.add('on');
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => t.classList.remove('on'), 2200);
+}
+
+async function api(path, body) {
+  const res = await fetch(path, {
+    method: body ? 'POST' : 'GET',
+    headers: { 'Content-Type': 'application/json' },
+    body: body ? JSON.stringify(body) : undefined,
+  });
+  let data = null;
+  try { data = await res.json(); } catch (e) { data = {}; }
+  if (!res.ok) throw new Error(data.message || '请求失败（' + res.status + '）');
+  return data;
+}
+
+function activeChild() {
+  const kids = S.profile.children || [];
+  if (!kids.length) return null;
+  return kids.find(k => k.id === S.profile.activeId) || kids[0];
+}
+
+function childBrief(c) {
+  if (!c) return '未建档';
+  const loc = (c.province || '') + (c.city || '') + (c.district || '');
+  return [c.grade, loc].filter(Boolean).join('｜') || '档案待完善';
+}
+
+/* ---------------- 启动 ---------------- */
+async function boot() {
+  S.profile = load(LS.profile, { activeId: null, children: [] });
+  S.reports = load(LS.reports, []);
+  const cached = load(LS.sessions, null);
+  if (cached && cached.msgs) { S.msgs = cached.msgs; }
+
+  if (!S.profile.children.length) {
+    const kid = {
+      id: 'k' + Date.now().toString(36), name: '示例孩子', gender: '男', role: '家长',
+      grade: '三年级', province: '北京市', city: '北京市', district: '海淀区',
+      scores: { chinese: '', math: '', english: '' },
+      intention: { schoolType: '', school: '', interest: '', invest: '', major: '', job: '' },
+      potential: '', demo: true,
+    };
+    S.profile = { activeId: kid.id, children: [kid] };
+    save(LS.profile, S.profile);
+  }
+  if (!S.profile.activeId) S.profile.activeId = S.profile.children[0].id;
+
+  try {
+    const h = await api('/api/health');
+    S.health = h; S.online = true;
+    const badge = $('#modeBadge');
+    const llmOn = h.llm && h.llm.ready;
+    const ragOn = h.rag && h.rag.enabled;
+    if (llmOn && ragOn) { badge.textContent = '模型 + 知识库'; badge.className = 'badge'; }
+    else if (llmOn) { badge.textContent = '模型已接入'; badge.className = 'badge'; }
+    else if (ragOn) { badge.textContent = '知识库已接入'; badge.className = 'badge mock'; }
+    else { badge.textContent = '模拟模式'; badge.className = 'badge mock'; }
+    if (h.app) {
+      if (h.app.name) { $('#appName').textContent = h.app.name; document.title = h.app.name + ' · 学业规划助手'; }
+      if (h.app.subtitle) $('#appSub').textContent = h.app.subtitle;
+    }
+    // 服务端档案优先（首次）
+    try {
+      const sp = await api('/api/profile');
+      if (sp && sp.children && sp.children.length && !load(LS.synced, false)) {
+        S.profile = sp;
+        save(LS.profile, S.profile);
+        save(LS.synced, true);
+      }
+    } catch (e) {}
+  } catch (e) {
+    S.online = false;
+    const badge = $('#modeBadge');
+    badge.textContent = '未连接'; badge.className = 'badge off';
+  }
+
+  renderKidChip();
+  renderPresets();
+  renderMsgs();
+  renderProfile();
+  renderReports();
+  updatePlaceholder();
+  if (!S.online) showOffline();
+}
+
+function showOffline() {
+  const box = document.createElement('div');
+  box.className = 'offline';
+  box.innerHTML = '<b>没有连接到本地服务</b>请回到项目文件夹，双击 <code>start.bat</code>（或命令行运行 <code>python server.py</code>），浏览器会自动打开带服务的页面。'
+    + '<br><br>直接双击 index.html 只能看到界面，问答与检索需要本地服务转发。';
+  $('#chatEmpty').prepend(box);
+}
+
+/* ---------------- Tab ---------------- */
+function switchTab(name) {
+  $$('.tabbar button').forEach(b => b.classList.toggle('on', b.dataset.tab === name));
+  $$('main.view').forEach(v => v.classList.toggle('active', v.id === 'view-' + name));
+  $('#composer').style.display = name === 'chat' ? 'flex' : 'none';
+  if (name === 'profile') renderProfile();
+  if (name === 'report') renderReports();
+  const v = $('#view-' + name);
+  if (v) v.scrollTop = 0;
+}
+$$('.tabbar button').forEach(b => b.onclick = () => switchTab(b.dataset.tab));
+$('#kidChip').onclick = () => switchTab('profile');
+
+/* ---------------- 空态 ---------------- */
+function renderPresets() {
+  const box = $('#presets');
+  if (!box) return;
+  box.innerHTML = PRESETS.map((p, i) =>
+    '<button class="preset" data-i="' + i + '">' + esc(p.q) + '<span>' + esc(p.tip) + '</span></button>'
+  ).join('');
+  $$('.preset', box).forEach(b => b.onclick = () => {
+    const p = PRESETS[+b.dataset.i];
+    $('#input').value = p.q;
+    send(p.q);
+  });
+}
+
+function updatePlaceholder() {
+  const c = activeChild();
+  const name = c && c.name ? c.name : '孩子';
+  $('#input').placeholder = '回答将结合' + name + '的档案数据…';
+  $('#emptyHint').textContent = c && c.demo
+    ? '当前是示例档案（三年级 · 北京海淀），可以先去「档案」改成真实信息，也可以在下面直接提问体验。'
+    : '先说问题就行，我会自动找到对口的专家。档案里的信息不用重复告诉我。';
+}
+
+function renderKidChip() {
+  const c = activeChild();
+  $('#kidChip').textContent = (c ? (c.name || '孩子') : '未建档') + ' ▾';
+  updatePlaceholder();
+}
+
+/* ---------------- Markdown ---------------- */
+function inline(s) {
+  let t = esc(s);
+  t = t.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
+  t = t.replace(/`([^`]+)`/g, '<code>$1</code>');
+  t = t.replace(/\[(\d+)\]/g, '<span class="ref">$1</span>');
+  return t;
+}
+
+function md2html(src) {
+  if (!src) return '';
+  const lines = String(src).replace(/\r/g, '').split('\n');
+  const out = [];
+  let i = 0;
+  while (i < lines.length) {
+    const line = lines[i];
+    if (/^\s*$/.test(line)) { i++; continue; }
+    if (/^\s*---+\s*$/.test(line)) { out.push('<hr>'); i++; continue; }
+    const h = line.match(/^\s*#{2,4}\s+(.*)$/);
+    if (h) { out.push('<h3>' + inline(h[1]) + '</h3>'); i++; continue; }
+    // 表格
+    if (/^\s*\|/.test(line) && i + 1 < lines.length && /^\s*\|[\s:|-]+\|?\s*$/.test(lines[i + 1])) {
+      const rows = [];
+      const header = line.replace(/^\s*\|/, '').replace(/\|\s*$/, '').split('|').map(s => s.trim());
+      i += 2;
+      while (i < lines.length && /^\s*\|/.test(lines[i])) {
+        rows.push(lines[i].replace(/^\s*\|/, '').replace(/\|\s*$/, '').split('|').map(s => s.trim()));
+        i++;
+      }
+      out.push('<table><thead><tr>' + header.map(c => '<th>' + inline(c) + '</th>').join('') + '</tr></thead><tbody>' +
+        rows.map(r => '<tr>' + r.map(c => '<td>' + inline(c) + '</td>').join('') + '</tr>').join('') + '</tbody></table>');
+      continue;
+    }
+    // 列表
+    if (/^\s*[-*]\s+/.test(line)) {
+      const items = [];
+      while (i < lines.length && /^\s*[-*]\s+/.test(lines[i])) {
+        items.push('<li>' + inline(lines[i].replace(/^\s*[-*]\s+/, '')) + '</li>');
+        i++;
+      }
+      out.push('<ul>' + items.join('') + '</ul>');
+      continue;
+    }
+    if (/^\s*\d+\.\s+/.test(line)) {
+      const items = [];
+      while (i < lines.length && /^\s*\d+\.\s+/.test(lines[i])) {
+        items.push('<li>' + inline(lines[i].replace(/^\s*\d+\.\s+/, '')) + '</li>');
+        i++;
+      }
+      out.push('<ol>' + items.join('') + '</ol>');
+      continue;
+    }
+    if (/^\s*>\s?/.test(line)) {
+      out.push('<blockquote>' + inline(line.replace(/^\s*>\s?/, '')) + '</blockquote>');
+      i++; continue;
+    }
+    const buf = [line];
+    i++;
+    while (i < lines.length && !/^\s*$/.test(lines[i]) && !/^\s*(#{2,4}\s|\||[-*]\s|\d+\.\s|>|---)/.test(lines[i])) {
+      buf.push(lines[i]); i++;
+    }
+    out.push('<p>' + inline(buf.join(' ')) + '</p>');
+  }
+  return out.join('');
+}
+
+/* ---------------- 消息渲染 ---------------- */
+function renderMsgs() {
+  const box = $('#msgs');
+  box.innerHTML = '';
+  $('#chatEmpty').style.display = S.msgs.length ? 'none' : 'block';
+  S.msgs.forEach(m => box.appendChild(m.role === 'user' ? userEl(m) : aiEl(m)));
+  box.scrollIntoView({ block: 'end' });
+  if (S.msgs.length) window.scrollTo(0, document.body.scrollHeight);
+}
+
+function userEl(m) {
+  const d = document.createElement('div');
+  d.className = 'msg-user';
+  d.innerHTML = '<div class="bubble">' + esc(m.text) + '</div>';
+  return d;
+}
+
+function aiEl(m) {
+  const d = document.createElement('div');
+  d.className = 'msg-ai';
+  d.dataset.id = m.id;
+  const color = AGENT_COLOR[m.agent ? m.agent.id : 'general'] || '#5e6e7e';
+  const initial = m.agent ? m.agent.name.slice(0, 1) : '启';
+
+  let head = '<div class="ai-head">'
+    + '<span class="avatar" style="color:' + color + ';background:' + color + '14">' + esc(initial) + '</span>'
+    + '<div class="who"><b>' + esc(m.agent ? m.agent.name : '启程规划助手') + '</b>'
+    + '<small>本轮回答将结合' + esc(m.childBrief || '孩子') + '的档案数据</small></div></div>';
+
+  let think = '';
+  if (m.trace && m.trace.length) {
+    think = '<details class="think"' + (m.thinking ? ' open' : '') + '><summary><span class="dot"></span>'
+      + (m.thinking ? '正在判定与检索…' : '已完成判定（' + m.trace.length + ' 项）') + '</summary><div class="trace">'
+      + m.trace.map(t => '<div class="trace-row"><code>' + esc(t.code) + '</code><span>' + esc(t.text) + '</span></div>').join('')
+      + '</div></details>';
+  }
+
+  let gate = '';
+  if (m.gate && (m.gate.status === 'blocked' || m.gate.status === 'unknown' || m.gate.status === 'partial')) {
+    const cls = m.gate.status === 'blocked' ? 'stop' : 'warn';
+    const txt = m.gate.status === 'blocked'
+      ? '<b>时效校验未通过</b>　目标 ' + m.gate.target + ' 年，检索资料最新 ' + (m.gate.newest || '—') + ' 年 → 已按 ' + (m.gate.newest || '往') + ' 年口径作答'
+      : (m.gate.status === 'unknown'
+        ? '<b>时效无法校验</b>：检索到的资料未标注发布年份，结论请以官方文件为准。'
+        : '<b>时效提示</b>：目标 ' + m.gate.target + ' 年，资料最新至 ' + (m.gate.newest || '—') + ' 年，可能未覆盖年度调整。');
+    gate = '<div class="gate ' + cls + '">' + txt + '</div>';
+  }
+
+  let ev = '';
+  if (m.evidence && m.evidence.length) {
+    ev = '<details class="ev"><summary><span>依据链 · ' + m.evidence.length + ' 条</span><em>条文 / 机关 / 年份</em></summary><div class="ev-body">'
+      + m.evidence.map(e => '<div class="ev-item"><div class="t">[' + e.id + '] ' + esc(e.title) + '</div>'
+        + '<div class="c">' + esc(e.content) + '</div><div class="m">'
+        + '<span>机关：' + esc(e.org || '未标注') + '</span>'
+        + '<span>年份：' + esc(e.year || '未标注') + '</span>'
+        + '<span>' + esc(e.publish_date || '无发布日期') + '</span>'
+        + (e.doc_no ? '<span>文号：' + esc(e.doc_no) + '</span>' : '<span>文号：未标注</span>')
+        + '</div></div>').join('')
+      + '</div></details>';
+  }
+
+  const body = '<div class="md">' + (m.text ? md2html(m.text) : '<p style="color:#93a1af">' + (m.agent ? m.agent.name + '正在组织答案…' : '正在理解您的问题…') + '</p>') +
+    (m.streaming ? '<span class="caret"></span>' : '') + '</div>';
+
+  const actions = m.done
+    ? '<div class="ai-actions">'
+      + '<button class="act primary" data-act="report">生成规划报告</button>'
+      + '<button class="act" data-act="copy">复制回答</button>'
+      + (m.form ? '<button class="act" data-act="form">补充信息重答</button>' : '')
+      + '</div>'
+    : '';
+
+  d.innerHTML = head + think + gate + body + (m.done && m.kind !== 'MEDICAL' ? '' : '') + ev + actions;
+  $$('button[data-act]', d).forEach(b => b.onclick = () => {
+    if (b.dataset.act === 'report') makeReport(m);
+    if (b.dataset.act === 'copy') { navigator.clipboard.writeText(m.text || '').then(() => toast('已复制')); }
+    if (b.dataset.act === 'form' && m.form) openSheet(m);
+  });
+  return d;
+}
+
+function patchAi(m) {
+  renderQueue.delete(m.id);
+  const old = $('.msg-ai[data-id="' + m.id + '"]');
+  if (!old) { renderMsgs(); return; }
+  const fresh = aiEl(m);
+  old.replaceWith(fresh);
+}
+
+/* ---------------- 发送与流式 ---------------- */
+async function send(text) {
+  text = (text || '').trim();
+  if (!text || S.streaming) return;
+  if (!S.online) { toast('未连接本地服务，请先运行 start.bat'); return; }
+  const c = activeChild();
+  if (!c) { toast('请先在「档案」建立孩子信息'); switchTab('profile'); return; }
+
+  $('#input').value = '';
+  $('#input').style.height = 'auto';
+  S.msgs.push({ id: uid(), role: 'user', text: text });
+  S.msgs.push({ id: uid(), role: 'ai', agent: null, text: '', trace: [], thinking: true, streaming: true, done: false, question: text });
+  renderMsgs();
+
+  await runTurn(S.msgs[S.msgs.length - 1], text, {});
+}
+
+async function runTurn(m, question, extra, keepText) {
+  const turn = (m._turn = (m._turn || 0) + 1);
+  if (m._ctrl) { try { m._ctrl.abort(); } catch (e) {} }
+  const ctrl = new AbortController();
+  m._ctrl = ctrl;
+  S.streaming = true;
+  $('#sendBtn').disabled = true;
+  if (!keepText) { m.text = ''; }
+  m.streaming = true; m.done = false; m.thinking = true;
+  m.trace = m.trace || [];
+
+  let prep;
+  try {
+    prep = await api('/api/prepare', { question: question, profile: S.profile, extra_slots: extra || {} });
+  } catch (err) {
+    if (m._turn !== turn) return;
+    m.thinking = false; m.streaming = false; m.done = true;
+    m.text = '**没能开始这次咨询**：' + err.message;
+    patchAi(m); S.streaming = false; $('#sendBtn').disabled = false;
+    return;
+  }
+
+  if (m._turn !== turn) return;
+  m.agent = prep.agent;
+  m.trace = prep.trace || [];
+  m.gate = prep.gate || {};
+  m.evidence = prep.evidence || [];
+  m.slots = prep.slots || {};
+  m.kind = prep.kind || 'GENERAL';
+  m.childBrief = prep.child_brief;
+  m.form = prep.form;
+  m.question = question;
+  m.extra = extra || {};
+  patchAi(m);
+
+  if (prep.form && !Object.keys(extra || {}).length) {
+    setTimeout(() => openSheet(m), 320);
+  }
+  if (prep.gate && prep.gate.status === 'blocked') {
+    setTimeout(() => toast('时效校验未通过，已按最新可得年份作答'), 600);
+  }
+
+  try {
+    const res = await fetch('/api/chat/stream', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      signal: ctrl.signal,
+      body: JSON.stringify({
+        question: question, agent_id: prep.agent.id, slots: prep.slots,
+        evidence: prep.evidence, gate: prep.gate, kind: prep.kind, profile: S.profile,
+      }),
+    });
+    if (!res.ok || !res.body) throw new Error('生成失败（' + res.status + '）');
+    const reader = res.body.getReader();
+    const dec = new TextDecoder();
+    let buf = '';
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      buf += dec.decode(value, { stream: true });
+      const parts = buf.split('\n\n');
+      buf = parts.pop();
+      for (const part of parts) {
+        const line = part.trim();
+        if (!line.startsWith('data:')) continue;
+        let obj;
+        try { obj = JSON.parse(line.slice(5).trim()); } catch (e) { continue; }
+        if (obj.t) {
+          if (m._turn !== turn) return;
+          m.text += obj.t;
+          m.thinking = false;
+          scheduleRender(m);
+        }
+        if (obj.done) { /* 结束标记 */ }
+      }
+    }
+  } catch (err) {
+    if (err.name === 'AbortError' || m._turn !== turn) return;
+    m.text += '\n\n> 生成中断：' + err.message;
+  }
+
+  if (m._turn !== turn) return;
+  m.streaming = false; m.done = true; m.thinking = false;
+  S.streaming = false; $('#sendBtn').disabled = false;
+  patchAi(m);
+  persistSession();
+  if (S.autoReport && !m._reported && m.agent) { m._reported = true; makeReport(m); }
+}
+
+const renderQueue = new Map();
+let rafId = null;
+function scheduleRender(m) {
+  renderQueue.set(m.id, m);
+  if (rafId) return;
+  rafId = requestAnimationFrame(() => {
+    rafId = null;
+    renderQueue.forEach(mm => {
+      const el = $('.msg-ai[data-id="' + mm.id + '"] .md');
+      if (el) {
+        el.innerHTML = md2html(mm.text) + (mm.streaming ? '<span class="caret"></span>' : '');
+        const th = $('.msg-ai[data-id="' + mm.id + '"] .think');
+        if (th && th.open) th.open = false;
+        if (th) $('summary', th).innerHTML = '<span class="dot"></span>已完成判定（' + (mm.trace || []).length + ' 项）';
+      }
+    });
+    renderQueue.clear();
+    const v = $('#view-chat');
+    if (v) v.scrollTop = v.scrollHeight;
+  });
+}
+
+function persistSession() {
+  save(LS.sessions, { id: 'local', msgs: S.msgs, updatedAt: Date.now() });
+}
+
+/* ---------------- 澄清表单 ---------------- */
+let sheetState = null;
+
+function openSheet(m) {
+  if (!m.form) return;
+  sheetState = { m: m, picked: {} };
+  const f = m.form;
+  $('#sheet').innerHTML =
+    '<h4>' + esc(f.title) + '</h4>'
+    + '<p class="sub">' + esc(f.hint) + '</p>'
+    + '<div class="parallel-note"><span class="dot"></span>通用答案正在同时生成，您可以先看，也可以补充后重答</div>'
+    + f.fields.map(fd => '<div class="f" data-key="' + esc(fd.key) + '"><label>' + esc(fd.label) + '</label>'
+      + (fd.type === 'text'
+        ? '<input type="text" placeholder="' + esc(fd.placeholder || '') + '">'
+        : '<div class="opts">' + (fd.options || []).map(o => '<button class="opt" data-v="' + esc(o) + '">' + esc(o) + '</button>').join('') + '</div>')
+      + '</div>').join('')
+    + '<div class="sheet-foot"><button class="btn ghost" id="skipBtn">跳过</button>'
+    + '<button class="btn primary" id="submitBtn">补充并重答</button></div>';
+
+  $$('#sheet .opt').forEach(b => b.onclick = () => {
+    const wrap = b.closest('.f');
+    $$('.opt', wrap).forEach(x => x.classList.remove('on'));
+    b.classList.add('on');
+    sheetState.picked[wrap.dataset.key] = b.dataset.v;
+  });
+  $('#sheetMask').classList.remove('hidden');
+  $('#skipBtn').onclick = () => {
+    $('#sheetMask').classList.add('hidden');
+    toast('已按通用信息作答，回答里会说明局限');
+  };
+  $('#submitBtn').onclick = async () => {
+    $$('#sheet .f input').forEach(inp => {
+      const k = inp.closest('.f').dataset.key;
+      if (inp.value.trim()) sheetState.picked[k] = inp.value.trim();
+    });
+    $('#sheetMask').classList.add('hidden');
+    const picked = sheetState.picked;
+    if (!Object.keys(picked).length) { toast('没有选择任何补充项'); return; }
+    const target = sheetState.m;
+    await runTurn(target, target.question, picked, false);
+  };
+}
+$('#sheetMask').onclick = (e) => { if (e.target.id === 'sheetMask') $('#sheetMask').classList.add('hidden'); };
+
+/* ---------------- 档案 ---------------- */
+const GRADES = ['一年级', '二年级', '三年级', '四年级', '五年级', '六年级', '初一', '初二', '初三', '高一', '高二', '高三'];
+
+function renderProfile() {
+  const c = activeChild();
+  const box = $('#view-profile');
+  if (!c) { box.innerHTML = '<div class="blank">还没有孩子档案</div>'; return; }
+
+  const demo = c.demo ? '<div class="offline" style="background:#fdf3e2;border-color:rgba(138,90,18,.22);color:#6f4708;margin:14px 0 0"><b>当前是示例档案</b>请替换成孩子真实信息，尤其是「区县」——政策判定按区县执行。</div>' : '';
+
+  box.innerHTML = ''
+    + '<div class="chips" id="kidChips">'
+    + S.profile.children.map(k => '<button class="chip' + (k.id === c.id ? ' on' : '') + '" data-kid="' + k.id + '">' + esc(k.name || '孩子') + '</button>').join('')
+    + '<button class="chip add" id="addKid">+ 添加</button></div>'
+    + demo
+    + '<div class="sec"><h3>个人信息</h3><div class="card"><div class="card-body">'
+    + field('姓名', '<input data-f="name" value="' + esc(c.name) + '">')
+    + field('性别', select('gender', ['男', '女'], c.gender))
+    + field('您的身份', select('role', ['家长', '其他监护人', '孩子本人'], c.role || '家长'))
+    + field('就读年级', select('grade', GRADES, c.grade))
+    + field('省份', '<input data-f="province" value="' + esc(c.province) + '">')
+    + field('城市', '<input data-f="city" value="' + esc(c.city) + '">')
+    + field('区 / 县', '<input data-f="district" value="' + esc(c.district) + '" placeholder="政策按区县执行，必填">')
+    + '</div></div></div>'
+
+    + '<div class="sec"><h3>最近一次期末成绩</h3><div class="card"><div class="card-body">'
+    + field('语文', '<input data-s="chinese" type="number" value="' + esc((c.scores || {}).chinese || '') + '" placeholder="分数">')
+    + field('数学', '<input data-s="math" type="number" value="' + esc((c.scores || {}).math || '') + '" placeholder="分数">')
+    + field('英语', '<input data-s="english" type="number" value="' + esc((c.scores || {}).english || '') + '" placeholder="分数">')
+    + '<p class="hintline">成绩只用于判断学科强弱，不会展示给他人。</p>'
+    + '</div></div></div>'
+
+    + '<div class="sec"><h3>家庭意向</h3><div class="card"><div class="card-body">'
+    + field('学校类型', select('i.schoolType', ['公办', '民办', '国际学校', '还没定'], (c.intention || {}).schoolType))
+    + field('目标学校', '<input data-i="school" value="' + esc((c.intention || {}).school || '') + '">')
+    + field('兴趣方向', '<input data-i="interest" value="' + esc((c.intention || {}).interest || '') + '" placeholder="例如：机器人、篮球">')
+    + field('教育投入', select('i.invest', ['每年 2 万以内', '2—5 万', '5—10 万', '10 万以上', '还没考虑'], (c.intention || {}).invest))
+    + field('目标专业', '<input data-i="major" value="' + esc((c.intention || {}).major || '') + '">')
+    + '</div></div></div>'
+
+    + '<div class="sec"><h3>兴趣潜能</h3><div class="card"><div class="card-head"><b>测评结果</b><small>' + (c.potential ? '已回填' : '未完成') + '</small></div>'
+    + '<div class="card-body"><p class="hintline">' + (c.potential ? esc(c.potential) : '完成测评后结果会回填档案，后续咨询自动复用，不用重复做。') + '</p>'
+    + '<button class="btn" id="mockTest">' + (c.potential ? '重新测评' : '做个 3 分钟小测评') + '</button></div></div></div>'
+
+    + '<div class="btn-row"><button class="btn primary" id="saveProfile">保存档案</button></div>'
+    + '<div style="height:10px"></div>';
+
+  $$('#kidChips .chip[data-kid]').forEach(b => b.onclick = () => {
+    S.profile.activeId = b.dataset.kid;
+    save(LS.profile, S.profile); renderKidChip(); renderProfile();
+  });
+  $('#addKid').onclick = () => {
+    const kid = {
+      id: 'k' + Date.now().toString(36), name: '孩子' + (S.profile.children.length + 1), gender: '男', role: '家长',
+      grade: '三年级', province: '', city: '', district: '',
+      scores: {}, intention: {}, potential: '',
+    };
+    S.profile.children.push(kid);
+    S.profile.activeId = kid.id;
+    save(LS.profile, S.profile); renderKidChip(); renderProfile();
+  };
+  $('#saveProfile').onclick = async () => {
+    collectProfile();
+    if (!c.district) toast('建议补全区县，政策类问题会用到');
+    if (S.online) { try { await api('/api/profile', S.profile); } catch (e) {} }
+    save(LS.profile, S.profile);
+    renderKidChip();
+    toast('档案已保存');
+  };
+  $('#mockTest').onclick = () => {
+    const types = ['动手实践型', '逻辑分析型', '语言表达型', '艺术感知型'];
+    const t = types[Math.floor(Math.random() * types.length)];
+    c.potential = '兴趣类型：' + t + '（示例结果，正式测评接入后替换）';
+    c.demo = c.demo || false;
+    save(LS.profile, S.profile);
+    renderProfile();
+    toast('已回填到档案');
+  };
+  $$('#view-profile input, #view-profile select').forEach(el => el.onchange = collectProfile);
+}
+
+function field(label, inner) {
+  return '<div class="field"><label>' + esc(label) + '</label>' + inner + '</div>';
+}
+function select(key, opts, val) {
+  return '<select data-' + (key.startsWith('i.') ? 'i' : 'f') + '="' + key.replace('i.', '') + '">'
+    + '<option value="">请选择</option>'
+    + opts.map(o => '<option' + (o === val ? ' selected' : '') + '>' + esc(o) + '</option>').join('')
+    + '</select>';
+}
+
+function collectProfile() {
+  const c = activeChild();
+  if (!c) return;
+  $$('#view-profile input[data-f],#view-profile select[data-f]').forEach(el => { c[el.dataset.f] = el.value.trim(); });
+  $$('#view-profile input[data-s]').forEach(el => { c.scores = c.scores || {}; c.scores[el.dataset.s] = el.value.trim(); });
+  $$('#view-profile input[data-i],#view-profile select[data-i]').forEach(el => {
+    c.intention = c.intention || {}; c.intention[el.dataset.i] = el.value.trim();
+  });
+  if (c.demo && c.name !== '示例孩子') c.demo = false;
+  save(LS.profile, S.profile);
+}
+
+/* ---------------- 报告 ---------------- */
+async function makeReport(m) {
+  if (!S.online) { toast('未连接本地服务'); return; }
+  toast('正在生成报告…');
+  try {
+    const r = await api('/api/report', {
+      question: m.question, agent_id: m.agent.id, slots: m.slots || {},
+      evidence: m.evidence || [], gate: m.gate || {}, kind: m.kind || 'GENERAL', profile: S.profile,
+    });
+    const rep = r.report;
+    rep.id = uid();
+    rep.createdAt = Date.now();
+    S.reports.unshift(rep);
+    save(LS.reports, S.reports);
+    renderReports();
+    openReader(rep);
+  } catch (e) {
+    toast('报告生成失败：' + e.message);
+  }
+}
+
+function renderReports() {
+  const box = $('#view-report');
+  const list = S.reports || [];
+  box.innerHTML = '<div class="sec"><h3>我的报告</h3>'
+    + (list.length
+      ? '<div class="rep-list">' + list.map(r =>
+        '<div class="rep-item" data-id="' + r.id + '"><b>' + esc(r.title) + '</b><small>'
+        + esc(r.agent || '') + ' · ' + esc(r.child_brief || '') + ' · ' + new Date(r.createdAt).toLocaleString('zh-CN', { hour12: false }) + '</small></div>').join('') + '</div>'
+      : '<div class="card"><div class="blank">还没有报告。<br>在任意一条回答下点「生成规划报告」，就能得到可导出 PDF 的结构化建议书。</div></div>')
+    + '</div>'
+    + '<div class="sec"><h3>说明</h3><div class="card"><div class="card-body"><p class="hintline">报告带依据清单与免责说明，导出为 PDF 后可打印或转发。所有报告仅保存在本机浏览器。</p></div></div></div>'
+    + '<div style="height:14px"></div>';
+
+  $$('.rep-item', box).forEach(el => el.onclick = () => {
+    const rep = S.reports.find(r => r.id === el.dataset.id);
+    if (rep) openReader(rep);
+  });
+}
+
+function openReader(rep) {
+  $('#readerTitle').textContent = rep.title || '报告';
+  const secs = (rep.sections || []).map(s => '<h2>' + esc(s.heading) + '</h2><p>' + esc(s.body) + '</p>').join('');
+  const plan = (rep.plan || []).length
+    ? '<h2>分阶段行动</h2><table><thead><tr><th>阶段</th><th>重点</th><th>具体动作</th></tr></thead><tbody>'
+    + rep.plan.map(p => '<tr><td>' + esc(p.phase) + '</td><td>' + esc(p.focus) + '</td><td>' + esc(p.actions) + '</td></tr>').join('')
+    + '</tbody></table>' : '';
+  const ev = (rep.evidence || []).length
+    ? '<h2>依据清单</h2>' + rep.evidence.map(e => '<p style="font-size:12.5px;color:#5e6e7e">[' + e.id + '] ' + esc(e.title)
+      + '　机关：' + esc(e.org || '未标注') + '　年份：' + esc(e.year || '未标注') + (e.doc_no ? '　文号：' + esc(e.doc_no) : '') + '</p>').join('')
+    : '';
+  const gate = rep.gate && rep.gate.status === 'blocked'
+    ? '<p style="background:#fbeceb;color:#8a2b26;padding:8px 10px;border-radius:8px;font-size:12.5px">时效提示：目标年份 ' + rep.gate.target + ' 年，检索资料最新至 ' + (rep.gate.newest || '—') + ' 年，本报告未包含该年度政策。</p>' : '';
+
+  $('#readerBody').innerHTML = '<div class="wm">' + esc(rep.watermark || '') + '</div>'
+    + '<div class="doc"><h1>' + esc(rep.title) + '</h1>'
+    + '<div class="meta"><span>' + esc(rep.child_brief || '') + '</span><span>主责：' + esc(rep.agent || '') + '</span><span>生成于 ' + esc(rep.generated_at || new Date(rep.createdAt).toLocaleString('zh-CN', { hour12: false })) + '</span></div>'
+    + (rep.summary ? '<p style="color:#5e6e7e">' + esc(rep.summary) + '</p>' : '')
+    + gate + secs + plan + (rep.first_step ? '<h2>先做一件事</h2><p>' + esc(rep.first_step) + '</p>' : '')
+    + ev
+    + '<div class="foot">' + esc(rep.disclaimer || '') + '<br>' + esc(rep.watermark || '') + ' · 本报告由启程生成，仅供家庭内部参考。</div>'
+    + '</div>';
+  $('#reader').classList.remove('hidden');
+}
+
+$('#closeReader').onclick = () => $('#reader').classList.add('hidden');
+$('#printBtn').onclick = () => window.print();
+
+/* ---------------- 输入 ---------------- */
+const input = $('#input');
+input.addEventListener('input', () => {
+  input.style.height = 'auto';
+  input.style.height = Math.min(input.scrollHeight, 110) + 'px';
+});
+input.addEventListener('keydown', e => {
+  if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); send(input.value); }
+});
+$('#sendBtn').onclick = () => send(input.value);
+
+/* ---------------- 启动 ---------------- */
+boot().then(() => {
+  const params = new URLSearchParams(location.search);
+  const tab = params.get('tab');
+  if (tab) switchTab(tab);
+  S.autoReport = params.get('report') === '1';
+  const autoQ = params.get('q');
+  if (autoQ) setTimeout(() => send(autoQ), 500);
+});
