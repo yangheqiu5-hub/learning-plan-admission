@@ -17,6 +17,14 @@
 只启动网页：`start.bat` 或 `python server.py`
 只启动桥接：`..\rag\kotaemon\start_rag.bat`
 
+脚本会优先使用项目自带的 `.venv`（Python 3.13），没有则退回系统 Python。重装依赖：
+
+```
+.venv\Scripts\pip install -r requirements.txt
+```
+
+首次运行若没有 `config.json`，会自动从 `config.example.json` 生成一份（不含密钥），填入 `llm.api_key` 后再重启即可用真实模型。
+
 ---
 
 ## 二、当前接的是什么
