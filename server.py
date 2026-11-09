@@ -225,7 +225,7 @@ def route_agent(question, cfg):
                 ],
                 max_tokens=40,
                 temperature=0,
-                timeout=7,
+                timeout=5,
             )
             m = re.search(r'"agent"\s*:\s*"([a-z_]+)"', out or "")
             if m:
@@ -1133,6 +1133,7 @@ class Handler(BaseHTTPRequestHandler):
                             self._sse_send({"t": piece})
                     except Exception as exc:
                         LOG.warning("[%s] G-09 模型调用失败：%s", rid, exc)
+                        self._sse_send({"error": "%s" % exc})
                         msg = (
                             "\n\n> **这次没能生成回答。** 模型服务返回：%s\n"
                             ">\n"

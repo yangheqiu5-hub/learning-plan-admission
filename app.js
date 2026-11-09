@@ -399,19 +399,25 @@ function aiEl(m) {
   const body = '<div class="md">' + (m.text ? md2html(m.text) : '<p style="color:#93a1af">' + (m.agent ? m.agent.name + '正在组织答案…' : '正在理解您的问题…') + '</p>') +
     (m.streaming ? '<span class="caret"></span>' : '') + '</div>';
 
-  const actions = m.done
-    ? '<div class="ai-actions">'
-      + '<button class="act primary" data-act="report">生成规划报告</button>'
-      + '<button class="act" data-act="copy">复制回答</button>'
-      + (m.form ? '<button class="act" data-act="form">补充信息重答</button>' : '')
-      + '</div>'
-    : '';
+  let actions = '';
+  if (m.done) {
+    if (m.failed) {
+      actions = '<div class="ai-actions"><button class="act primary" data-act="retry">重试这次回答</button></div>';
+    } else {
+      actions = '<div class="ai-actions">'
+        + '<button class="act primary" data-act="report">生成规划报告</button>'
+        + '<button class="act" data-act="copy">复制回答</button>'
+        + (m.form ? '<button class="act" data-act="form">补充信息重答</button>' : '')
+        + '</div>';
+    }
+  }
 
   d.innerHTML = head + think + gate + body + (m.done && m.kind !== 'MEDICAL' ? '' : '') + ev + actions;
   $$('button[data-act]', d).forEach(b => b.onclick = () => {
     if (b.dataset.act === 'report') makeReport(m);
     if (b.dataset.act === 'copy') { navigator.clipboard.writeText(m.text || '').then(() => toast('已复制')); }
     if (b.dataset.act === 'form' && m.form) openSheet(m);
+    if (b.dataset.act === 'retry') { runTurn(m, m.question, m.extra || {}, false); }
   });
   return d;
 }
@@ -449,6 +455,7 @@ async function runTurn(m, question, extra, keepText) {
   S.streaming = true;
   $('#sendBtn').disabled = true;
   if (!keepText) { m.text = ''; }
+  m.failed = false; m.errorMsg = '';
   m.streaming = true; m.done = false; m.thinking = true;
   m.trace = m.trace || [];
 
@@ -508,6 +515,7 @@ async function runTurn(m, question, extra, keepText) {
         if (!line.startsWith('data:')) continue;
         let obj;
         try { obj = JSON.parse(line.slice(5).trim()); } catch (e) { continue; }
+        if (obj.error) { m.failed = true; m.errorMsg = obj.error; }
         if (obj.t) {
           if (m._turn !== turn) return;
           m.text += obj.t;

@@ -72,6 +72,12 @@
 
 改完不用重启，下一次提问即生效。
 
+`config.json` 不入库（含密钥），模板由脚本生成——改完词根或槽位后跑一次，保证模板同步：
+
+```
+.venv\Scripts\python.exe make_example.py
+```
+
 **换知识库**：kotaemon 里重新建索引进你的文件即可，`rag_bridge.py` 每次启动自动读全部已入库文件。要限定只检索某几个文件，改 `rag_bridge.py` 里 `doc_ids` 的筛选条件。
 
 **换成一个直接的 HTTP RAG**（不走 kotaemon）：
