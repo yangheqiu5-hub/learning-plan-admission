@@ -26,3 +26,8 @@ logs/
 
 # 竞品调研素材（截图与反编译产物，不在代码仓库里跟踪）
 doc/
+
+# 本地测试产物
+qc_ab_test.py
+_old_intent.json
+test_results/

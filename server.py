@@ -407,6 +407,22 @@ SYMPTOM_WORDS = ["粗心", "走神", "坐不住", "拖拉", "磨蹭", "慢", "�
 DETAIL_WORDS = ["数学", "语文", "英语", "物理", "化学", "上课", "考试", "测验", "背诵", "阅读", "写字", "老师", "同学", "每天", "每周", "每次", "分钟", "小时", "一年级", "二年级", "三年级", "四年级", "五年级", "六年级", "初一", "初二", "初三", "高一", "高二", "高三", "成绩", "分数", "错题"]
 DURATION_WORDS = ["两周", "一个月", "半年", "一年", "很久", "一直", "从小学", "开学", "最近", "上次"]
 CITY_WORDS = ["北京", "上海", "天津", "重庆", "广州", "深圳", "杭州", "南京", "苏州", "成都", "武汉", "西安", "济南", "青岛", "郑州", "长沙", "合肥", "福州", "厦门", "宁波", "无锡", "石家庄", "太原", "沈阳", "大连", "长春", "哈尔滨", "南昌", "昆明", "贵阳", "南宁", "海口", "兰州", "银川", "西宁", "乌鲁木齐", "呼和浩特"]
+# 以「区/县」结尾但不是行政区划的普通词：防止「学区房」「跨区转学」这类词被误抓成区县
+DISTRICT_STOP = {"学区", "社区", "园区", "城区", "小区", "考区", "赛区", "辖区", "厂区", "景区",
+                 "山区", "灾区", "营区", "防区", "跨区", "市区", "郊区", "本区", "外区", "分区"}
+
+
+def find_district(text):
+    """从问题里找区县名（带区/县后缀），过滤「学区」这类普通词。找不到返回 None。"""
+    for m in re.finditer(r"([\u4e00-\u9fa5]{1,8}?)(区|县)", text):
+        tail = m.group(1)[-1] + m.group(2)  # 区名最后一字 + 后缀，如「学」+「区」=「学区」
+        if tail in DISTRICT_STOP:
+            continue
+        stripped = clean_district(m.group(0))  # 去掉「北京市」这类城市前缀
+        if stripped != m.group(0):
+            return stripped
+        return m.group(1)[-2:] + m.group(2)  # 无城市前缀：取末两字作区名（两字区名占绝大多数）
+    return None
 
 
 def guess_grade(text):
@@ -441,9 +457,9 @@ def slot_from_question(slot, question, child):
         m = re.search(r"(20\d{2})\s*年", question)
         return ("%s 年" % m.group(1), "input") if m else (None, None)
     if key == "district":
-        m = re.search(r"([\u4e00-\u9fa5]{2,8}(?:区|县))", question)
-        if m:
-            return m.group(1), "input"
+        d = find_district(question)
+        if d:
+            return d, "input"
         city_hit = next((c for c in CITY_WORDS if c in question), None)
         if city_hit:
             # 只说了城市：档案同城有区县就静默补全，否则追问到区县级
@@ -511,12 +527,14 @@ def judge_slots(agent, question, child):
 
 
 def clean_district(text):
-    """把「北京海淀区」这类前缀去掉，只留区县名。"""
+    """把「北京市海淀区」这类前缀去掉，只留区县名。"""
     out = text
     for c in CITY_WORDS:
         if out.startswith(c) and len(out) > len(c) + 1:
             out = out[len(c):]
             break
+    while out[:1] in ("市", "省"):  # 城市后缀「市」也一并去掉
+        out = out[1:]
     return out
 
 
@@ -527,9 +545,9 @@ def detect_updates(question, child):
     if g and g != (child.get("grade") or ""):
         out.append({"key": "grade", "label": "就读年级", "value": g,
                     "old": child.get("grade") or "", "from": "问题中提到"})
-    m = re.search(r"([\u4e00-\u9fa5]{2,8}(?:区|县))", question)
-    if m:
-        d = clean_district(m.group(1))
+    d = find_district(question)
+    if d:
+        d = clean_district(d)
         if d and d != (child.get("district") or ""):
             out.append({"key": "district", "label": "区 / 县", "value": d,
                         "old": child.get("district") or "", "from": "问题中提到"})
