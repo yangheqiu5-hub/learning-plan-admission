@@ -1,6 +1,8 @@
 @echo off
 chcp 936 >nul
 cd /d "%~dp0"
+set PYTHONUTF8=1
+set PYTHONIOENCODING=gbk
 echo ============================================
 echo   启程 · 学业规划助手（本地体验版）
 echo ============================================

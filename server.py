@@ -22,7 +22,10 @@ import urllib.request
 import webbrowser
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 
+import qclog
+
 ROOT = os.path.dirname(os.path.abspath(__file__))
+LOG = qclog.init("app")
 DATA = os.path.join(ROOT, "data")
 CONFIG_PATH = os.path.join(ROOT, "config.json")
 CONFIG_EXAMPLE = os.path.join(ROOT, "config.example.json")
@@ -141,11 +144,29 @@ def llm_request(cfg, messages, stream=False, max_tokens=None, temperature=None, 
     return urllib.request.urlopen(req, timeout=timeout or llm.get("timeout", 180))
 
 
-def llm_stream_iter(cfg, messages):
-    """逐块产出模型增量文本。"""
-    resp = llm_request(cfg, messages, stream=True)
+def llm_stream_iter(cfg, messages, retries=2, first_token_timeout=90):
+    """逐块产出模型增量文本；5xx 与连接异常自动重试，避免一次抖动就降级。"""
+    attempt = 0
+    while True:
+        try:
+            resp = llm_request(cfg, messages, stream=True)
+            break
+        except urllib.error.HTTPError as exc:
+            if exc.code < 500 or attempt >= retries:
+                raise
+            LOG.warning("[llm] 流式请求 HTTP %s，%d 秒后重试（第 %d 次）", exc.code, 2 * (attempt + 1), attempt + 1)
+        except (urllib.error.URLError, TimeoutError, OSError) as exc:
+            if attempt >= retries:
+                raise
+            LOG.warning("[llm] 流式请求异常 %s，%d 秒后重试（第 %d 次）", exc, 2 * (attempt + 1), attempt + 1)
+        attempt += 1
+        time.sleep(2 * attempt)
+    started = time.time()
+    got_piece = False
     try:
         for raw in resp:
+            if not got_piece and time.time() - started > first_token_timeout:
+                raise TimeoutError("首字等待超过 %d 秒" % first_token_timeout)
             line = raw.decode("utf-8", "ignore").strip()
             if not line or not line.startswith("data:"):
                 continue
@@ -159,6 +180,7 @@ def llm_stream_iter(cfg, messages):
             except Exception:
                 continue
             if piece:
+                got_piece = True
                 yield piece
     finally:
         resp.close()
@@ -469,7 +491,7 @@ def mock_evidence(question):
     ]
 
 
-def rag_search(question, cfg):
+def rag_search(question, cfg, rid=None):
     rag = cfg.get("rag", {})
     if not rag.get("enabled") or not rag.get("url"):
         return mock_evidence(question), "mock"
@@ -485,7 +507,7 @@ def rag_search(question, cfg):
             arr = first_list(raw) or []
         return normalize_items(arr, rag.get("field_map") or {}), "rag"
     except Exception as exc:
-        sys.stderr.write("[rag] 调用失败：%s\n" % exc)
+        LOG.warning("[%s] [rag] 调用失败：%s: %s | 已降级为内置示例资料", rid or "-", type(exc).__name__, exc)
         return mock_evidence(question), "mock-fallback"
 
 
@@ -869,7 +891,10 @@ class Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
 
     def log_message(self, fmt, *args):
-        sys.stderr.write("[http] %s\n" % (fmt % args))
+        msg = fmt % args
+        # 只记接口调用，静态资源和 favicon 不进日志
+        if "/api/" in msg:
+            LOG.info("[http] %s", msg)
 
     # --- helpers
     def _json(self, obj, code=200):
@@ -964,23 +989,40 @@ class Handler(BaseHTTPRequestHandler):
             return self._json({"ok": True, "id": sid})
 
         if path == "/api/rag/test":
+            t = time.time()
+            rid = qclog.rid()
             q = (self._body().get("query") or "北京市义务教育入学政策").strip()
-            ev, src = rag_search(q, cfg)
+            LOG.info("[%s] RAG 自检 | 查询=%s", rid, q)
+            ev, src = rag_search(q, cfg, rid)
+            LOG.info("[%s] RAG 自检结果 | 来源=%s | 命中=%d | %.2fs", rid, src, len(ev), time.time() - t)
             return self._json({"ok": True, "source": src, "count": len(ev), "evidence": ev})
 
         if path == "/api/prepare":
+            t_req = time.time()
+            rid = qclog.rid()
             data = self._body()
             question = (data.get("question") or "").strip()
             profile = data.get("profile") or read_json(PROFILE_PATH, {})
             child = active_child(profile)
+            LOG.info("[%s] ─────── 新问题：%s", rid, question)
             if not child:
+                LOG.warning("[%s] 拦截：未建立孩子档案", rid)
                 return self._json({"error": "no_child", "message": "请先在「档案」中建立孩子信息，再来咨询。"}, 400)
+            LOG.info("[%s] 档案：%s | 区县级=%s | 成绩=%s",
+                     rid, child_brief(child), loc_of(child) or "缺失",
+                     ",".join("%s=%s" % (k, v) for k, v in (child.get("scores") or {}).items() if v) or "未填")
 
+            t = time.time()
             agent, how, why = route_agent(question, cfg)
             trace = [{"code": "R-01", "text": "路由「%s」→ %s（%s）" % (agent["name"], how, why)}]
+            LOG.info("[%s] R-01 路由 → %s | 方式=%s | %s | %.2fs", rid, agent["name"], how, why, time.time() - t)
 
+            t = time.time()
             slots, missing, slot_trace = judge_slots(agent, question, child)
             trace.extend(slot_trace)
+            LOG.info("[%s] S-02 槽位 | 取得 %d 项：%s | 缺失 %d 项：%s | %.2fs",
+                     rid, len(slots), json.dumps(slots, ensure_ascii=False) if slots else "-",
+                     len(missing), ",".join(s["key"] for s in missing) or "-", time.time() - t)
 
             extra = data.get("extra_slots") or {}
             if extra:
@@ -991,9 +1033,18 @@ class Handler(BaseHTTPRequestHandler):
                         filled += 1
                 missing = [s for s in missing if not extra.get(s["key"])]
                 trace.append({"code": "S-03", "text": "家长补充 %d 项信息 → 按补充值重新作答" % filled})
+                LOG.info("[%s] S-03 家长补充 %d 项：%s", rid, filled, json.dumps(extra, ensure_ascii=False))
 
-            evidence, ev_src = rag_search(question, cfg)
+            t = time.time()
+            evidence, ev_src = rag_search(question, cfg, rid)
             trace.append({"code": "E-04", "text": "检索命中 %d 段（%s）" % (len(evidence), "本地 RAG" if ev_src == "rag" else "模拟知识库")})
+            LOG.info("[%s] E-04 检索 | 来源=%s | 命中=%d 段 | 耗时=%.2fs", rid, ev_src, len(evidence), time.time() - t)
+            for e in evidence:
+                LOG.info("[%s]   #%d %s | 年份=%s | %d字 | %s | %s",
+                         rid, e.get("id"), qclog.brief(e.get("title"), 40),
+                         e.get("year") or "未标注", len(e.get("content") or ""),
+                         qclog.brief(e.get("source"), 30) or "-",
+                         qclog.brief(e.get("content"), 50))
 
             gate = validity_gate(question, evidence)
             gate_text = {
@@ -1005,9 +1056,13 @@ class Handler(BaseHTTPRequestHandler):
                 "skip": "非政策类问题 → 不启用时效校验",
             }.get(gate.get("status"), "")
             trace.append({"code": "V-03", "text": "时效校验：%s" % gate_text})
+            LOG.info("[%s] V-03 时效 | 状态=%s | 目标年份=%s | 资料年份=%s | %s",
+                     rid, gate.get("status"), gate.get("target") or "-",
+                     gate.get("years") or "-", gate_text)
 
             kind = disclaimer_for(question, agent)
             trace.append({"code": "D-05", "text": "免责分级：%s" % {"MEDICAL": "健康类（转介 + 观察阈值）", "POLICY": "政策类（来源 + 启用年份）", "GENERAL": "一般建议"}[kind]})
+            LOG.info("[%s] D-05 免责分级=%s", rid, kind)
 
             form = None
             if missing:
@@ -1020,6 +1075,10 @@ class Handler(BaseHTTPRequestHandler):
                         for s in missing
                     ],
                 }
+
+            LOG.info("[%s] P-05 澄清表单=%s | 准备完成 %.2fs",
+                     rid, ("下发表单 %d 项" % len(missing)) if missing else "不追问",
+                     time.time() - t_req)
 
             return self._json({
                 "agent": {"id": agent["id"], "name": agent["name"], "persona": agent["persona"]},
@@ -1037,6 +1096,8 @@ class Handler(BaseHTTPRequestHandler):
             })
 
         if path == "/api/chat/stream":
+            t_gen = time.time()
+            rid = qclog.rid()
             data = self._body()
             question = (data.get("question") or "").strip()
             agent_id = data.get("agent_id") or "general"
@@ -1048,31 +1109,57 @@ class Handler(BaseHTTPRequestHandler):
             child = active_child(profile)
             agents = cfg["routing"]["agents"]
             agent = next((a for a in agents if a["id"] == agent_id), agents[-1])
+            first_at = [None]
+            out_chars = [0]
+
+            LOG.info("[%s] ─────── 生成请求 | 专家=%s | 片段=%d 条 | 网关=%s | 免责=%s",
+                     rid, agent["name"], len(evidence), gate.get("status"), kind)
+            if llm_ready(cfg):
+                messages = build_messages(question, agent, child, slots, evidence, gate, kind)
+                sys_len = sum(len(m.get("content") or "") for m in messages)
+                ev_len = sum(len(e.get("content") or "") for e in evidence)
+                LOG.info("[%s] P-07 提示词 | 总 %d 字 | 其中参考片段 %d 字 | 模型=%s",
+                         rid, sys_len, ev_len, cfg["llm"].get("model"))
 
             self._sse_start()
             try:
                 if llm_ready(cfg):
-                    messages = build_messages(question, agent, child, slots, evidence, gate, kind)
                     try:
                         for piece in llm_stream_iter(cfg, messages):
+                            if first_at[0] is None:
+                                first_at[0] = time.time() - t_gen
+                                LOG.info("[%s] G-08 首字到达 %.1fs", rid, first_at[0])
+                            out_chars[0] += len(piece)
                             self._sse_send({"t": piece})
                     except Exception as exc:
-                        self._sse_send({"t": "\n\n> 模型调用失败：%s。已切换为本地模拟回答。\n\n" % exc})
-                        text = mock_answer(question, agent, child, slots, evidence, gate, kind)
-                        for i in range(0, len(text), 8):
-                            self._sse_send({"t": text[i:i + 8]})
-                            time.sleep(0 if FAST else 0.012)
+                        LOG.warning("[%s] G-09 模型调用失败：%s", rid, exc)
+                        msg = (
+                            "\n\n> **这次没能生成回答。** 模型服务返回：%s\n"
+                            ">\n"
+                            "> 路由、检索和依据链都已经完成并保留在上面，直接再发一次同样的问题即可重试。\n"
+                            % exc
+                        )
+                        out_chars[0] = len(msg)
+                        self._sse_send({"t": msg})
                 else:
+                    LOG.info("[%s] G-08 未接入模型，走本地模拟回答", rid)
                     text = mock_answer(question, agent, child, slots, evidence, gate, kind)
+                    out_chars[0] = len(text)
                     for i in range(0, len(text), 8):
                         self._sse_send({"t": text[i:i + 8]})
                         time.sleep(0 if FAST else 0.014)
                 self._sse_send({"done": True})
+                LOG.info("[%s] G-10 生成完成 | 首字=%s | 总耗时=%.1fs | 输出=%d字",
+                         rid, ("%.1fs" % first_at[0]) if first_at[0] else "-",
+                         time.time() - t_gen, out_chars[0])
             except (BrokenPipeError, ConnectionResetError):
-                pass
+                LOG.warning("[%s] G-11 客户端断开，生成中断 | 已输出=%d字 | %.1fs",
+                            rid, out_chars[0], time.time() - t_gen)
             return
 
         if path == "/api/report":
+            t_rep = time.time()
+            rid = qclog.rid()
             data = self._body()
             question = (data.get("question") or "").strip()
             agent_id = data.get("agent_id") or "general"
@@ -1084,10 +1171,15 @@ class Handler(BaseHTTPRequestHandler):
             child = active_child(profile)
             agents = cfg["routing"]["agents"]
             agent = next((a for a in agents if a["id"] == agent_id), agents[-1])
+            LOG.info("[%s] ─────── 生成报告 | 专家=%s | 片段=%d 条 | 问题=%s",
+                     rid, agent["name"], len(evidence), qclog.brief(question, 40))
             report = build_report(question, agent, child, slots, evidence, gate, kind, cfg)
             report["disclaimer"] = DISCLAIMER_TEXT[kind]
             report["watermark"] = cfg.get("app", {}).get("watermark", "")
             report["generated_at"] = time.strftime("%Y-%m-%d %H:%M")
+            LOG.info("[%s] RPT-01 报告完成 | 标题=%s | %d 章 | 计划 %d 阶段 | %.1fs",
+                     rid, qclog.brief(report.get("title"), 30), len(report.get("sections") or []),
+                     len(report.get("plan") or []), time.time() - t_rep)
             return self._json({"ok": True, "report": report})
 
         return self._json({"error": "not found"}, 404)
