@@ -1,4 +1,5 @@
 {
+  "_comment": "这是配置模板，不要在本文件填写密钥。首次运行会自动复制成 config.json，密钥只写在 config.json（已被 .gitignore 排除）。",
   "app": {
     "name": "启程",
     "subtitle": "学业规划助手",
