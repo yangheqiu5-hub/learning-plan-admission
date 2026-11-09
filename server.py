@@ -350,8 +350,8 @@ def guess_grade(text):
     return None
 
 
-def slot_value(slot, question, child):
-    """返回 (值, 来源)。来源：input / profile"""
+def slot_from_question(slot, question, child):
+    """只从当前这句话里抽取，返回 (值, 来源)。来源：input / profile"""
     key = slot["key"]
     opts = slot.get("options") or []
 
@@ -386,29 +386,84 @@ def slot_value(slot, question, child):
     picked = pick_from_options()
     if picked:
         return picked, "input"
+    intent = child.get("intention") or {}
     mapped = {
-        "interest": child.get("interest"),
-        "direction": child.get("direction"),
-        "country": child.get("country"),
+        "interest": intent.get("interest"),
+        "direction": intent.get("direction"),
+        "country": intent.get("country"),
+        "budget": intent.get("invest"),
+        "foundation": intent.get("foundation"),
     }.get(key)
     if mapped:
         return mapped, "profile"
     return None, None
 
 
+def slot_value(slot, question, child):
+    """先看这句话，再取档案里记录过的答案——记录过的就不再追问。"""
+    val, src = slot_from_question(slot, question, child)
+    if val:
+        return val, src
+    lv = ((child.get("learned") or {}).get(slot["key"]) or {}).get("v")
+    if lv:
+        return lv, "learned"
+    return None, None
+
+
 def judge_slots(agent, question, child):
-    slots, missing, trace = {}, [], []
+    """槽位判定。返回 (slots, missing, trace, patch)。
+
+    patch 是本轮新得知、需要写回档案的项：问题里提到的 + 家长在表单里填的。
+    已经记录过的槽位不再追问，直接当作已知信息。
+    """
+    slots, missing, trace, patch = {}, [], [], []
     for s in agent.get("slots", []):
         val, src = slot_value(s, question, child)
         if val:
-            slots[s["key"]] = val
-            trace.append({"code": "S-02", "text": "槽位「%s」已取得（%s）" % (s["label"], "用户输入" if src == "input" else "档案静默取值")})
+            if src == "learned":
+                slots[s["key"]] = val + "（档案已记录）"
+                trace.append({"code": "S-02", "text": "槽位「%s」已记录在档案，不再追问" % s["label"]})
+            elif src == "profile":
+                slots[s["key"]] = val
+                trace.append({"code": "S-02", "text": "槽位「%s」取自档案（%s）" % (s["label"], "按区县执行" if s["key"] == "district" else "无需追问")})
+            else:
+                slots[s["key"]] = val
+                patch.append({"key": s["key"], "label": s["label"],
+                              "value": val if len(val) <= 60 else val[:60] + "…",
+                              "from": "问题中提到"})
+                trace.append({"code": "S-02", "text": "槽位「%s」已取得（用户输入）并记入档案" % s["label"]})
         elif s.get("required"):
             missing.append(s)
-            trace.append({"code": "S-02", "text": "槽位「%s」缺失，档案无此项 → 下发澄清表单" % s["label"]})
+            trace.append({"code": "S-02", "text": "槽位「%s」档案无记录 → 下发澄清表单" % s["label"]})
         else:
             trace.append({"code": "S-02", "text": "槽位「%s」缺失但非必需，不打断作答" % s["label"]})
-    return slots, missing, trace
+    return slots, missing, trace, patch
+
+
+def clean_district(text):
+    """把「北京海淀区」这类前缀去掉，只留区县名。"""
+    out = text
+    for c in CITY_WORDS:
+        if out.startswith(c) and len(out) > len(c) + 1:
+            out = out[len(c):]
+            break
+    return out
+
+
+def detect_updates(question, child):
+    """从问题里认出年级、区县，与档案不一致就写回去（家长本人说的，以本次为准）。"""
+    out = []
+    g = guess_grade(question)
+    if g and g != (child.get("grade") or ""):
+        out.append({"key": "grade", "label": "就读年级", "value": g,
+                    "old": child.get("grade") or "", "from": "问题中提到"})
+    m = re.search(r"([\u4e00-\u9fa5]{2,8}(?:区|县))", question)
+    if m:
+        d = clean_district(m.group(1))
+        if d and d != (child.get("district") or ""):
+            out.append({"key": "district", "label": "区 / 县", "value": d,
+                        "old": child.get("district") or "", "from": "问题中提到"})
+    return out
 
 
 # ---------------------------------------------------------------- RAG
@@ -1134,18 +1189,25 @@ class Handler(BaseHTTPRequestHandler):
             LOG.info("[%s] R-01 路由 → %s | 方式=%s | %s | %.2fs", rid, agent["name"], how, why, time.time() - t)
 
             t = time.time()
-            slots, missing, slot_trace = judge_slots(agent, question, child)
+            slots, missing, slot_trace, patch = judge_slots(agent, question, child)
             trace.extend(slot_trace)
+            for u in detect_updates(question, child):
+                patch.append(u)
+                trace.append({"code": "S-04", "text": "档案更新：%s %s → %s（%s）" % (
+                    u["label"], ("「" + u["old"] + "」") if u["old"] else "空", u["value"], u["from"])})
+                LOG.info("[%s] S-04 档案更新 %s：%s -> %s", rid, u["key"], u["old"] or "空", u["value"])
             LOG.info("[%s] S-02 槽位 | 取得 %d 项：%s | 缺失 %d 项：%s | %.2fs",
                      rid, len(slots), json.dumps(slots, ensure_ascii=False) if slots else "-",
                      len(missing), ",".join(s["key"] for s in missing) or "-", time.time() - t)
 
             extra = data.get("extra_slots") or {}
             if extra:
+                label_of = {x["key"]: x["label"] for x in (agent.get("slots") or [])}
                 filled = 0
                 for k, v in extra.items():
                     if v:
                         slots[k] = v
+                        patch.append({"key": k, "label": label_of.get(k, k), "value": v, "from": "家长补充"})
                         filled += 1
                 missing = [s for s in missing if not extra.get(s["key"])]
                 trace.append({"code": "S-03", "text": "家长补充 %d 项信息 → 按补充值重新作答" % filled})
@@ -1192,6 +1254,9 @@ class Handler(BaseHTTPRequestHandler):
                     ],
                 }
 
+            if patch:
+                LOG.info("[%s] S-05 写入档案 %d 项：%s", rid, len(patch),
+                         json.dumps([(p0["key"], p0["value"]) for p0 in patch], ensure_ascii=False))
             LOG.info("[%s] P-05 澄清表单=%s | 准备完成 %.2fs",
                      rid, ("下发表单 %d 项" % len(missing)) if missing else "不追问",
                      time.time() - t_req)
@@ -1206,6 +1271,7 @@ class Handler(BaseHTTPRequestHandler):
                 "gate": gate,
                 "kind": kind,
                 "child_brief": child_brief(child),
+                "profile_patch": patch,
                 "mode": "mock" if not llm_ready(cfg) else "real",
                 "rag_source": ev_src,
                 "suggestion": "跳过" if missing else "",

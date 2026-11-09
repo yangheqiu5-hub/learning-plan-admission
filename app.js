@@ -70,6 +70,38 @@ function childBrief(c) {
   return [c.grade, loc].filter(Boolean).join('｜') || '档案待完善';
 }
 
+/* ---------------- 档案写回 ---------------- */
+/* 服务端把「问题里提到的 / 表单里填的」作为 patch 返回，在这里落到孩子档案上，下次不再追问 */
+const PATCH_FIELD = {
+  district: (c, v) => { c.district = v; },
+  grade: (c, v) => { c.grade = v; },
+  interest: (c, v) => { c.intention = c.intention || {}; c.intention.interest = v; },
+  direction: (c, v) => { c.intention = c.intention || {}; c.intention.direction = v; },
+  country: (c, v) => { c.intention = c.intention || {}; c.intention.country = v; },
+  budget: (c, v) => { c.intention = c.intention || {}; c.intention.invest = v; },
+  foundation: (c, v) => { c.intention = c.intention || {}; c.intention.foundation = v; },
+};
+
+function applyProfilePatch(patch) {
+  if (!patch || !patch.length) return [];
+  const c = activeChild();
+  if (!c) return [];
+  c.learned = c.learned || {};
+  const changed = [];
+  patch.forEach(q => {
+    if (!q || !q.key || !q.value) return;
+    const before = (c.learned[q.key] || {}).v || '';
+    c.learned[q.key] = { v: q.value, label: q.label || q.key, from: q.from || '', t: Date.now() };
+    const set = PATCH_FIELD[q.key];
+    if (set) { try { set(c, q.value); } catch (e) {} }
+    if (before !== q.value) changed.push({ label: q.label || q.key, from: before, to: q.value });
+  });
+  if (c.demo && c.name !== '示例孩子') c.demo = false;
+  save(LS.profile, S.profile);
+  if (S.online) api('/api/profile', S.profile).catch(() => {});
+  return changed;
+}
+
 /* ---------------- 启动 ---------------- */
 async function boot() {
   S.profile = load(LS.profile, { activeId: null, children: [] });
@@ -605,6 +637,12 @@ async function runTurn(m, question, extra, keepText) {
   m.form = prep.form;
   m.question = question;
   m.extra = extra || {};
+  const patchChanged = applyProfilePatch(prep.profile_patch);
+  if (patchChanged.length) {
+    const first = patchChanged[0];
+    const tip = first.from ? (first.label + '：' + first.from + ' → ' + first.to) : (first.label + ' 已记入档案');
+    setTimeout(() => toast('已记入档案 · ' + tip), 900);
+  }
   patchAi(m);
 
   if (prep.form && !Object.keys(extra || {}).length) {
@@ -802,12 +840,21 @@ function renderProfile() {
   let body = '';
 
   if (profSec === 'basic') {
-    body = pfCard('basic', '基本信息',
-      '<div class="pf-grid">'
+    let basicRead = '<div class="pf-grid">'
       + pfItem('姓名', c.name) + pfItem('性别', c.gender) + pfItem('您的身份', c.role || '家长')
       + pfItem('就读年级', c.grade) + pfItem('省份', c.province) + pfItem('城市', c.city)
       + pfItem('区 / 县', c.district)
-      + '</div>',
+      + '</div>';
+    const learned = c.learned || {};
+    const lk = Object.keys(learned).filter(k => learned[k] && learned[k].v);
+    if (lk.length) {
+      basicRead += '<div class="pf-split"></div>'
+        + '<div class="pf-sub">咨询中记录（已用于后续回答，不必重复填写）</div>'
+        + '<div class="pf-grid two">'
+        + lk.map(k => pfItem(learned[k].label || k, learned[k].v)).join('')
+        + '</div>';
+    }
+    body = pfCard('basic', '基本信息', basicRead,
       field('姓名', '<input data-f="name" value="' + esc(c.name) + '">')
       + field('性别', select('gender', ['男', '女'], c.gender))
       + field('您的身份', select('role', ['家长', '其他监护人'], c.role || '家长'))
