@@ -4,11 +4,13 @@
 const $ = (s, r) => (r || document).querySelector(s);
 const $$ = (s, r) => Array.from((r || document).querySelectorAll(s));
 
-const LS = { profile: 'qc_profile', sessions: 'qc_sessions', reports: 'qc_reports' };
+const LS = { profile: 'qc_profile', sessions: 'qc_sessions', reports: 'qc_reports', convs: 'qc_convs' };
 
 const S = {
   health: null,
   profile: { activeId: null, children: [] },
+  convs: [],
+  activeConvId: null,
   msgs: [],
   reports: [],
   streaming: false,
@@ -72,8 +74,7 @@ function childBrief(c) {
 async function boot() {
   S.profile = load(LS.profile, { activeId: null, children: [] });
   S.reports = load(LS.reports, []);
-  const cached = load(LS.sessions, null);
-  if (cached && cached.msgs) { S.msgs = cached.msgs; }
+  initConvs();
 
   if (!S.profile.children.length) {
     const kid = {
@@ -146,6 +147,98 @@ function switchTab(name) {
 }
 $$('.tabbar button').forEach(b => b.onclick = () => switchTab(b.dataset.tab));
 $('#kidChip').onclick = () => switchTab('profile');
+
+/* ---------------- 会话（多对话） ---------------- */
+function initConvs() {
+  const saved = load(LS.convs, null);
+  if (saved && Array.isArray(saved.list) && saved.list.length) {
+    S.convs = saved.list;
+    S.activeConvId = (saved.activeId && S.convs.some(c => c.id === saved.activeId))
+      ? saved.activeId : S.convs[0].id;
+  } else {
+    // 兼容旧版单会话数据
+    const legacy = load(LS.sessions, null);
+    const msgs = (legacy && legacy.msgs) || [];
+    const c = { id: uid(), title: convTitle(msgs), msgs: msgs, updatedAt: Date.now() };
+    S.convs = [c];
+    S.activeConvId = c.id;
+    save(LS.convs, { activeId: c.id, list: S.convs });
+  }
+  S.msgs = curConv().msgs;
+}
+
+function curConv() {
+  return S.convs.find(c => c.id === S.activeConvId) || S.convs[0];
+}
+
+function convTitle(msgs) {
+  const first = (msgs || []).find(m => m.role === 'user');
+  return first ? first.text.slice(0, 22) : '新对话';
+}
+
+function saveConv() {
+  const c = curConv();
+  if (!c) return;
+  c.updatedAt = Date.now();
+  if (!c.msgs.length) c.title = '新对话';
+  else if (!c.title || c.title === '新对话') c.title = convTitle(c.msgs);
+  save(LS.convs, { activeId: S.activeConvId, list: S.convs });
+}
+
+function newConv() {
+  if (S.streaming) { toast('当前回答还在生成，稍等一下'); return; }
+  const c = { id: uid(), title: '新对话', msgs: [], updatedAt: Date.now() };
+  S.convs.unshift(c);
+  S.activeConvId = c.id;
+  S.msgs = c.msgs;
+  saveConv();
+  $('#convPanel').classList.add('hidden');
+  renderMsgs();
+  switchTab('chat');
+  setTimeout(() => $('#input').focus(), 60);
+}
+
+function switchConv(id) {
+  $('#convPanel').classList.add('hidden');
+  if (id === S.activeConvId) return;
+  if (S.streaming) { toast('当前回答还在生成，稍等一下'); return; }
+  S.activeConvId = id;
+  S.msgs = curConv().msgs;
+  saveConv();
+  renderMsgs();
+}
+
+function renderConvList() {
+  const box = $('#convList');
+  if (!box) return;
+  const list = S.convs.slice().sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
+  if (!list.length) {
+    box.innerHTML = '<div class="conv-empty">还没有对话</div>';
+    return;
+  }
+  box.innerHTML = list.map(c => {
+    const n = (c.msgs || []).filter(m => m.role === 'user').length;
+    const d = new Date(c.updatedAt || Date.now());
+    const time = d.toLocaleString('zh-CN', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false });
+    return '<button class="conv-item' + (c.id === S.activeConvId ? ' on' : '') + '" data-id="' + c.id + '">'
+      + '<b>' + esc(c.title || '新对话') + '</b><small>' + n + ' 轮 · ' + esc(time) + '</small></button>';
+  }).join('');
+  $$('.conv-item', box).forEach(b => b.onclick = () => switchConv(b.dataset.id));
+}
+
+$('#convBtn').onclick = (e) => {
+  e.stopPropagation();
+  const p = $('#convPanel');
+  if (p.classList.contains('hidden')) { renderConvList(); p.classList.remove('hidden'); }
+  else p.classList.add('hidden');
+};
+$('#newConvBtn').onclick = newConv;
+$('#convNew').onclick = newConv;
+document.addEventListener('click', (e) => {
+  const p = $('#convPanel');
+  if (!p || p.classList.contains('hidden')) return;
+  if (!p.contains(e.target) && !e.target.closest('#convBtn')) p.classList.add('hidden');
+});
 
 /* ---------------- 空态 ---------------- */
 function renderPresets() {
@@ -460,7 +553,7 @@ function scheduleRender(m) {
 }
 
 function persistSession() {
-  save(LS.sessions, { id: 'local', msgs: S.msgs, updatedAt: Date.now() });
+  saveConv();
 }
 
 /* ---------------- 澄清表单 ---------------- */
