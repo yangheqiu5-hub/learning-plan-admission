@@ -20,6 +20,7 @@ import threading
 import urllib.error
 import urllib.request
 import webbrowser
+from concurrent.futures import ThreadPoolExecutor
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 
 import qclog
@@ -101,6 +102,25 @@ def loc_of(child):
     return "".join(parts)
 
 
+def timeline_facts(child):
+    """把年级折算成关键节点年份，写进档案摘要给模型直接用。
+
+    不写这一段，模型就会自己拿「三年级」去减高考，实测能算出「距高考 5-6 年」
+    （实际 10 年）。算术是我们该做的事，不该让它猜。
+    """
+    i = grade_idx(child)
+    if i is None:
+        return ""
+    y = time.localtime().tm_year
+    marks = []
+    if i <= 5:
+        marks.append("%d 年小升初" % (y + 6 - i))
+    if i <= 8:
+        marks.append("%d 年中考" % (y + 9 - i))
+    marks.append("%d 年高考（距今 %d 年）" % (y + 12 - i, 12 - i))
+    return "时间轴：" + "、".join(marks)
+
+
 def child_brief(child):
     if not child:
         return "未填写档案"
@@ -110,6 +130,9 @@ def child_brief(child):
     loc = loc_of(child)
     if loc:
         parts.append(loc)
+    tl = timeline_facts(child)
+    if tl:
+        parts.append(tl)
     if child.get("name"):
         parts.insert(0, child["name"])
     return "｜".join(parts) if parts else "档案待完善"
@@ -298,22 +321,22 @@ def route_agent(question, cfg):
             catalog = "\n".join(
                 "- %s：%s" % (a["id"], a["persona"]) for a in agents if a["id"] != "general"
             )
-            out = llm_complete(
-                cfg,
-                [
-                    {
-                        "role": "system",
-                        "content": "你是意图分类器。只输出 JSON，不要解释。可选值见列表，无法归类输出 general。",
-                    },
-                    {
-                        "role": "user",
-                        "content": "可选领域：\n%s\n\n用户问题：%s\n\n输出格式：{\"agent\":\"learning\"}" % (catalog, question),
-                    },
-                ],
-                max_tokens=40,
-                temperature=0,
-                timeout=5,
-            )
+            msgs = [
+                {
+                    "role": "system",
+                    "content": "你是意图分类器。只输出 JSON，不要解释。可选值见列表，无法归类输出 general。",
+                },
+                {
+                    "role": "user",
+                    "content": "可选领域：\n%s\n\n用户问题：%s\n\n输出格式：{\"agent\":\"learning\"}" % (catalog, question),
+                },
+            ]
+            # 分类类任务走小模型：主模型在这里动辄 25s 以上，等于没有兜底
+            m2 = _intent_model(cfg)
+            if m2:
+                out = _complete_with(m2, msgs, max_tokens=40, temperature=0, timeout=4)
+            else:
+                out = llm_complete(cfg, msgs, max_tokens=40, temperature=0, timeout=5)
             m = re.search(r'"agent"\s*:\s*"([a-z_]+)"', out or "")
             if m:
                 for a in agents:
@@ -349,16 +372,236 @@ def pick_variant(t, cue):
     return t
 
 
-def detect_intent(question, cfg):
-    """按「求证→对比→依据→概念→兜底方案」的顺序找第一个命中的类型。
+# ---------------------------------------------------------------- 类型判定
+# 判定分四层，从准到糙：
+#   L0 切分   —— 一句话里多个诉求，按问号/逗号切开，取主问（纯规则，零成本）
+#   L1 模型   —— 小模型判主类型 + 次类型 + 置信度（与检索并行，首字延迟不增加）
+#   L2 词根   —— 模型不可用/超时/低置信时，用配置里的词根表兜底
+#   L3 默认   —— 归方案类
+# 词根不再单独决定结论：它只在模型拿不到结果时生效，并作为模型判定的对照记进日志。
 
-    纯词根判定，零延迟。默认类型（方案类）不参与命中，作为兜底。
-    两处兜底：①句尾是非问（…吗/么）归 L1，救回「X推荐吗」「能上吗」这类词表外问法；
-    ②L4 按命中词分定义型/资源推荐型两套骨架。
+INTENT_CACHE = {}
+INTENT_CACHE_MAX = 500
+INTENT_LOCK = threading.Lock()
+
+# 特指疑问词：出现即说明在问"什么/哪/怎么/多少"，不是在求证一句话对不对
+WH_WORDS = ("什么", "啥", "哪", "怎么", "如何", "多少", "几", "谁", "为什么", "为啥", "多久")
+
+INTENT_SYS = (
+    "你是家长提问分类器。判断家长这句话要什么，只输出 JSON，不要解释。\n"
+    "\n"
+    "五类：\n"
+    "L1 检核/求证：家长先摆出一个说法或判断，再问它对不对、靠不靠谱、来不来得及。\n"
+    "L2 决策/对比：在两个以上选项里要拍板。\n"
+    "L3 原因/依据：问为什么、凭什么、原理是什么。\n"
+    "L4 概念/信息：问定义、参数、价格、年龄门槛、政策原文内容。\n"
+    "L5 方案/行动：问路径、办法、怎么走、下一步做什么、有没有好的做法。\n"
+    "\n"
+    "判定要点：\n"
+    "1. 句尾的「吗」不构成求证。「有好的建议吗」「有什么途径吗」「学费贵吗」是在要方案或信息，不是 L1。\n"
+    "   只有句子里已经含有一个待检验的判断（是不是/该不该/真的/靠谱）才是 L1。\n"
+    "2. 一句话含多个诉求时先切分，primary 取家长最想要的那个：带「怎么/如何/建议/规划」的诉求优先。\n"
+    "3. 费用、名额、年份、政策条文这类客观查询归 L4；要一条可执行的路线归 L5。\n"
+    "4. 拿不准时宁可给 L5 或 L4，不要给 L1。\n"
+    "\n"
+    "同时判断：要答准这题，还缺哪 1—2 个只有家长自己知道的前提。\n"
+    "只问决策，不问事实：年级、区县、成绩、政策条文这些系统已有或能查，不许问。\n"
+    "追问不是把家长的话换个说法问回去：「您想了解哪些 X」这种不算追问，答了也不改变结论。\n"
+    "每条追问都必须是一个能改变答案的前提选择，比如「现在就要结果还是先做准备」。\n"
+    "注意示例只示意格式，不要把它套到不相关的题目上。\n"
+    "典型决策前提：现在就要结果还是先做准备、预算量级、在两条路之间更看重什么、愿不愿意改变现状。\n"
+    "每条给 2—4 个互斥选项，并按最可能的情况指定一个推荐项 rec（家长点一下就能过）。\n"
+    "信息已经够答这题时，ask 给空数组，不要凑数。\n"
+    "\n"
+    '输出格式：{"split":["诉求1","诉求2"],"primary":"L5","secondary":["L4"],"confidence":0.0,'
+    '"ask":[{"key":"时间定位","label":"您是想现在就走，还是先做准备？","why":"两种情况答案不同",'
+    '"options":["先做准备","现在就走"],"rec":"先做准备"}]}'
+)
+
+
+def split_questions(question):
+    """把一句话切成若干诉求。只切"含疑问标记"的分句，避免把状语切成果。"""
+    parts = [p.strip() for p in re.split(r"[？?！!；;\n]+", question) if p.strip()]
+    out = []
+    for p in parts:
+        # 逗号只在两侧都像独立诉求时才切（右侧带疑问词）
+        segs = re.split(r"[，,]", p)
+        buf = ""
+        for s in segs:
+            s = s.strip()
+            if not s:
+                continue
+            if buf and any(w in s for w in WH_WORDS + ("吗", "么")):
+                out.append(buf)
+                buf = s
+            else:
+                buf = (buf + "，" + s) if buf else s
+        if buf:
+            out.append(buf)
+    return out or [question]
+
+
+def _intent_model(cfg):
+    """分类专用模型：默认取备用模型（glm-4-flash，实测 1.5s 稳定），可单独配置覆盖。"""
+    llm = cfg.get("llm") or {}
+    ic = (cfg.get("intent") or {}).get("llm") or {}
+    if not ic.get("enabled", True):
+        return None
+    fb = llm.get("fallback") or {}
+    base = ic.get("base_url") or fb.get("base_url") or llm.get("base_url")
+    key = ic.get("api_key") or fb.get("api_key") or llm.get("api_key")
+    model = ic.get("model") or fb.get("model") or llm.get("model")
+    if not (base and key and model):
+        return None
+    return {
+        "base_url": base,
+        "api_key": key,
+        "model": model,
+        "timeout": ic.get("timeout", 4),
+        "temperature": 0,
+        "max_tokens": ic.get("max_tokens", 90),
+    }
+
+
+def intent_from_model(question, cfg):
+    """调小模型判定。任何异常都返回 None，由词根兜底，绝不阻塞主流程。"""
+    m = _intent_model(cfg)
+    if not m:
+        return None
+    parts = split_questions(question)
+    hint = ""
+    if len(parts) > 1:
+        hint = "\n（初步切分，仅供参考：%s）" % " ｜ ".join(
+            "%d.%s" % (i + 1, p) for i, p in enumerate(parts))
+    msgs = [
+        {"role": "system", "content": INTENT_SYS},
+        {"role": "user", "content": "家长问题：%s%s" % (question, hint)},
+    ]
+    out = _complete_with(m, msgs, max_tokens=m["max_tokens"], temperature=0, timeout=m["timeout"])
+    obj = None
+    hit = re.search(r"\{[\s\S]*\}", out or "")
+    if hit:
+        try:
+            obj = json.loads(hit.group(0))
+        except Exception:
+            obj = None
+    if not isinstance(obj, dict):
+        return None
+    primary = str(obj.get("primary") or "").strip().upper()
+    if primary not in ("L1", "L2", "L3", "L4", "L5"):
+        return None
+    sec = [str(x).strip().upper() for x in (obj.get("secondary") or []) if str(x).strip().upper() in
+           ("L1", "L2", "L3", "L4", "L5")]
+    # 置信度只作参考：小模型经常直接给 0 或 1，给 0 不代表它没把握，
+    # 所以 0 一律当作"未给"（None），只有明确落在 (0,0.5) 才算低置信。
+    try:
+        conf = float(obj.get("confidence"))
+    except Exception:
+        conf = None
+    if conf is not None and (conf <= 0 or conf > 1):
+        conf = None
+    split = [str(x).strip() for x in (obj.get("split") or []) if str(x).strip()]
+    return {"primary": primary, "secondary": _filter_secondary([x for x in sec if x != primary], question),
+            "confidence": conf, "split": split, "ask": _parse_ask(obj, question)}
+
+
+# 追问由模型一并给出（和类型判定同一次调用，不额外增加延迟）。
+# 只要它能生成 2 条，就不再依赖几个手写函数刚好命中某种问法。
+ASK_MAX = 2
+FACT_WORDS = ("年级", "几年级", "区县", "哪个区", "成绩", "分数", "排名", "学校名")
+# 复述问题式的"追问"：看着像提问，其实只是把家长的话换了个说法，答了也不改变结论
+ECHO_WORDS = ("您想了解", "您希望了解", "想了解哪", "想知道哪", "需要了解哪", "帮您分析")
+# 升学/路径类话题才存在"现在走还是先准备"这种前提，别的问题问它是模板残留
+PLAN_WORDS = ("升学", "择校", "留学", "国际", "港", "高考", "中考", "转轨",
+              "规划", "路线", "途径", "报班", "志愿", "报考", "身份")
+PATH_TEMPLATE = ("现在就走", "先做准备", "这条路", "多久内落地", "时间窗口")
+
+
+def _echo_question(label, question):
+    """追问里出现问题原句的连续片段，就是复述，不是追问。"""
+    q = re.sub(r"[，。？！、,?！\s]", "", question or "")
+    t = re.sub(r"[，。？！、,?！\s]", "", label or "")
+    for n in (14, 12, 10, 8):
+        for i in range(0, max(0, len(q) - n) + 1):
+            if q[i:i + n] in t:
+                return True
+    return False
+
+
+def _similar_label(a, b):
+    """两条追问问的是不是同一件事：共享 4 个以上汉字就算重复。
+
+    「孩子具体是什么表现」和「孩子最让您头疼的具体表现」共享 7 个字，
+    家长看到的就是同一个问题问了两次。
+    """
+    x = set(re.sub(r"[^\u4e00-\u9fa5a-zA-Z0-9]", "", a or ""))
+    y = set(re.sub(r"[^\u4e00-\u9fa5a-zA-Z0-9]", "", b or ""))
+    return len(x & y) >= 4
+
+
+def _parse_ask(obj, question):
+    """校验模型给的追问：只收决策类，必须 2 个以上选项，宁缺毋滥。"""
+    out = []
+    for a in (obj.get("ask") or []):
+        if len(out) >= ASK_MAX:
+            break
+        if not isinstance(a, dict):
+            continue
+        key = str(a.get("key") or "").strip()
+        label = str(a.get("label") or "").strip()
+        opts = [str(x).strip() for x in (a.get("options") or []) if str(x).strip()][:4]
+        if not key or not label or len(opts) < 2:
+            continue
+        if len(key) > 12 or len(label) > 60:
+            continue
+        # 问事实是无效追问：系统已有档案，或者根本推得出来
+        if any(w in key or w in label for w in FACT_WORDS):
+            continue
+        # 复述问题不算追问
+        if any(w in label for w in ECHO_WORDS) or _echo_question(label, question):
+            continue
+        # 把升学路径的前提套到作业拖拉上，是模型抄示例，不是真缺口
+        if not any(w in question for w in PLAN_WORDS) and any(w in label for w in PATH_TEMPLATE):
+            continue
+        # 和已选中的追问重复
+        if any(_similar_label(label, x["label"]) for x in out):
+            continue
+        rec = str(a.get("rec") or "").strip()
+        out.append({
+            "key": key,
+            "label": label,
+            "why": str(a.get("why") or "").strip()[:60],
+            "options": opts,
+            "rec": rec if rec in opts else opts[0],
+        })
+    return out
+
+
+# 次类型必须有句子里的字面依据，否则模型会把"顺手提一句"当成第二个诉求。
+SEC_CUES = {
+    "L1": ("是不是", "对不对", "对吗", "靠谱", "真的", "算不算", "来得及", "有必要"),
+    "L2": ("还是", "选哪", "哪个", "对比", "二选一", "要不要"),
+    "L3": ("为什么", "为啥", "原因", "原理", "凭什么"),
+    "L4": ("多少", "贵", "费用", "学费", "收费", "几岁", "多大", "是什么", "什么意思",
+           "什么叫", "区别", "名额", "分数", "条件"),
+    "L5": ("怎么", "如何", "建议", "办法", "规划", "步骤", "路径", "途径", "路线"),
+}
+
+
+def _filter_secondary(sec, question):
+    """保留在句子里能找到字面依据的次类型，最多 1 个（多诉求极少超过两类）。"""
+    out = [x for x in sec if any(c in question for c in SEC_CUES.get(x, ()))]
+    return out[:1]
+
+
+def intent_from_rules(question, cfg):
+    """词根兜底。只作模型不可用时的退路，不再单独拍板。
+
+    与旧实现的差别：删掉了「句尾是吗就归 L1」这条确定性错误的保底规则——
+    「有什么途径吗」「有好的建议吗」都带"吗"，却完全不是在求证。
+    现在只有「句尾是非问 + 全句无特指疑问词」才允许落 L1。
     """
     ic = cfg.get("intent") or {}
-    if not ic.get("enabled"):
-        return None, "未启用"
     types = {t["id"]: t for t in (ic.get("types") or [])}
     default_id = ic.get("default") or "L5"
     for tid in (ic.get("order") or []):
@@ -369,45 +612,179 @@ def detect_intent(question, cfg):
             continue
         hit = next((c for c in (t.get("cues") or []) if c in question), None)
         if hit:
-            return pick_variant(t, hit), "命中「%s」" % hit
-    if re.search(r"[吗么]\s*[？?!！]?\s*$", question):
+            return pick_variant(t, hit), "词根命中「%s」" % hit
+    # 方案类词根要先于「句尾吗」规则：「有好的建议吗」含"建议"，不是在求证。
+    # 这类词不参与上面的循环（方案类是默认类型），单独查一次。
+    d0 = types.get(default_id)
+    if d0:
+        hit5 = next((c for c in (d0.get("cues") or []) if c in question), None)
+        if hit5:
+            return pick_variant(d0, hit5), "词根命中「%s」" % hit5
+    if re.search(r"[吗么]\s*[？?!！]?\s*$", question) and not any(w in question for w in WH_WORDS):
         l1 = types.get("L1")
         if l1:
-            return l1, "词根未命中，句尾是非问（…吗）→ 归入检核/求证"
-    d = types.get(default_id)
-    return d, "未命中求证/对比/依据/概念类词根 → 归入方案类"
+            return l1, "句尾是非问且无特指疑问词 → 归入检核/求证"
+    return types.get(default_id), "词根未命中 → 归入方案类"
+
+
+def _remember_intent(key, tid, why, cue, sec, ask=None):
+    """家长问题模板化程度高，同题重复问很多，缓存能省掉绝大部分分类调用。"""
+    with INTENT_LOCK:
+        if len(INTENT_CACHE) >= INTENT_CACHE_MAX:
+            INTENT_CACHE.clear()
+        INTENT_CACHE[key] = (tid, why, cue, list(sec or []), list(ask or []))
+
+
+def cached_ask(question):
+    """取同一道题上次模型给的追问建议（判定阶段一起算出来的，不额外调用）。"""
+    with INTENT_LOCK:
+        cached = INTENT_CACHE.get((question or "").strip())
+    return list(cached[4]) if cached else []
+
+
+def detect_intent(question, cfg):
+    """返回 (类型配置, 判定说明)。模型优先，词根保底，结果按问题缓存。"""
+    ic = cfg.get("intent") or {}
+    if not ic.get("enabled"):
+        return None, "未启用"
+    types = {t["id"]: t for t in (ic.get("types") or [])}
+    default_id = ic.get("default") or "L5"
+    mode = ((ic.get("llm") or {}).get("mode") or "on").lower()
+
+    key = question.strip()
+    with INTENT_LOCK:
+        cached = INTENT_CACHE.get(key)
+    if cached:
+        tid, why, cue, sec, _ask = cached
+        t = types.get(tid)
+        if t and sec:
+            t = dict(t)
+            t["_secondary"] = list(sec)
+        return (pick_variant(t, cue) if (t and cue) else t), why + "（缓存）"
+
+    # 词根先算一次：既是兜底，也是模型判定的对照
+    rule_t, rule_why = intent_from_rules(question, cfg)
+    rule_id = rule_t["id"] if rule_t else default_id
+
+    got = None
+    try:
+        got = intent_from_model(question, cfg)
+    except Exception as exc:
+        LOG.warning("[T-01] 模型判定失败：%s：%s", type(exc).__name__, str(exc)[:120])
+
+    if got:
+        tid = got["primary"]
+        conf = got["confidence"]
+        conf_txt = "置信 %.2f" % conf if conf is not None else "未给置信"
+        if mode == "shadow":
+            # 影子模式：只记日志，仍按词根结论作答，用于上线前比对
+            LOG.info("[T-01] 模型判定 shadow | 模型=%s | 词根=%s | %s | 次类=%s | 切分=%s",
+                     tid, rule_id, conf_txt, ",".join(got["secondary"]) or "-",
+                     " / ".join(got["split"]) or "-")
+            t = types.get(rule_id) or rule_t
+            _remember_intent(key, rule_id, rule_why, None, [], got.get("ask"))
+            return t, rule_why
+        t = types.get(tid)
+        if t:
+            if got["secondary"]:
+                t = dict(t)
+                t["_secondary"] = got["secondary"]
+            agree = "一致" if tid == rule_id else "覆盖词根 %s" % rule_id
+            why = "模型判定 %s（%s，%s%s）" % (
+                tid, conf_txt, agree,
+                "；次类 " + ",".join(got["secondary"]) if got["secondary"] else "")
+            if conf is not None and conf < 0.5:
+                why += "；置信偏低，已并入词根结论"
+                t = types.get(rule_id) or t
+                tid = rule_id
+            cue = next((c for c in (t.get("cues") or []) if c in question), None)
+            _remember_intent(key, tid, why, cue, got["secondary"] if tid == got["primary"] else [],
+                             got["ask"])
+            LOG.info("[T-01] 模型判定 | %s | %s | 词根=%s | 次类=%s | 切分=%s",
+                     tid, conf_txt, rule_id,
+                     ",".join(got["secondary"]) or "-", " / ".join(got["split"]) or "-")
+            return pick_variant(t, cue) if cue else t, why
+
+    _remember_intent(key, rule_id, rule_why, None, [])
+    return rule_t, ("模型不可用，" if not got else "模型结论无效，") + rule_why
 
 
 def intent_block(intent):
-    """把类型骨架拼成提示词片段：简单版规则 + 特别规范 + 详细版章节（末尾固定两章）。"""
+    """把类型骨架拼成提示词片段：简单版规则 + 特别规范 + 详细版章节（末尾固定两章）。
+
+    字数配额直接标在每节标题后面，而不是只在末尾写一句总要求：
+    总要求小模型经常当没看见，标在它正要写的那一行上才管用。
+    """
     if not intent:
         return ""
     secs = intent.get("sections") or []
-    lines = ["## %s、%s" % (CN_NUM[i] if i < len(CN_NUM) else str(i + 1), nm) for i, nm in enumerate(secs)]
+    lo_all, hi_all = intent.get("min_chars", 300), intent.get("max_chars", 520)
+    # 首段 60 + 固定两章 70 + 标题与换行约 20，剩下的才是正文
+    per = max(60, (hi_all - 150) // max(1, len(secs)))
+    if intent.get("action"):
+        per = max(50, (hi_all - 180) // max(1, len(secs)))
+    per = min(per, 90)
+    lines = ["## %s、%s" % (CN_NUM[i] if i < len(CN_NUM) else str(i + 1), nm)
+             for i, nm in enumerate(secs)]
     if intent.get("action"):
         lines.append("## 先做一件事")
     lines.append("## 给您的提醒")
     lines.append("## 下一步可以问")
+    # 配额单独成段、按节编号，绝不能写进标题行：写进去模型会把括号原样抄成标题
+    quota_lines = "；".join("%s 不少于 50 字、不超过 %d 字" % ((CN_NUM[i] if i < len(CN_NUM) else str(i + 1)), per)
+                            for i in range(len(secs)))
+    if intent.get("action"):
+        quota_lines += "；先做一件事 ≤25 字"
+    quota_lines += "；给您的提醒、下一步可以问各 ≤35 字"
+    # 模型爱在结尾补一段「（注：参考[1]显示……）」，把 35 字的反问章写成 120 字。
+    # 只靠配额压不住，必须明确「到这就结束」。
+    quota_lines += ("。全文写到「下一步可以问」就结束，后面不许再有任何括注、注释、"
+                    "参考文献汇总、总结语或补充说明；该章最多 2 个问句，每个问句不超过 20 字")
     rule_txt = ""
     rules = intent.get("rules") or []
     if rules:
         rule_txt = "本题类型特别规范（与统一要求同等效力）：\n" + "".join("- %s\n" % r for r in rules)
+    # 角色与表达来自竞品提示词：规则只能约束「不许写什么」，
+    # 定不了「以什么身份、什么口气写」。这一段负责定调，改成规则会失效。
+    role_txt = ""
+    if intent.get("role"):
+        role_txt = "【本题角色】%s\n" % intent["role"]
+    if intent.get("voice"):
+        role_txt += "【本题表达】比统一要求的措辞规范更具体，冲突时以本节为准：\n" \
+                    + "".join("- %s\n" % v for v in intent["voice"])
+    sec_rule = ""
+    sec = intent.get("_secondary") or []
+    if sec:
+        # 一句话叠了两类诉求时，主骨架照旧，次诉求补一小节：
+        # 主类型是方案，不等于可以不回答同一句里问的价格。
+        sec_rule = ("本问题另含 %s 类诉求：骨架不变，在正文对应章节内补一小节正面回答它，"
+                    "不要另起一级标题，也不要只答主诉求。\n" % "、".join(sec))
     return (
         "\n【本题类型】%s（%s）\n"
+        "%s"
+        "%s（首段不超过 60 字，一句话说完，不讲背景）\n"
         "%s\n"
-        "%s\n"
+        "%s"
         "骨架固定：按下面顺序写，标题文字可按内容微调，但不得增删章节、不得改顺序。\n"
         "%s\n"
-        "「下一步可以问」只写 1—2 个有判断价值的反问（家长回答后能把方案收得更具体的），禁止写「还有什么想问的吗」。\n"
-        "篇幅控制在 %d—%d 字，超了就删细节，不要靠注水凑字数。\n"
-        % (intent.get("name"), intent.get("id"), intent.get("lead", ""),
-           rule_txt, "\n".join(lines),
-           intent.get("min_chars", 300), intent.get("max_chars", 900))
+        "字数配额（硬要求）：%s。每节最多 3 条要点、每条不超过 25 字；"
+        "标题行里不得出现任何字数说明；写完一节先数字数，超了就删解释句，只留结论和动作。\n"
+        "「下一步可以问」只写 1—2 个有判断价值的反问，禁止写「还有什么想问的吗」，"
+        "也不许重复【本次已知信息】里家长已经确认过的内容。\n"
+        "全文硬上限 %d 字，目标 %d—%d 字。宁可少讲一个细节，也不许超。\n"
+        % (intent.get("name"), intent.get("id"), role_txt,
+           intent.get("lead", ""),
+           rule_txt, sec_rule, "\n".join(lines), quota_lines,
+           hi_all, lo_all, hi_all)
     )
 
 
 def intent_postcheck(rid, intent, text):
-    """G-12 后验：章节完整性 + 字数达标。纯日志记录，不阻断流式、不提示用户。"""
+    """G-12 后验：章节完整性 + 字数达标。纯日志记录，不阻断流式、不提示用户。
+
+    同时报出最长的一节：超字数往往是某一节写成了小作文，
+    只看总数看不出该削哪一章。
+    """
     if not intent:
         return
     secs = intent.get("sections") or []
@@ -415,10 +792,26 @@ def intent_postcheck(rid, intent, text):
     expect = len(secs) + (1 if intent.get("action") else 0) + 2
     heads = len(re.findall(r"(?m)^## ", text))
     n = len(text.strip())
-    lo, hi = intent.get("min_chars", 300), intent.get("max_chars", 900)
-    ok = heads == expect and lo <= n <= hi
-    LOG.info("[%s] G-12 后验 | 章节 %d/%d | 字数 %d（要求 %d—%d）| %s",
-             rid, heads, expect, n, lo, hi, "达标" if ok else "未达标，仅记录")
+    lo, hi = intent.get("min_chars", 300), intent.get("max_chars", 520)
+    # 每节字数：按二级标题切段，取最长的一节
+    longest, best = "-", -1
+    for p in re.split(r"(?m)^## ", text)[1:]:
+        title, _, body = p.partition("\n")
+        if len(body) > best:
+            best = len(body)
+            longest = "[%s]%d字" % (title.strip()[:8], len(body))
+    if heads != expect:
+        verdict = "章节不符"
+    elif n > hi:
+        verdict = "超 %d 字" % (n - hi)
+    elif n < lo:
+        verdict = "少 %d 字" % (lo - n)
+    else:
+        verdict = "达标"
+    msg = ("[%s] G-12 后验 | 章节 %d/%d | 字数 %d（要求 %d—%d）| 最长节 %s | %s"
+           % (rid, heads, expect, n, lo, hi, longest, verdict))
+    # 不达标进 WARNING：字数失控和模型漏章节是两类不同的问题，翻 info 日志看不出来
+    (LOG.info if verdict == "达标" else LOG.warning)(msg)
 
 
 # ---------------------------------------------------------------- 槽位判定
@@ -512,8 +905,270 @@ def slot_from_question(slot, question, child):
     return None, None
 
 
+# ---------------------------------------------------------------- 前提追问
+# 追问只问「会改变结论的前提」，能推算的事实一律自己算，不问家长。
+GRADE_SEQ = ["一年级", "二年级", "三年级", "四年级", "五年级", "六年级",
+             "初一", "初二", "初三", "高一", "高二", "高三"]
+# 提到这些词说明家长问的是大学/出境升学，时间尺度要按高考算
+GAOKAO_WORDS = ("高考", "大学", "留学", "港", "志愿", "DSE", "JUPAS", "申请")
+# 只在确实问出境/身份时才把档案里的意向国家注入给模型。
+# 否则「国际学校和公立学校怎么选」会拿到「新加坡 / 中国香港」，被答成
+# 「新加坡与香港均非基础教育体系」这种胡话——无关事实比没有事实更危险。
+COUNTRY_WORDS = ("港", "香港", "新加坡", "留学", "出国", "海外", "签证", "DSE",
+                 "JUPAS", "受养人", "移民", "境外", "国际生")
+
+
+def grade_idx(child):
+    """年级 → 序号（一年级=0 … 高三=11），认不出返回 None。
+
+    倒序匹配：「二年级」是「高二年级」的子串，正序会把高二认成二年级。
+    """
+    g = (child or {}).get("grade") or ""
+    for i in range(len(GRADE_SEQ) - 1, -1, -1):
+        x = GRADE_SEQ[i]
+        if x and x in g:
+            return i
+    return None
+
+
+def gaokao_year(child):
+    """按年级推算高考年份：小学一年级 2026 入学 → 2038 高考。"""
+    i = grade_idx(child)
+    if i is None:
+        return None
+    return time.localtime().tm_year + (12 - i)
+
+
+def years_to_gaokao(child):
+    i = grade_idx(child)
+    return None if i is None else 12 - i
+
+
+def derived_slot_value(slot, question, child):
+    """target_year 是可推算字段：不弹窗问人，按学段节点直接算。
+
+    问大学/出境 → 高考年；问小学段 → 小升初年；初中段 → 中考年。
+    """
+    if slot.get("key") != "target_year":
+        return None
+    i = grade_idx(child)
+    if i is None:
+        return None
+    y = time.localtime().tm_year
+    if any(w in question for w in GAOKAO_WORDS):
+        return "%d 年" % (y + 12 - i)
+    if i <= 5:
+        return "%d 年" % (y + 6 - i)
+    if i <= 8:
+        return "%d 年" % (y + 9 - i)
+    return "%d 年" % (y + 12 - i)
+
+
+def ask_tense(question, child, learned, intent=None):
+    """档案在小学段、问题问的却是高考/大学 → 时间错位，必须先问清楚。
+
+    只对决策类和方案类生效。问「DSE 是什么」这种概念题，现在走还是以后走
+    不改变定义本身，硬问一句只会挤掉更该问的前提。
+    """
+    if intent and intent.get("id") not in ("L2", "L5"):
+        return None
+    n = years_to_gaokao(child)
+    if n is None or n < 4:
+        return None
+    if not any(w in question for w in GAOKAO_WORDS):
+        return None
+    if "时间定位" in learned:
+        return None
+    return {
+        "key": "时间定位",
+        "label": "您是想现在就走这条路，还是先了解、为后面几年做准备？",
+        "why": "孩子%s，距高考还有约 %d 年，两种问法给的答案完全不同" % ((child.get("grade") or "在读"), n),
+        "options": ["先了解，为后面几年做准备", "现在就按这条路推进"],
+        "rec": "先了解，为后面几年做准备",
+    }
+
+
+def ask_money(question, child, learned):
+    """问「贵不贵」「多少钱」却没预算口径 → 先定参照系，否则数字没有意义。"""
+    if not any(w in question for w in ("学费", "费用", "多少钱", "贵", "预算", "花多少")):
+        return None
+    if "预算口径" in learned or ((child.get("intention") or {}).get("invest") or "").strip():
+        return None
+    return {
+        "key": "预算口径",
+        "label": "这项投入，您家大概能接受什么量级？",
+        "why": "没有预算口径，「贵不贵」就没有参照系",
+        "options": ["公办为主，尽量不额外投入", "每年 5 万以内", "每年 10 万以上", "先看总账再定"],
+        "rec": "先看总账再定",
+    }
+
+
+def ask_from_intent(intent, question, learned, used):
+    """类型配置里的追问项，分两档：
+
+    1. ask：带触发词的，只有问法对得上才问（贴题）。
+    2. premises：该类型的固定前提集，不管怎么问都缺（保底）。
+
+    原来的实现只有第 1 档、条目又少，命中不了就只弹一条甚至不弹，
+    家长看到的就是「问一句答一句」。加第 2 档是为了让每类问题都能一次问够。
+    """
+    out = []
+    seen = set(used)
+    for a in (intent or {}).get("ask") or []:
+        if a.get("key") in seen or a.get("key") in learned:
+            continue
+        when = a.get("when") or []
+        if when and not any(w in question for w in when):
+            continue
+        out.append(a)
+        seen.add(a.get("key"))
+    for a in (intent or {}).get("premises") or []:
+        if a.get("key") in seen or a.get("key") in learned:
+            continue
+        out.append(a)
+        seen.add(a.get("key"))
+    return out
+
+
+# 语义同组：问了「现在就走还是先了解」，就不必再问「多久内落地」——同一个缺口。
+ASK_GROUPS = {"时间定位": "时间", "时间窗口": "时间", "落地时间": "时间",
+              "目标截止": "时间", "当前起点": "起点", "当前阶段": "起点"}
+
+
+def _dup_field(f, fields):
+    g = ASK_GROUPS.get(f.get("key"))
+    return bool(g) and any(ASK_GROUPS.get(x.get("key")) == g for x in fields)
+
+
+# 档案写入规则：对话侧一律不写档案。
+#
+# 档案的唯一写入口是档案页（家长手动填写，POST /api/profile）。
+# 对话里说的、选的、系统推的，全部只属于「本次会话上下文」，会话结束即失效。
+#
+# 为什么不允许「确认后写回」：家长一句「现在高二了」可能是举例、可能说别人家孩子、
+# 也可能档案本身过期，系统无从分辨；一旦落档，距高考年数、时效判定、追问条件全部
+# 跟着错，而且错得无法自我纠正——下次提问会拿错档案继续推。
+# 竞品 e生涯 也不写档（单向覆盖，只影响当轮）；我们原实现既覆盖又写档，比它更糟。
+DIALOG_NEVER_WRITES_PROFILE = True
+
+
+def ask_conflict(question, child, answered=()):
+    """档案与本次提问不一致 → 先问按哪个算，不许静默改档案。
+
+    这是「档案被一句话改掉」的唯一正确处置：把冲突摊到家长面前，
+    而不是替家长决定谁对。答案会决定本轮用哪个值，以及要不要写回档案。
+    """
+    out = []
+    for u in detect_updates(question, child):
+        if ("冲突：" + u["key"]) in answered:
+            continue
+        old = u["old"] or "未填"
+        out.append({
+            "key": "冲突：" + u["key"],
+            "label": "档案里记的是「%s」，您刚提到「%s」，按哪个算？" % (old, u["value"]),
+            "why": "这两个值对应的路线和时间窗口完全不同，按错了整篇都白写",
+            "options": [
+                "按我刚说的：%s" % u["value"],
+                "按档案：%s（刚才是在举例或说别人家孩子）" % old,
+                "先不改，两种都按",
+            ],
+            "rec": "按我刚说的：%s" % u["value"],
+            "_field": u["key"],
+            "_value": u["value"],
+        })
+    return out
+
+
+def _apply_conflict(field, answer, question, child, slots, ctx, trace):
+    """裁决「档案 vs 本次提问」。裁决结果只进本会话上下文，档案保持原样。"""
+    old = child.get(field) or ""
+    if field == "grade":
+        new_val, label = guess_grade(question) or "", "就读年级"
+    else:
+        new_val, label = clean_district(find_district(question) or ""), "区 / 县"
+    if answer.startswith("按我刚说的"):
+        slots[field] = new_val + "（本会话）"
+        ctx[field] = new_val
+        trace.append({"code": "S-05", "text": "冲突裁决：本会话按「%s」作答，档案仍为「%s」，未修改" % (
+            new_val, old or "未填")})
+    elif answer.startswith("按档案"):
+        slots[field] = old + "（以档案为准）"
+        trace.append({"code": "S-05", "text": "冲突裁决：%s 按档案「%s」，本次提到的值不采用" % (
+            label, old or "未填")})
+    else:
+        slots[field] = "%s（本次）/ %s（档案）" % (new_val, old or "未填")
+        trace.append({"code": "S-05", "text": "冲突未裁决：%s 两种取值都保留，回答需分别说明" % label})
+
+
+ASK_TOTAL_MAX = 5  # 一次最多问 5 条：再多家长就不填了，等于没问
+
+
+def plan_clarify(intent, question, child, answered=None, missing=None, llm_ask=None):
+    """生成本轮追问，一次问够。
+
+    顺序：档案冲突 → 时间错位 → 预算参照系 → 类型前提（含固定前提集）→ 模型补充 → 专家必填项。
+    条数上限取类型配置的 ask_max（L1/L4 问 2 条，L2/L3/L5 问 3 条）；
+    有档案冲突时冲突本身要占位，总上限抬到 5 条。
+
+    这里不做「够 1 条就收工」：家长一次答完，系统直接出方案，
+    不再答一句问一句——那是挤牙膏，不是追问。
+    """
+    learned = dict((child or {}).get("learned") or {})
+    for k in (answered or ()):
+        learned.setdefault(k, {"v": ""})
+
+    limit = int((intent or {}).get("ask_max") or 3)
+    fields = ask_conflict(question, child, answered or ())
+    limit = min(ASK_TOTAL_MAX, max(limit, len(fields)))
+
+    for f in (ask_tense(question, child, learned, intent), ask_money(question, child, learned)):
+        if len(fields) >= limit:
+            break
+        if f and not _dup_field(f, fields) and not any(_similar_label(f["label"], x.get("label")) for x in fields):
+            fields.append(f)
+
+    for f in ask_from_intent(intent, question, learned, {x["key"] for x in fields}):
+        if len(fields) >= limit:
+            break
+        if not _dup_field(f, fields) and not any(_similar_label(f["label"], x.get("label")) for x in fields):
+            fields.append(f)
+
+    used = {x["key"] for x in fields}
+    for a in (llm_ask or []):
+        if len(fields) >= limit:
+            break
+        if a.get("key") in used or a.get("key") in learned or _dup_field(a, fields):
+            continue
+        # 和规则已经给出的追问撞车（「孩子具体是什么表现」vs「孩子最让您头疼的具体表现」）
+        if any(_similar_label(a["label"], f.get("label")) for f in fields):
+            continue
+        fields.append(a)
+        used.add(a["key"])
+
+    for s in missing or []:
+        if len(fields) >= limit:
+            break
+        if s["key"] in used or s["key"] in learned:
+            continue
+        if any(_similar_label(s["label"], f.get("label")) for f in fields):
+            continue
+        fields.append({
+            "key": s["key"],
+            "label": s["label"],
+            "why": "这一项不说明，答案只能写成通用模板",
+            "type": s.get("type", "select"),
+            "options": s.get("options") or [],
+            "placeholder": s.get("placeholder") or "",
+            "rec": "",
+        })
+    return fields[:limit]
+
+
 def slot_value(slot, question, child):
-    """先看这句话，再取档案里记录过的答案——记录过的就不再追问。"""
+    """顺序：可推算的字段先算 → 这句话里说的 → 档案里记录过的。"""
+    dv = derived_slot_value(slot, question, child)
+    if dv:
+        return dv, "derived"
     val, src = slot_from_question(slot, question, child)
     if val:
         return val, src
@@ -524,22 +1179,29 @@ def slot_value(slot, question, child):
 
 
 def judge_slots(agent, question, child, cfg=None):
-    """槽位判定。返回 (slots, missing, trace, patch)。
+    """槽位判定。返回 (slots, missing, trace, ctx)。
 
-    patch 是本轮新得知、需要写回档案的项：问题里提到的 + 家长在表单里填的。
-    已经记录过的槽位不再追问，直接当作已知信息。
+    ctx 是本轮从对话里得到的值，只作本次会话的上下文，不回写档案。
+    档案（child）在本函数里只读，一个字都不改。
     cfg 里的 routing.universal_slots（如年级）是跨专家通用槽位，追加到专家槽位之后，
     key 重复时专家槽位优先。
     """
-    slots, missing, trace, patch = {}, [], [], []
+    slots, missing, trace, ctx = {}, [], [], {}
     agent_slots = agent.get("slots") or []
     seen = {s["key"] for s in agent_slots}
     universal = [u for u in ((cfg or {}).get("routing") or {}).get("universal_slots", [])
                  if u.get("key") not in seen]
     for s in list(agent_slots) + universal:
+        if s["key"] == "country" and not any(w in question for w in COUNTRY_WORDS):
+            trace.append({"code": "S-02", "text": "槽位「目标国家或地区」与本题无关，不注入"})
+            continue
         val, src = slot_value(s, question, child)
         if val:
-            if src == "learned":
+            if src == "derived":
+                slots[s["key"]] = val + "（按年级推算）"
+                trace.append({"code": "S-02", "text": "槽位「%s」按%s推算为 %s，不问人" % (
+                    s["label"], child.get("grade") or "年级", val)})
+            elif src == "learned":
                 slots[s["key"]] = val + "（档案已记录）"
                 trace.append({"code": "S-02", "text": "槽位「%s」已记录在档案，不再追问" % s["label"]})
             elif src == "profile":
@@ -547,16 +1209,15 @@ def judge_slots(agent, question, child, cfg=None):
                 trace.append({"code": "S-02", "text": "槽位「%s」取自档案（%s）" % (s["label"], "按区县执行" if s["key"] == "district" else "无需追问")})
             else:
                 slots[s["key"]] = val
-                patch.append({"key": s["key"], "label": s["label"],
-                              "value": val if len(val) <= 60 else val[:60] + "…",
-                              "from": "问题中提到"})
-                trace.append({"code": "S-02", "text": "槽位「%s」已取得（用户输入）并记入档案" % s["label"]})
+                ctx[s["key"]] = val
+                trace.append({"code": "S-02", "text": "槽位「%s」本次取 %s（本会话上下文，不写档案）" % (
+                    s["label"], val)})
         elif s.get("required"):
             missing.append(s)
             trace.append({"code": "S-02", "text": "槽位「%s」档案无记录 → 下发澄清表单" % s["label"]})
         else:
             trace.append({"code": "S-02", "text": "槽位「%s」缺失但非必需，不打断作答" % s["label"]})
-    return slots, missing, trace, patch
+    return slots, missing, trace, ctx
 
 
 def clean_district(text):
@@ -572,18 +1233,23 @@ def clean_district(text):
 
 
 def detect_updates(question, child):
-    """从问题里认出年级、区县，与档案不一致就写回去（家长本人说的，以本次为准）。"""
+    """找出「本次提问与档案不一致」的字段。只报告，不写入。
+
+    原来这里是直接写回档案的（注释还写着「以本次为准」），结果是家长问一句
+    「现在高二了」就把三年级的档案改成高二，后续所有推算跟着错。
+    写入权限见 WRITE_POLICY：问题里提到的一律不落档，只作本轮事实。
+    """
     out = []
     g = guess_grade(question)
     if g and g != (child.get("grade") or ""):
         out.append({"key": "grade", "label": "就读年级", "value": g,
-                    "old": child.get("grade") or "", "from": "问题中提到"})
+                    "old": child.get("grade") or "", "from": "本次提问", "conflict": True})
     d = find_district(question)
     if d:
         d = clean_district(d)
         if d and d != (child.get("district") or ""):
             out.append({"key": "district", "label": "区 / 县", "value": d,
-                        "old": child.get("district") or "", "from": "问题中提到"})
+                        "old": child.get("district") or "", "from": "本次提问", "conflict": True})
     return out
 
 
@@ -830,8 +1496,31 @@ DISCLAIMER_TEXT = {
 }
 
 
+def profile_facts(child):
+    """给模型看的档案事实：换算好的时间轴 + 有值的结构化字段。
+
+    原来这里直接 json.dumps 整个 child，模型只看到 grade:「三年级」，
+    自己拿年级去减高考，实测算出「距高考 5-6 年」（实际 10 年）。
+    年份换算必须在代码里做完，模型只负责引用。
+    """
+    lines = [child_brief(child)]
+    extra = {}
+    for k in ("scores", "intention", "potential"):
+        v = child.get(k)
+        if isinstance(v, dict) and any(v.values()):
+            extra[k] = {kk: vv for kk, vv in v.items() if vv}
+        elif isinstance(v, str) and v:
+            extra[k] = v
+    if extra:
+        lines.append(json.dumps(extra, ensure_ascii=False))
+    return "\n".join(lines)
+
+
 def build_messages(question, agent, child, slots, evidence, gate, kind, intent=None):
-    slot_lines = "\n".join("- %s：%s" % (k, v) for k, v in slots.items()) or "- 无额外补充信息"
+    # 槽位用中文标签给模型看：传 country/grade 这种英文 key，模型会当变量名而不是事实
+    label_of = {s["key"]: (s.get("label") or s["key"]) for s in (agent.get("slots") or [])}
+    label_of.setdefault("grade", "孩子现在的年级")
+    slot_lines = "\n".join("- %s：%s" % (label_of.get(k, k), v) for k, v in slots.items()) or "- 无额外补充信息"
     ev_lines = []
     for e in evidence:
         meta = "；".join([x for x in [e.get("org"), e.get("doc_no"), (e.get("publish_date") or "")] if x])
@@ -860,7 +1549,7 @@ def build_messages(question, agent, child, slots, evidence, gate, kind, intent=N
 你是「{name}」，负责{persona}。服务对象是中小学生家长。
 
 【统一要求】
-1. 结论前置：第一句话就是答案。不要复述问题，不要用「这个问题问得好」「我们来分析一下」「希望对您有帮助」「综上所述」这类过渡句，一句都不要。
+1. 结论前置：第一句话就是答案，开头整段不超过 60 字。不要复述问题，不要用「这个问题问得好」「我们来分析一下」「希望对您有帮助」「综上所述」这类过渡句，一句都不要。
 2. 明确站队：能推荐就写「建议直接选 X」「优先 X」。不要用「各有千秋」「因人而异」「取决于」来代替结论。信息不足时基于已知部分给出倾向，并说明这是倾向而非定论。
 3. 每条建议必须落到可执行动作：做什么、多久做一次、怎么判断有没有效。禁止「多鼓励」「要耐心」「循序渐进」这类空话。
 4. 参数要具体：年龄、周期、频率、金额给区间或量级。没有资料支撑的数字，写「这一项我没有可靠来源，以机构当期简章为准」，禁止编造人数、比例、文号、排名。
@@ -871,6 +1560,10 @@ def build_messages(question, agent, child, slots, evidence, gate, kind, intent=N
 9. 不要自称 AI，不要解释自己的输出格式。
 10. 政策类讲变化时用「原来……现在……」的对比句式；有时间节点用两列表格（时间 | 事项）。
 11. 「先做一件事」「给您的提醒」「下一步可以问」各只能出现一次，必须处在骨架规定的位置，正文各章内不得再出现同名或同义章节。「给您的提醒」只写时效提示与免责；邀请家长补充信息的职能由「下一步可以问」承担。
+12. 【本次已知信息】与【孩子档案】冲突时以本次为准，并在第一句写明「按您说的 X 算」；两者一致时不要写这句话，直接答题。标注「按年级推算」的是推算值，不得当成家长确认过的事实，也不得据此编造具体年份的政策细节。
+13. 学段换算只引用【孩子档案】里「时间轴」给出的年份和年数，禁止自己拿年级去折算年份。档案没给时间轴时，只写「小学阶段」「初中阶段」这类学段说法，不写具体还有几年。
+14. 不解释自己的取舍，也不引用规则原话：正文里不出现「仅当……时适用」「按规范只写 2 个」「受字数限制」这类句子，只写结论本身。
+15. 首段结论必须落在家长问的那个对象上，不许换成一个相邻概念：问香港大学就答香港大学，不许答成内地自主招生、内地单列计划或泛泛的「出国留学」。
 {intent_block}{gate_rule}{medical_rule}
 【孩子档案】
 {brief}
@@ -886,7 +1579,7 @@ def build_messages(question, agent, child, slots, evidence, gate, kind, intent=N
         intent_block=intent_block(intent),
         gate_rule=gate_rule,
         medical_rule=medical_rule,
-        brief=json.dumps({k: v for k, v in child.items() if k not in ("id", "scores")}, ensure_ascii=False),
+        brief=profile_facts(child),
         slots=slot_lines,
         evidence=ev_block,
     )
@@ -1313,38 +2006,76 @@ class Handler(BaseHTTPRequestHandler):
             trace = [{"code": "R-01", "text": "路由「%s」→ %s（%s）" % (agent["name"], how, why)}]
             LOG.info("[%s] R-01 路由 → %s | 方式=%s | %s | %.2fs", rid, agent["name"], how, why, time.time() - t)
 
-            intent, intent_why = detect_intent(question, cfg)
+            # 类型判定与知识检索互不依赖，并行发出：分类多花的 1.5 秒被检索时间吸收，
+            # 首字延迟不增加。判定用的小模型和生成用的主模型是两条独立调用，互不阻塞。
+            t_par = time.time()
+            pool = ThreadPoolExecutor(max_workers=2)
+            fut_intent = pool.submit(detect_intent, question, cfg)
+            fut_rag = pool.submit(rag_search, question, cfg, rid)
+            try:
+                intent, intent_why = fut_intent.result()
+            except Exception as exc:
+                LOG.warning("[%s] T-00 判定异常：%s", rid, exc)
+                intent, intent_why = None, "判定异常（%s）" % type(exc).__name__
             trace.append({"code": "T-00", "text": "问题类型：%s（%s）" % (
                 intent["name"] if intent else "未启用", intent_why)})
-            LOG.info("[%s] T-00 类型 | %s | %s", rid, (intent or {}).get("name", "未启用"), intent_why)
+            LOG.info("[%s] T-00 类型 | %s | %s | %.2fs", rid, (intent or {}).get("name", "未启用"),
+                     intent_why, time.time() - t_par)
 
             t = time.time()
-            slots, missing, slot_trace, patch = judge_slots(agent, question, child, cfg)
+            slots, missing, slot_trace, ctx = judge_slots(agent, question, child, cfg)
             trace.extend(slot_trace)
+            # 本会话前面几轮说过的信息：只作上下文，不回写档案。
+            # 它比档案新——同一会话里家长刚说过的话，要压过档案里的旧值。
+            sess_ctx = data.get("session_slots") or {}
+            for k, v in sess_ctx.items():
+                if not (k and v):
+                    continue
+                slots[k] = "%s（本会话已知）" % v
+                ctx[k] = v
             for u in detect_updates(question, child):
-                patch.append(u)
-                trace.append({"code": "S-04", "text": "档案更新：%s %s → %s（%s）" % (
-                    u["label"], ("「" + u["old"] + "」") if u["old"] else "空", u["value"], u["from"])})
-                LOG.info("[%s] S-04 档案更新 %s：%s -> %s", rid, u["key"], u["old"] or "空", u["value"])
+                # 只报告，不写档：档案只能家长在档案页改
+                trace.append({"code": "S-04", "text": "档案冲突：%s 档案为「%s」，本次说「%s」→ 已列入追问，档案不改" % (
+                    u["label"], u["old"] or "未填", u["value"])})
+                LOG.info("[%s] S-04 档案冲突 %s：%s vs %s（不写入）", rid, u["key"],
+                         u["old"] or "空", u["value"])
             LOG.info("[%s] S-02 槽位 | 取得 %d 项：%s | 缺失 %d 项：%s | %.2fs",
                      rid, len(slots), json.dumps(slots, ensure_ascii=False) if slots else "-",
                      len(missing), ",".join(s["key"] for s in missing) or "-", time.time() - t)
 
             extra = data.get("extra_slots") or {}
+            # 本会话已答过的（含上一轮追问），不再问第二遍
+            answered = set(extra) | set(k for k, v in sess_ctx.items() if v)
+            ask_fields = plan_clarify(intent, question, child, answered=answered, missing=missing,
+                                      llm_ask=cached_ask(question))
             if extra:
-                label_of = {x["key"]: x["label"] for x in (agent.get("slots") or [])}
                 filled = 0
                 for k, v in extra.items():
-                    if v:
-                        slots[k] = v
-                        patch.append({"key": k, "label": label_of.get(k, k), "value": v, "from": "家长补充"})
+                    if not v:
+                        continue
+                    if k.startswith("冲突："):
+                        _apply_conflict(k[len("冲突："):], v, question, child, slots, ctx, trace)
                         filled += 1
+                        continue
+                    slots[k] = v
+                    ctx[k] = v
+                    filled += 1
                 missing = [s for s in missing if not extra.get(s["key"])]
-                trace.append({"code": "S-03", "text": "家长补充 %d 项信息 → 按补充值重新作答" % filled})
+                # 已经是「答完再答」这一轮，不再生成新一轮追问：追问只在作答前问一次。
+                # 否则前端虽然靠 skipForm 挡住了，接口仍会返回一份空 label 的 form，
+                # 日志里还会记一条「下发表单 N 项」，排查时全是假信号。
+                ask_fields = []
+                trace.append({"code": "S-03", "text": "家长补充 %d 项（本会话上下文，不写档案），本轮不再追问" % filled})
                 LOG.info("[%s] S-03 家长补充 %d 项：%s", rid, filled, json.dumps(extra, ensure_ascii=False))
 
             t = time.time()
-            evidence, ev_src = rag_search(question, cfg, rid)
+            try:
+                evidence, ev_src = fut_rag.result()
+            except Exception as exc:
+                LOG.warning("[%s] E-04 检索异常：%s", rid, exc)
+                evidence, ev_src = [], "retrieval-failed"
+            finally:
+                pool.shutdown(wait=False)
             trace.append({"code": "E-04", "text": "检索命中 %d 段（%s）" % (len(evidence), "本地 RAG" if ev_src == "rag" else "模拟知识库")})
             LOG.info("[%s] E-04 检索 | 来源=%s | 命中=%d 段 | 耗时=%.2fs", rid, ev_src, len(evidence), time.time() - t)
             for e in evidence:
@@ -1373,22 +2104,22 @@ class Handler(BaseHTTPRequestHandler):
             LOG.info("[%s] D-05 免责分级=%s", rid, kind)
 
             form = None
-            if missing:
+            if ask_fields:
                 form = {
-                    "title": "补充关键信息（可跳过）",
-                    "hint": "这几项会直接改变结论，补充后回答会更准；不填也能拿到通用答案。",
-                    "fields": [
-                        {"key": s["key"], "label": s["label"], "type": s.get("type", "select"),
-                         "options": s.get("options") or [], "placeholder": s.get("placeholder") or ""}
-                        for s in missing
-                    ],
+                    "title": "先确认这 %d 件事（一次问完）" % len(ask_fields),
+                    "hint": "每条都给了推荐答案，点一下就能过；不确定就选「还不确定」，我不会替您填。答完直接出方案，中途不再打断。",
+                    "fields": ask_fields,
                 }
+            for f in ask_fields:
+                trace.append({"code": "P-06", "text": "追问「%s」（推荐：%s）" % (f["label"], f.get("rec") or "-")})
+            LOG.info("[%s] P-06 追问 %d 项：%s", rid, len(ask_fields),
+                     "；".join("%s→%s" % (f["key"], f.get("rec")) for f in ask_fields) or "不追问")
 
-            if patch:
-                LOG.info("[%s] S-05 写入档案 %d 项：%s", rid, len(patch),
-                         json.dumps([(p0["key"], p0["value"]) for p0 in patch], ensure_ascii=False))
+            if ctx:
+                LOG.info("[%s] S-06 会话上下文 %d 项（不写档案）：%s", rid, len(ctx),
+                         json.dumps(ctx, ensure_ascii=False))
             LOG.info("[%s] P-05 澄清表单=%s | 准备完成 %.2fs",
-                     rid, ("下发表单 %d 项" % len(missing)) if missing else "不追问",
+                     rid, ("下发表单 %d 项" % len(ask_fields)) if ask_fields else "不追问",
                      time.time() - t_req)
 
             return self._json({
@@ -1402,7 +2133,7 @@ class Handler(BaseHTTPRequestHandler):
                 "kind": kind,
                 "child_brief": child_brief(child),
                 "intent": {"id": intent["id"], "name": intent["name"]} if intent else None,
-                "profile_patch": patch,
+                "session_context": ctx,
                 "mode": "mock" if not llm_ready(cfg) else "real",
                 "rag_source": ev_src,
                 "suggestion": "跳过" if missing else "",

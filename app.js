@@ -72,36 +72,6 @@ function childBrief(c) {
 
 /* ---------------- 档案写回 ---------------- */
 /* 服务端把「问题里提到的 / 表单里填的」作为 patch 返回，在这里落到孩子档案上，下次不再追问 */
-const PATCH_FIELD = {
-  district: (c, v) => { c.district = v; },
-  grade: (c, v) => { c.grade = v; },
-  interest: (c, v) => { c.intention = c.intention || {}; c.intention.interest = v; },
-  direction: (c, v) => { c.intention = c.intention || {}; c.intention.direction = v; },
-  country: (c, v) => { c.intention = c.intention || {}; c.intention.country = v; },
-  budget: (c, v) => { c.intention = c.intention || {}; c.intention.invest = v; },
-  foundation: (c, v) => { c.intention = c.intention || {}; c.intention.foundation = v; },
-};
-
-function applyProfilePatch(patch) {
-  if (!patch || !patch.length) return [];
-  const c = activeChild();
-  if (!c) return [];
-  c.learned = c.learned || {};
-  const changed = [];
-  patch.forEach(q => {
-    if (!q || !q.key || !q.value) return;
-    const before = (c.learned[q.key] || {}).v || '';
-    c.learned[q.key] = { v: q.value, label: q.label || q.key, from: q.from || '', t: Date.now() };
-    const set = PATCH_FIELD[q.key];
-    if (set) { try { set(c, q.value); } catch (e) {} }
-    if (before !== q.value) changed.push({ label: q.label || q.key, from: before, to: q.value });
-  });
-  if (c.demo && c.name !== '示例孩子') c.demo = false;
-  save(LS.profile, S.profile);
-  if (S.online) api('/api/profile', S.profile).catch(() => {});
-  return changed;
-}
-
 /* ---------------- 启动 ---------------- */
 async function boot() {
   S.profile = load(LS.profile, { activeId: null, children: [] });
@@ -618,7 +588,7 @@ function setBusy(busy) {
   else updatePlaceholder();
 }
 
-async function runTurn(m, question, extra, keepText, skipForm) {
+async function runTurn(m, question, extra, keepText, skipForm, touched) {
   const turn = (m._turn = (m._turn || 0) + 1);
   if (m._ctrl) { try { m._ctrl.abort(); } catch (e) {} }
   const ctrl = new AbortController();
@@ -633,7 +603,7 @@ async function runTurn(m, question, extra, keepText, skipForm) {
 
   let prep;
   try {
-    prep = await api('/api/prepare', { question: question, profile: S.profile, extra_slots: extra || {} });
+    prep = await api('/api/prepare', { question: question, profile: S.profile, extra_slots: extra || {}, session_slots: (curConv() || {}).ctx || {} });
   } catch (err) {
     if (m._turn !== turn) return;
     m.thinking = false; m.streaming = false; m.done = true;
@@ -653,11 +623,11 @@ async function runTurn(m, question, extra, keepText, skipForm) {
   m.form = prep.form;
   m.question = question;
   m.extra = extra || {};
-  const patchChanged = applyProfilePatch(prep.profile_patch);
-  if (patchChanged.length) {
-    const first = patchChanged[0];
-    const tip = first.from ? (first.label + '：' + first.from + ' → ' + first.to) : (first.label + ' 已记入档案');
-    setTimeout(() => toast('已记入档案 · ' + tip), 900);
+  // 对话里说的信息只留在本会话上下文，不回写档案——档案只能在档案页改
+  const conv = curConv();
+  if (conv && prep.session_context) {
+    conv.ctx = Object.assign(conv.ctx || {}, prep.session_context);
+    persistSession();
   }
   patchAi(m);
 
@@ -759,38 +729,52 @@ let sheetState = null;
 
 function openSheet(m) {
   if (!m.form) return;
-  sheetState = { m: m, picked: {} };
   const f = m.form;
+  const picked = {};
+  const touched = {};
+  sheetState = { m: m, picked: picked, touched: touched };
+
+  // 每条追问都带一个推荐答案，默认采纳；家长改选或点「还不确定」才算自己定的
+  (f.fields || []).forEach(fd => { if (fd.rec) picked[fd.key] = fd.rec; });
+
   $('#sheet').innerHTML =
     '<h4>' + esc(f.title) + '</h4>'
     + '<p class="sub">' + esc(f.hint) + '</p>'
-    + '<div class="parallel-note"><span class="dot"></span>填完我再开始写回答；不想填也可以直接跳过</div>'
-    + f.fields.map(fd => '<div class="f" data-key="' + esc(fd.key) + '"><label>' + esc(fd.label) + '</label>'
+    + '<div class="parallel-note"><span class="dot"></span>一次性问完，答完直接出方案，中途不再打断；也可以直接跳过，按通用情况作答</div>'
+    + (f.fields || []).map(fd => '<div class="f" data-key="' + esc(fd.key) + '">'
+      + '<label>' + esc(fd.label) + '</label>'
+      + (fd.why ? '<p class="why">' + esc(fd.why) + '</p>' : '')
       + (fd.type === 'text'
         ? '<input type="text" placeholder="' + esc(fd.placeholder || '') + '">'
-        : '<div class="opts">' + (fd.options || []).map(o => '<button class="opt" data-v="' + esc(o) + '">' + esc(o) + '</button>').join('') + '</div>')
+        : '<div class="opts">'
+          + (fd.options || []).map(o => '<button class="opt' + (o === fd.rec ? ' on' : '') + '" data-v="' + esc(o) + '">'
+            + esc(o) + (o === fd.rec ? '<i class="rec">推荐</i>' : '') + '</button>').join('')
+          + '<button class="opt" data-v="">还不确定</button>'
+          + '</div>')
       + '</div>').join('')
     + '<div class="sheet-foot"><button class="btn ghost" id="skipBtn">跳过</button>'
-    + '<button class="btn primary" id="submitBtn">补充并生成回答</button></div>';
+    + '<button class="btn primary" id="submitBtn">按上面这些生成回答</button></div>';
 
   $$('#sheet .opt').forEach(b => b.onclick = () => {
     const wrap = b.closest('.f');
     $$('.opt', wrap).forEach(x => x.classList.remove('on'));
     b.classList.add('on');
-    sheetState.picked[wrap.dataset.key] = b.dataset.v;
+    const k = wrap.dataset.key;
+    const v = b.dataset.v;
+    touched[k] = true;
+    if (v) picked[k] = v; else delete picked[k];
   });
   $('#sheetMask').classList.remove('hidden');
   $('#skipBtn').onclick = () => closeSheet(true);
   $('#submitBtn').onclick = async () => {
     $$('#sheet .f input').forEach(inp => {
       const k = inp.closest('.f').dataset.key;
-      if (inp.value.trim()) sheetState.picked[k] = inp.value.trim();
+      if (inp.value.trim()) { picked[k] = inp.value.trim(); touched[k] = true; }
     });
     $('#sheetMask').classList.add('hidden');
-    const picked = sheetState.picked;
-    if (!Object.keys(picked).length) { toast('没有选择任何补充项'); return; }
     const target = sheetState.m;
-    await runTurn(target, target.question, picked, false);
+    if (!Object.keys(picked).length) { closeSheet(true); return; }
+    await runTurn(target, target.question, picked, false, true, touched);
   };
 }
 function closeSheet(skip) {
