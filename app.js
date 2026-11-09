@@ -259,10 +259,17 @@ function renderPresets() {
 function updatePlaceholder() {
   const c = activeChild();
   const name = c && c.name ? c.name : '孩子';
+  const grade = c && c.grade ? c.grade : '';
   $('#input').placeholder = '回答将结合' + name + '的档案数据…';
-  $('#emptyHint').textContent = c && c.demo
-    ? '当前是示例档案（三年级 · 北京海淀），可以先去「档案」改成真实信息，也可以在下面直接提问体验。'
-    : '先说问题就行，我会自动找到对口的专家。档案里的信息不用重复告诉我。';
+  const hint = $('#emptyHint');
+  if (hint) {
+    let t = '你好，欢迎来到咨询室。';
+    if (grade) t += name + '现在' + grade + '，正是习惯和方向一起打底的时候。';
+    t += '有具体的事直接说，我会结合档案和资料来答。';
+    hint.textContent = t;
+    const demo = $('#demoHint');
+    if (demo) demo.classList.toggle('hidden', !(c && c.demo));
+  }
 }
 
 function renderKidChip() {
@@ -342,10 +349,10 @@ function renderMsgs() {
   const box = $('#msgs');
   box.innerHTML = '';
   $('#chatEmpty').style.display = S.msgs.length ? 'none' : 'block';
-  const h2 = $('#chatEmpty h2');
-  if (h2) {
+  const hero = $('#chatEmpty .hero');
+  if (hero) {
     const hasHistory = (S.convs || []).some(c => c.msgs && c.msgs.length);
-    h2.textContent = hasHistory ? '欢迎回来，我们接着聊' : '今天想聊孩子的哪件事？';
+    hero.style.display = hasHistory ? 'none' : 'block';
   }
   S.msgs.forEach(m => box.appendChild(m.role === 'user' ? userEl(m) : aiEl(m)));
   box.scrollIntoView({ block: 'end' });

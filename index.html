@@ -87,9 +87,19 @@ main{flex:1;min-height:0;overflow-y:auto;overflow-x:hidden;padding:0 0 8px;displ
 main.active{display:block}
 main::-webkit-scrollbar,.msgs::-webkit-scrollbar{width:0}
 /* ---------- 空态 ---------- */
-.empty{padding:34px 20px 10px;text-align:center}
-.empty h2{font-size:19px;font-weight:500;margin:0 0 8px;letter-spacing:.01em}
-.empty p{font-size:13px;color:var(--sub);margin:0 auto 20px;max-width:300px;line-height:1.65}
+.empty{padding:26px 18px 10px}
+.hero{text-align:center;margin-bottom:18px}
+.hero h2{font-size:20px;font-weight:500;margin:0 0 7px;letter-spacing:.01em}
+.hero-sub{font-size:12.5px;color:var(--brand);margin:0 0 4px}
+.hero-note{font-size:12px;color:var(--hint);margin:0}
+.greet{display:flex;gap:9px;align-items:flex-start;background:var(--card);border:1px solid var(--line);
+  border-radius:4px 14px 14px 14px;padding:12px 14px;margin-bottom:16px;box-shadow:var(--shadow);text-align:left}
+.greet .avatar{margin-top:1px}
+.greet-body{min-width:0}
+.greet-body small{display:block;font-size:11px;color:var(--hint);margin-bottom:3px}
+.greet-body p{margin:0;font-size:13.5px;line-height:1.7;color:var(--ink)}
+.greet-body p.greet-demo{margin-top:6px;font-size:11.5px;color:var(--hint);line-height:1.5}
+.greet-demo.hidden{display:none}
 .presets{display:flex;flex-direction:column;gap:9px;text-align:left}
 .preset{
   font:inherit;font-size:13.5px;text-align:left;padding:12px 14px;border-radius:12px;
@@ -344,8 +354,19 @@ main::-webkit-scrollbar,.msgs::-webkit-scrollbar{width:0}
 
   <main id="view-chat" class="view active">
     <div class="empty" id="chatEmpty">
-      <h2>今天想聊孩子的哪件事？</h2>
-      <p id="emptyHint">先说问题就行，我会自动找到对口的专家。档案里的信息不用重复告诉我。</p>
+      <div class="hero">
+        <h2>孩子的成长难题，专家帮你答</h2>
+        <p class="hero-sub">升学政策 · 学习方法 · 特长培养 · 留学与职业</p>
+        <p class="hero-note">不用自己挑专家，把情况说清楚就行</p>
+      </div>
+      <div class="greet">
+        <span class="avatar">启</span>
+        <div class="greet-body">
+          <small>启程规划助手</small>
+          <p id="emptyHint">你好，欢迎来到咨询室。</p>
+          <p class="greet-demo hidden" id="demoHint">当前是示例档案，可在「档案」改成真实信息</p>
+        </div>
+      </div>
       <div class="presets" id="presets"></div>
     </div>
     <div class="msgs" id="msgs"></div>
