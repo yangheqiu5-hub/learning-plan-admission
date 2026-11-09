@@ -75,6 +75,20 @@
 
 判定逻辑和五套骨架都在 `config.json` 的 `intent` 段里，改词或改章节不用动代码；`intent.enabled` 设为 false 可退回单一骨架。
 
+### 语料评测与 FAQ 知识库
+
+6731 位家长测评开放题拆出 7178 条真实提问（整理表在 `doc/整理/`），围绕它有四个脚本与三个产物：
+
+| 项 | 说明 |
+|---|---|
+| `qc_eval_corpus.py` | 离线判定评测：全量跑 detect_intent，产出五类分布/漏词 top30（`doc/整理/评测报告_判定分布_v1.md`） |
+| `qc_cluster_corpus.py` | 语义聚类：TF-IDF 去重 + bge 向量连通成簇，需用 rag/kotaemon/.venv 跑（产出 `doc/整理/问题簇_v1.xlsx`） |
+| `qc_llm_sample.py` | 100 条分层抽样走完整生成链路，产出实测报告与全文留档（test_results/100/） |
+| `qc_ab_test.py` | 新旧骨架 A/B 对比（依赖 `_old_intent.json` 快照） |
+| `doc/整理/FAQ_家长高频问题_v1.md` | Top50 问题簇合并成 15 篇标准答案，**AI 起草待复核**，已索引进 kotaemon（30 chunks） |
+
+FAQ 已实测改善检索相关性：「如何培养内驱力」「如何提高专注力」此前命中无关片段，现 FAQ 答案排检索第一位。设计决策见 `docs/adr/0003`（FAQ 只做检索依据，不做直调缓存）。知识库入库用 `rag/upload_kotaemon.py --only <文件名>`，**入库前必须停 rag_bridge，入库后必须重启**（doc_ids 启动时缓存）。
+
 ---
 
 ## 四、四个验收场景

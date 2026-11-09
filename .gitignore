@@ -27,7 +27,7 @@ logs/
 # 竞品调研素材（截图与反编译产物，不在代码仓库里跟踪）
 doc/
 
-# 本地测试产物
-qc_ab_test.py
-_old_intent.json
+# 本地测试产物（脚本已转正跟踪；仅留档目录与模型缓存不跟踪）
 test_results/
+_emb_cache.npy
+logs_rag/
