@@ -360,7 +360,7 @@ def detect_intent(question, cfg):
 
 
 def intent_block(intent):
-    """把类型骨架拼成提示词片段。"""
+    """把类型骨架拼成提示词片段：简单版规则 + 特别规范 + 详细版章节（末尾固定两章）。"""
     if not intent:
         return ""
     secs = intent.get("sections") or []
@@ -368,15 +368,38 @@ def intent_block(intent):
     if intent.get("action"):
         lines.append("## 先做一件事")
     lines.append("## 给您的提醒")
+    lines.append("## 下一步可以问")
+    rule_txt = ""
+    rules = intent.get("rules") or []
+    if rules:
+        rule_txt = "本题类型特别规范（与统一要求同等效力）：\n" + "".join("- %s\n" % r for r in rules)
     return (
         "\n【本题类型】%s（%s）\n"
         "%s\n"
+        "%s\n"
         "骨架固定：按下面顺序写，标题文字可按内容微调，但不得增删章节、不得改顺序。\n"
         "%s\n"
+        "「下一步可以问」只写 1—2 个有判断价值的反问（家长回答后能把方案收得更具体的），禁止写「还有什么想问的吗」。\n"
         "篇幅控制在 %d—%d 字，超了就删细节，不要靠注水凑字数。\n"
         % (intent.get("name"), intent.get("id"), intent.get("lead", ""),
-           "\n".join(lines), intent.get("min_chars", 300), intent.get("max_chars", 900))
+           rule_txt, "\n".join(lines),
+           intent.get("min_chars", 300), intent.get("max_chars", 900))
     )
+
+
+def intent_postcheck(rid, intent, text):
+    """G-12 后验：章节完整性 + 字数达标。纯日志记录，不阻断流式、不提示用户。"""
+    if not intent:
+        return
+    secs = intent.get("sections") or []
+    # 期望章节 = 正文章节 +（先做一件事）+ 给您的提醒 + 下一步可以问
+    expect = len(secs) + (1 if intent.get("action") else 0) + 2
+    heads = len(re.findall(r"(?m)^## ", text))
+    n = len(text.strip())
+    lo, hi = intent.get("min_chars", 300), intent.get("max_chars", 900)
+    ok = heads == expect and lo <= n <= hi
+    LOG.info("[%s] G-12 后验 | 章节 %d/%d | 字数 %d（要求 %d—%d）| %s",
+             rid, heads, expect, n, lo, hi, "达标" if ok else "未达标，仅记录")
 
 
 # ---------------------------------------------------------------- 槽位判定
@@ -792,11 +815,11 @@ def build_messages(question, agent, child, slots, evidence, gate, kind, intent=N
 4. 参数要具体：年龄、周期、频率、金额给区间或量级。没有资料支撑的数字，写「这一项我没有可靠来源，以机构当期简章为准」，禁止编造人数、比例、文号、排名。
 5. 引用资料时在句末标 [1][2]，编号必须对应下方参考资料；没有支撑的判断写「这部分我没有可靠依据」。
 6. 只用 Markdown 二级标题，禁止三级标题；章内用「- 」列表和 **加粗** 组织；需要并列比较参数时用表格。
-7. 全文不使用任何 emoji 或装饰性符号。
+7. 只允许使用 ✅ 和 ❌ 两个语义标记（用于正反对照的章节标题与列表项），其余任何 emoji、数字锚点（1️⃣ 之类）和装饰性符号一律不用。
 8. 不承诺提分或见效时间；不做诊断、不给用药建议；政策类结论以官方当年发布为准。
 9. 不要自称 AI，不要解释自己的输出格式。
 10. 政策类讲变化时用「原来……现在……」的对比句式；有时间节点用两列表格（时间 | 事项）。
-11. 「先做一件事」和「给您的提醒」各只能出现一次，且必须处在骨架规定的位置，正文各章内不得再出现同名或同义章节。
+11. 「先做一件事」「给您的提醒」「下一步可以问」各只能出现一次，必须处在骨架规定的位置，正文各章内不得再出现同名或同义章节。「给您的提醒」只写时效提示与免责；邀请家长补充信息的职能由「下一步可以问」承担。
 {intent_block}{gate_rule}{medical_rule}
 【孩子档案】
 {brief}
@@ -1350,6 +1373,7 @@ class Handler(BaseHTTPRequestHandler):
             agent = next((a for a in agents if a["id"] == agent_id), agents[-1])
             first_at = [None]
             out_chars = [0]
+            out_text = []
 
             LOG.info("[%s] ─────── 生成请求 | 专家=%s | 片段=%d 条 | 网关=%s | 免责=%s",
                      rid, agent["name"], len(evidence), gate.get("status"), kind)
@@ -1375,6 +1399,7 @@ class Handler(BaseHTTPRequestHandler):
                                 first_at[0] = time.time() - t_gen
                                 LOG.info("[%s] G-08 首字到达 %.1fs", rid, first_at[0])
                             out_chars[0] += len(piece)
+                            out_text.append(piece)
                             self._sse_send({"t": piece})
                     except Exception as exc:
                         LOG.warning("[%s] G-09 模型调用失败：%s", rid, exc)
@@ -1391,6 +1416,7 @@ class Handler(BaseHTTPRequestHandler):
                     LOG.info("[%s] G-08 未接入模型，走本地模拟回答", rid)
                     text = mock_answer(question, agent, child, slots, evidence, gate, kind)
                     out_chars[0] = len(text)
+                    out_text.append(text)
                     for i in range(0, len(text), 8):
                         self._sse_send({"t": text[i:i + 8]})
                         time.sleep(0 if FAST else 0.014)
@@ -1398,6 +1424,7 @@ class Handler(BaseHTTPRequestHandler):
                 LOG.info("[%s] G-10 生成完成 | 首字=%s | 总耗时=%.1fs | 输出=%d字",
                          rid, ("%.1fs" % first_at[0]) if first_at[0] else "-",
                          time.time() - t_gen, out_chars[0])
+                intent_postcheck(rid, intent, "".join(out_text))
             except (BrokenPipeError, ConnectionResetError):
                 LOG.warning("[%s] G-11 客户端断开，生成中断 | 已输出=%d字 | %.1fs",
                             rid, out_chars[0], time.time() - t_gen)
