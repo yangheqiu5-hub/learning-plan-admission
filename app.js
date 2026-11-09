@@ -478,7 +478,7 @@ function aiEl(m) {
     + '<small>本轮回答将结合' + esc(m.childBrief || '孩子') + '的档案数据</small></div></div>';
 
   let think = '';
-  if (m.trace && m.trace.length) {
+  if (m.trace && m.trace.length && !m.awaitingForm) {
     const steps = thinkSteps(m);
     think = '<details class="think"' + (m.thinking ? ' open' : '') + '><summary>'
       + '<span class="dot' + (m.thinking ? ' pulse' : '') + '"></span>'
@@ -522,8 +522,14 @@ function aiEl(m) {
       bodyText = parts.slice(0, -1).join('\n');
     }
   }
+  const waiting = m.awaitingForm && !m.done;
   const body = '<div class="md">'
-    + (bodyText ? md2html(bodyText) : '<p style="color:#93a1af">' + (m.agent ? m.agent.name + '正在组织答案…' : '正在理解您的问题…') + '</p>')
+    + (bodyText ? md2html(bodyText)
+      : waiting
+        ? '<p class="wait-note">写回答之前，想先跟您确认几项信息，这样结论会更贴合您家孩子。<br>'
+          + '不想填也没关系，直接跳过，我按通用情况来答。</p>'
+          + '<button class="act primary wait-btn" data-act="form">补充这几项信息</button>'
+        : '<p style="color:#93a1af">' + (m.agent ? m.agent.name + '正在组织答案…' : '正在理解您的问题…') + '</p>')
     + (m.streaming ? '<span class="caret"></span>' : '') + '</div>'
     + (footText ? '<div class="ai-foot">' + esc(footText) + '</div>' : '');
 
@@ -578,6 +584,16 @@ async function send(text) {
   const c = activeChild();
   if (!c) { toast('请先在「档案」建立孩子信息'); switchTab('profile'); return; }
 
+  // 上一条还在等补充信息：用户直接问新的，那条就放弃，不生成，省一次调用
+  const pending = S.msgs.find(x => x.role === 'ai' && x.awaitingForm);
+  if (pending) {
+    pending.awaitingForm = false;
+    pending.done = true; pending.streaming = false; pending.thinking = false;
+    pending.text = '> 已跳过补充信息，本次未生成回答。';
+    patchAi(pending);
+    $('#sheetMask').classList.add('hidden');
+  }
+
   $('#input').value = '';
   $('#input').style.height = 'auto';
   S.msgs.push({ id: uid(), role: 'user', text: text });
@@ -602,7 +618,7 @@ function setBusy(busy) {
   else updatePlaceholder();
 }
 
-async function runTurn(m, question, extra, keepText) {
+async function runTurn(m, question, extra, keepText, skipForm) {
   const turn = (m._turn = (m._turn || 0) + 1);
   if (m._ctrl) { try { m._ctrl.abort(); } catch (e) {} }
   const ctrl = new AbortController();
@@ -645,9 +661,19 @@ async function runTurn(m, question, extra, keepText) {
   }
   patchAi(m);
 
-  if (prep.form && !Object.keys(extra || {}).length) {
-    setTimeout(() => openSheet(m), 320);
+  // 缺关键信息时先停下来问，不再并行生成——避免白烧一次 token，也避免答完又重写
+  if (prep.form && !Object.keys(extra || {}).length && !skipForm) {
+    m.awaitingForm = true;
+    m.thinking = false; m.streaming = false; m.done = false; m.text = '';
+    patchAi(m);
+    S.streaming = false;
+    if (curCtrl === ctrl) curCtrl = null;
+    setBusy(false);
+    persistSession();
+    openSheet(m);
+    return;
   }
+  m.awaitingForm = false;
   if (prep.gate && prep.gate.status === 'blocked') {
     setTimeout(() => toast('时效校验未通过，已按最新可得年份作答'), 600);
   }
@@ -738,14 +764,14 @@ function openSheet(m) {
   $('#sheet').innerHTML =
     '<h4>' + esc(f.title) + '</h4>'
     + '<p class="sub">' + esc(f.hint) + '</p>'
-    + '<div class="parallel-note"><span class="dot"></span>通用答案正在同时生成，您可以先看，也可以补充后重答</div>'
+    + '<div class="parallel-note"><span class="dot"></span>填完我再开始写回答；不想填也可以直接跳过</div>'
     + f.fields.map(fd => '<div class="f" data-key="' + esc(fd.key) + '"><label>' + esc(fd.label) + '</label>'
       + (fd.type === 'text'
         ? '<input type="text" placeholder="' + esc(fd.placeholder || '') + '">'
         : '<div class="opts">' + (fd.options || []).map(o => '<button class="opt" data-v="' + esc(o) + '">' + esc(o) + '</button>').join('') + '</div>')
       + '</div>').join('')
     + '<div class="sheet-foot"><button class="btn ghost" id="skipBtn">跳过</button>'
-    + '<button class="btn primary" id="submitBtn">补充并重答</button></div>';
+    + '<button class="btn primary" id="submitBtn">补充并生成回答</button></div>';
 
   $$('#sheet .opt').forEach(b => b.onclick = () => {
     const wrap = b.closest('.f');
@@ -754,10 +780,7 @@ function openSheet(m) {
     sheetState.picked[wrap.dataset.key] = b.dataset.v;
   });
   $('#sheetMask').classList.remove('hidden');
-  $('#skipBtn').onclick = () => {
-    $('#sheetMask').classList.add('hidden');
-    toast('已按通用信息作答，回答里会说明局限');
-  };
+  $('#skipBtn').onclick = () => closeSheet(true);
   $('#submitBtn').onclick = async () => {
     $$('#sheet .f input').forEach(inp => {
       const k = inp.closest('.f').dataset.key;
@@ -770,7 +793,17 @@ function openSheet(m) {
     await runTurn(target, target.question, picked, false);
   };
 }
-$('#sheetMask').onclick = (e) => { if (e.target.id === 'sheetMask') $('#sheetMask').classList.add('hidden'); };
+function closeSheet(skip) {
+  $('#sheetMask').classList.add('hidden');
+  const target = sheetState && sheetState.m;
+  if (!target || !target.awaitingForm) return;
+  if (!skip) return;
+  target.awaitingForm = false;
+  toast('已按通用情况作答');
+  runTurn(target, target.question, {}, false, true);
+}
+
+$('#sheetMask').onclick = (e) => { if (e.target.id === 'sheetMask') closeSheet(true); };
 
 /* ---------------- 档案 ---------------- */
 const GRADES = ['一年级', '二年级', '三年级', '四年级', '五年级', '六年级', '初一', '初二', '初三', '高一', '高二', '高三'];
