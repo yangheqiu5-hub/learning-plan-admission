@@ -116,13 +116,69 @@ def child_brief(child):
 
 
 # ---------------------------------------------------------------- 模型调用
+LLM_STATE = {"main_fail": 0, "cooldown_until": 0.0, "last_used": "main"}
+LLM_COOLDOWN = 300
+LLM_FAIL_THRESHOLD = 2
+
+
+def _merged(llm, fb):
+    """备用配置覆盖主配置里同名字段（空值不覆盖）。"""
+    out = dict(llm)
+    for k, v in (fb or {}).items():
+        if v not in (None, "", {}):
+            out[k] = v
+    out["enabled"] = True
+    return out
+
+
+def llm_candidates(cfg):
+    """按优先级返回可用模型：[("main"|"fallback", 配置 dict)]"""
+    llm = cfg.get("llm") or {}
+    fb = llm.get("fallback") or {}
+    main_ok = bool(llm.get("enabled") and llm.get("api_key") and llm.get("base_url"))
+    fb_ok = bool(fb.get("enabled") and fb.get("api_key") and fb.get("base_url"))
+    cooling = time.time() < LLM_STATE.get("cooldown_until", 0)
+    out = []
+    if cooling and fb_ok:
+        out.append(("fallback", _merged(llm, fb)))
+        if main_ok:
+            out.append(("main", llm))
+    else:
+        if main_ok:
+            out.append(("main", llm))
+        if fb_ok:
+            out.append(("fallback", _merged(llm, fb)))
+    return out
+
+
 def llm_ready(cfg):
-    llm = cfg.get("llm", {})
-    return bool(llm.get("enabled") and llm.get("api_key") and llm.get("base_url"))
+    return bool(llm_candidates(cfg))
 
 
-def llm_request(cfg, messages, stream=False, max_tokens=None, temperature=None, timeout=None):
-    llm = cfg["llm"]
+def _label(name):
+    return "主模型" if name == "main" else "备用模型"
+
+
+def _mark_ok(name, model):
+    if name == "main":
+        LLM_STATE["main_fail"] = 0
+    if LLM_STATE.get("last_used") != name:
+        LLM_STATE["last_used"] = name
+        LOG.info("[llm] 当前使用%s：%s", _label(name), model)
+
+
+def _mark_fail(name, exc):
+    LOG.warning("[llm] %s失败：%s", _label(name), exc)
+    if name != "main":
+        return
+    LLM_STATE["main_fail"] = LLM_STATE.get("main_fail", 0) + 1
+    if LLM_STATE["main_fail"] >= LLM_FAIL_THRESHOLD:
+        LLM_STATE["cooldown_until"] = time.time() + LLM_COOLDOWN
+        LOG.warning("[llm] 主模型连续失败 %d 次，熔断 %d 秒，期间优先使用备用模型",
+                    LLM_STATE["main_fail"], LLM_COOLDOWN)
+
+
+def _post_chat(llm, messages, stream=False, max_tokens=None, temperature=None, timeout=None):
     url = llm["base_url"].rstrip("/") + "/chat/completions"
     body = {
         "model": llm["model"],
@@ -144,28 +200,14 @@ def llm_request(cfg, messages, stream=False, max_tokens=None, temperature=None, 
     return urllib.request.urlopen(req, timeout=timeout or llm.get("timeout", 180))
 
 
-def llm_stream_iter(cfg, messages, retries=2, first_token_timeout=90):
-    """逐块产出模型增量文本；5xx 与连接异常自动重试，避免一次抖动就降级。"""
-    attempt = 0
-    while True:
-        try:
-            resp = llm_request(cfg, messages, stream=True)
-            break
-        except urllib.error.HTTPError as exc:
-            if exc.code < 500 or attempt >= retries:
-                raise
-            LOG.warning("[llm] 流式请求 HTTP %s，%d 秒后重试（第 %d 次）", exc.code, 2 * (attempt + 1), attempt + 1)
-        except (urllib.error.URLError, TimeoutError, OSError) as exc:
-            if attempt >= retries:
-                raise
-            LOG.warning("[llm] 流式请求异常 %s，%d 秒后重试（第 %d 次）", exc, 2 * (attempt + 1), attempt + 1)
-        attempt += 1
-        time.sleep(2 * attempt)
-    started = time.time()
-    got_piece = False
+def _stream_once(llm, messages, first_token_timeout):
+    """真正读一次流；首字超时抛 TimeoutError。"""
+    resp = _post_chat(llm, messages, stream=True)
     try:
+        started = time.time()
+        got = False
         for raw in resp:
-            if not got_piece and time.time() - started > first_token_timeout:
+            if not got and time.time() - started > first_token_timeout:
                 raise TimeoutError("首字等待超过 %d 秒" % first_token_timeout)
             line = raw.decode("utf-8", "ignore").strip()
             if not line or not line.startswith("data:"):
@@ -180,14 +222,37 @@ def llm_stream_iter(cfg, messages, retries=2, first_token_timeout=90):
             except Exception:
                 continue
             if piece:
-                got_piece = True
+                got = True
                 yield piece
     finally:
         resp.close()
 
 
-def llm_complete(cfg, messages, max_tokens=1200, temperature=0.3, timeout=None):
-    resp = llm_request(cfg, messages, stream=False, max_tokens=max_tokens, temperature=temperature, timeout=timeout)
+def llm_stream_iter(cfg, messages, first_token_timeout=90):
+    """主 → 备依次尝试；只有「还没吐出任何字」时失败才允许切换，避免半截拼接。"""
+    cands = llm_candidates(cfg)
+    if not cands:
+        raise RuntimeError("没有可用的模型配置（检查 llm.api_key 与 llm.fallback.api_key）")
+    last = None
+    produced = 0
+    for name, llm in cands:
+        try:
+            for piece in _stream_once(llm, messages, first_token_timeout):
+                produced += 1
+                yield piece
+            _mark_ok(name, llm.get("model"))
+            return
+        except Exception as exc:
+            if produced:
+                raise
+            last = exc
+            _mark_fail(name, exc)
+    raise last or RuntimeError("所有模型均不可用")
+
+
+def _complete_with(llm, messages, max_tokens=1200, temperature=0.3, timeout=None):
+    resp = _post_chat(llm, messages, stream=False, max_tokens=max_tokens,
+                      temperature=temperature, timeout=timeout or llm.get("timeout"))
     try:
         obj = json.loads(resp.read().decode("utf-8", "ignore"))
         return obj.get("choices", [{}])[0].get("message", {}).get("content", "") or ""
@@ -195,7 +260,22 @@ def llm_complete(cfg, messages, max_tokens=1200, temperature=0.3, timeout=None):
         resp.close()
 
 
-# ---------------------------------------------------------------- 路由
+def llm_complete(cfg, messages, max_tokens=1200, temperature=0.3, timeout=None):
+    cands = llm_candidates(cfg)
+    if not cands:
+        raise RuntimeError("没有可用的模型配置")
+    last = None
+    for name, llm in cands:
+        try:
+            text = _complete_with(llm, messages, max_tokens, temperature, timeout)
+            _mark_ok(name, llm.get("model"))
+            return text
+        except Exception as exc:
+            last = exc
+            _mark_fail(name, exc)
+    raise last or RuntimeError("所有模型均不可用")
+
+
 def route_agent(question, cfg):
     agents = cfg["routing"]["agents"]
     best_agent, best_kw, best_len = None, None, 0
@@ -953,7 +1033,15 @@ class Handler(BaseHTTPRequestHandler):
             cfg = load_config()
             return self._json({
                 "ok": True,
-                "llm": {"enabled": bool(cfg["llm"].get("enabled")), "ready": llm_ready(cfg), "model": cfg["llm"].get("model")},
+                "llm": {
+                    "enabled": bool(cfg["llm"].get("enabled")),
+                    "ready": llm_ready(cfg),
+                    "model": cfg["llm"].get("model"),
+                    "fallback_model": (cfg["llm"].get("fallback") or {}).get("model"),
+                    "fallback_ready": bool((cfg["llm"].get("fallback") or {}).get("api_key")),
+                    "active": LLM_STATE.get("last_used"),
+                    "cooling": time.time() < LLM_STATE.get("cooldown_until", 0),
+                },
                 "rag": {"enabled": bool(cfg["rag"].get("enabled")), "url": cfg["rag"].get("url")},
                 "app": cfg.get("app", {}),
                 "mode": "real" if (llm_ready(cfg) or cfg["rag"].get("enabled")) else "mock",
@@ -996,6 +1084,25 @@ class Handler(BaseHTTPRequestHandler):
             ev, src = rag_search(q, cfg, rid)
             LOG.info("[%s] RAG 自检结果 | 来源=%s | 命中=%d | %.2fs", rid, src, len(ev), time.time() - t)
             return self._json({"ok": True, "source": src, "count": len(ev), "evidence": ev})
+
+        if path == "/api/llm/test":
+            cfg2 = load_config()
+            cands = llm_candidates(cfg2)
+            if not cands:
+                return self._json({"ok": False, "error": "没有可用的模型配置（llm.api_key / llm.fallback.api_key 为空）", "results": []})
+            results = []
+            for name, llm in cands:
+                t = time.time()
+                try:
+                    txt = _complete_with(llm, [{"role": "user", "content": "只回复两个字：收到"}],
+                                         max_tokens=16, temperature=0, timeout=60)
+                    results.append({"name": name, "model": llm.get("model"), "ok": True,
+                                    "elapsed": round(time.time() - t, 1), "reply": txt.strip()[:20]})
+                except Exception as exc:
+                    results.append({"name": name, "model": llm.get("model"), "ok": False,
+                                    "elapsed": round(time.time() - t, 1), "error": str(exc)})
+            LOG.info("模型自检：%s", [(r["name"], r["model"], r["ok"], r["elapsed"]) for r in results])
+            return self._json({"ok": True, "results": results, "state": dict(LLM_STATE)})
 
         if path == "/api/prepare":
             t_req = time.time()

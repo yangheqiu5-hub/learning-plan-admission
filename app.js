@@ -95,7 +95,9 @@ async function boot() {
     const badge = $('#modeBadge');
     const llmOn = h.llm && h.llm.ready;
     const ragOn = h.rag && h.rag.enabled;
-    if (llmOn && ragOn) { badge.textContent = '模型 + 知识库'; badge.className = 'badge'; }
+    const onFallback = llmOn && h.llm.active === 'fallback';
+    if (onFallback) { badge.textContent = '备用模型在线'; badge.className = 'badge mock'; }
+    else if (llmOn && ragOn) { badge.textContent = '模型 + 知识库'; badge.className = 'badge'; }
     else if (llmOn) { badge.textContent = '模型已接入'; badge.className = 'badge'; }
     else if (ragOn) { badge.textContent = '知识库已接入'; badge.className = 'badge mock'; }
     else { badge.textContent = '模拟模式'; badge.className = 'badge mock'; }

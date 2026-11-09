@@ -25,6 +25,8 @@ def main():
 
     cfg["llm"]["api_key"] = ""
     cfg["llm"]["enabled"] = False
+    if isinstance(cfg["llm"].get("fallback"), dict):
+        cfg["llm"]["fallback"]["api_key"] = ""
     cfg["rag"]["enabled"] = False
 
     out = {"_comment": TIP}
