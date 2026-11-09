@@ -336,10 +336,25 @@ def route_agent(question, cfg):
 CN_NUM = ["一", "二", "三", "四", "五", "六"]
 
 
+def pick_variant(t, cue):
+    """命中词落在 rec_cues 里就换变体骨架（如 L4 的资源推荐型），否则用主骨架。"""
+    v = (t.get("variants") or {}).get("rec")
+    if v and cue in (t.get("rec_cues") or []):
+        merged = dict(t)
+        for k in ("name", "lead", "sections", "rules", "min_chars", "max_chars", "action"):
+            if k in v:
+                merged[k] = v[k]
+        merged["_variant"] = "rec"
+        return merged
+    return t
+
+
 def detect_intent(question, cfg):
     """按「求证→对比→依据→概念→兜底方案」的顺序找第一个命中的类型。
 
     纯词根判定，零延迟。默认类型（方案类）不参与命中，作为兜底。
+    两处兜底：①句尾是非问（…吗/么）归 L1，救回「X推荐吗」「能上吗」这类词表外问法；
+    ②L4 按命中词分定义型/资源推荐型两套骨架。
     """
     ic = cfg.get("intent") or {}
     if not ic.get("enabled"):
@@ -354,7 +369,11 @@ def detect_intent(question, cfg):
             continue
         hit = next((c for c in (t.get("cues") or []) if c in question), None)
         if hit:
-            return t, "命中「%s」" % hit
+            return pick_variant(t, hit), "命中「%s」" % hit
+    if re.search(r"[吗么]\s*[？?!！]?\s*$", question):
+        l1 = types.get("L1")
+        if l1:
+            return l1, "词根未命中，句尾是非问（…吗）→ 归入检核/求证"
     d = types.get(default_id)
     return d, "未命中求证/对比/依据/概念类词根 → 归入方案类"
 
@@ -456,6 +475,14 @@ def slot_from_question(slot, question, child):
     if key == "target_year":
         m = re.search(r"(20\d{2})\s*年", question)
         return ("%s 年" % m.group(1), "input") if m else (None, None)
+    if key == "grade":
+        # 通用槽位：孩子年级/学段。问题里提到以本次为准，否则看档案
+        g = guess_grade(question)
+        if g:
+            return g.replace("小学", "").replace("初中", "初").replace("高中", "高"), "input"
+        if child.get("grade"):
+            return child["grade"], "profile"
+        return None, None
     if key == "district":
         d = find_district(question)
         if d:
@@ -496,14 +523,20 @@ def slot_value(slot, question, child):
     return None, None
 
 
-def judge_slots(agent, question, child):
+def judge_slots(agent, question, child, cfg=None):
     """槽位判定。返回 (slots, missing, trace, patch)。
 
     patch 是本轮新得知、需要写回档案的项：问题里提到的 + 家长在表单里填的。
     已经记录过的槽位不再追问，直接当作已知信息。
+    cfg 里的 routing.universal_slots（如年级）是跨专家通用槽位，追加到专家槽位之后，
+    key 重复时专家槽位优先。
     """
     slots, missing, trace, patch = {}, [], [], []
-    for s in agent.get("slots", []):
+    agent_slots = agent.get("slots") or []
+    seen = {s["key"] for s in agent_slots}
+    universal = [u for u in ((cfg or {}).get("routing") or {}).get("universal_slots", [])
+                 if u.get("key") not in seen]
+    for s in list(agent_slots) + universal:
         val, src = slot_value(s, question, child)
         if val:
             if src == "learned":
@@ -1286,7 +1319,7 @@ class Handler(BaseHTTPRequestHandler):
             LOG.info("[%s] T-00 类型 | %s | %s", rid, (intent or {}).get("name", "未启用"), intent_why)
 
             t = time.time()
-            slots, missing, slot_trace, patch = judge_slots(agent, question, child)
+            slots, missing, slot_trace, patch = judge_slots(agent, question, child, cfg)
             trace.extend(slot_trace)
             for u in detect_updates(question, child):
                 patch.append(u)
