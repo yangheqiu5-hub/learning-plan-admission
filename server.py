@@ -201,10 +201,14 @@ def _post_chat(llm, messages, stream=False, max_tokens=None, temperature=None, t
 
 
 def _stream_once(llm, messages, first_token_timeout):
-    """真正读一次流；首字超时抛 TimeoutError。"""
+    """真正读一次流；首字超时抛 TimeoutError。
+
+    计时必须从请求发出前开始：模型可能把几十秒全耗在建连和排队上，
+    响应头回来后才开始吐字，若从 resp 拿到后才计时，超时永远不会触发。
+    """
+    started = time.time()
     resp = _post_chat(llm, messages, stream=True)
     try:
-        started = time.time()
         got = False
         for raw in resp:
             if not got and time.time() - started > first_token_timeout:
