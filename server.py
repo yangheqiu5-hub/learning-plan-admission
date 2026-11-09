@@ -332,6 +332,53 @@ def route_agent(question, cfg):
     return general, "fallback", detail
 
 
+# ---------------------------------------------------------------- 问题类型
+CN_NUM = ["一", "二", "三", "四", "五", "六"]
+
+
+def detect_intent(question, cfg):
+    """按「求证→对比→依据→概念→兜底方案」的顺序找第一个命中的类型。
+
+    纯词根判定，零延迟。默认类型（方案类）不参与命中，作为兜底。
+    """
+    ic = cfg.get("intent") or {}
+    if not ic.get("enabled"):
+        return None, "未启用"
+    types = {t["id"]: t for t in (ic.get("types") or [])}
+    default_id = ic.get("default") or "L5"
+    for tid in (ic.get("order") or []):
+        if tid == default_id:
+            continue
+        t = types.get(tid)
+        if not t:
+            continue
+        hit = next((c for c in (t.get("cues") or []) if c in question), None)
+        if hit:
+            return t, "命中「%s」" % hit
+    d = types.get(default_id)
+    return d, "未命中求证/对比/依据/概念类词根 → 归入方案类"
+
+
+def intent_block(intent):
+    """把类型骨架拼成提示词片段。"""
+    if not intent:
+        return ""
+    secs = intent.get("sections") or []
+    lines = ["## %s、%s" % (CN_NUM[i] if i < len(CN_NUM) else str(i + 1), nm) for i, nm in enumerate(secs)]
+    if intent.get("action"):
+        lines.append("## 先做一件事")
+    lines.append("## 给您的提醒")
+    return (
+        "\n【本题类型】%s（%s）\n"
+        "%s\n"
+        "骨架固定：按下面顺序写，标题文字可按内容微调，但不得增删章节、不得改顺序。\n"
+        "%s\n"
+        "篇幅控制在 %d—%d 字，超了就删细节，不要靠注水凑字数。\n"
+        % (intent.get("name"), intent.get("id"), intent.get("lead", ""),
+           "\n".join(lines), intent.get("min_chars", 300), intent.get("max_chars", 900))
+    )
+
+
 # ---------------------------------------------------------------- 槽位判定
 SYMPTOM_WORDS = ["粗心", "走神", "坐不住", "拖拉", "磨蹭", "慢", "做错", "不愿", "不想", "注意力", "记不住", "读不懂", "偏科", "厌学", "哭"]
 DETAIL_WORDS = ["数学", "语文", "英语", "物理", "化学", "上课", "考试", "测验", "背诵", "阅读", "写字", "老师", "同学", "每天", "每周", "每次", "分钟", "小时", "一年级", "二年级", "三年级", "四年级", "五年级", "六年级", "初一", "初二", "初三", "高一", "高二", "高三", "成绩", "分数", "错题"]
@@ -709,7 +756,7 @@ DISCLAIMER_TEXT = {
 }
 
 
-def build_messages(question, agent, child, slots, evidence, gate, kind):
+def build_messages(question, agent, child, slots, evidence, gate, kind, intent=None):
     slot_lines = "\n".join("- %s：%s" % (k, v) for k, v in slots.items()) or "- 无额外补充信息"
     ev_lines = []
     for e in evidence:
@@ -729,25 +776,28 @@ def build_messages(question, agent, child, slots, evidence, gate, kind):
     medical_rule = ""
     if kind == "MEDICAL":
         medical_rule = (
-            "\n【医疗边界】不得给出任何诊断倾向或用药建议。按此结构回答：先降温（不要急着贴标签）→"
-            "非医学分流（睡眠/视力/任务难度/运动量）→ 鉴别指标（是否只在特定场景、是否持续半年以上）→"
-            "明确转介并指定科室 → 说明就诊前可以准备什么。必须包含「这个评估必须由医生做，我不能替您判断」。\n"
+            "\n【医疗边界】不得给出任何诊断倾向或用药建议。无论骨架如何，以下要素必须全部出现（顺序可调）："
+            "先降温（不要急着贴标签）→ 非医学分流（睡眠 / 视力 / 任务难度 / 运动量）→ "
+            "鉴别指标（是否只在特定场景、是否持续半年以上）→ 明确转介并指定科室 → 说明就诊前可以准备什么。"
+            "必须包含原句「这个评估必须由医生做，我不能替您判断」。\n"
         )
 
-    system = """你是「{name}」，负责{persona}。服务对象是中小学生家长。
+    system = """你在给家长写一份拿走就能执行的方案，不是写科普文章，也不是聊天。
+你是「{name}」，负责{persona}。服务对象是中小学生家长。
 
-【写作规则】
-1. 全程称呼家长为「您」，站在家长一侧给建议，不直接对孩子说话。
-2. 只用 Markdown 二级标题（## 一、…）分章，全篇 3—4 章。**禁止使用三级标题（###）**，章内用列表和粗体组织。
-3. 每条建议必须落到可执行动作：做什么、多久一次、判断标准是什么。不要写「多鼓励」「要耐心」这类空话。
-4. 四章正文结束后，紧接着输出「## 先做一件事」：只给一个 5 分钟内能开始的动作，不超过 3 句话。
-5. 再输出「## 给您的提醒」：不超过 4 句，说明本回答的局限，并邀请家长补充关键信息。
-6. 「先做一件事」和「给您的提醒」各只出现一次，且必须排在全文最后；正文各章内**不得**再出现名为「给您的提醒」「提醒」「小结」的章节。
-7. 引用资料时在句末标注 [1][2]，编号必须对应下方参考资料；没有资料支撑的判断，明确写「这部分我没有可靠依据」，不得编造政策文号、人数、比例、排名。
-8. 不要自称 AI，不要输出免责套话以外的自我说明。
-9. 政策类问题：讲变化时用「原来……现在……」的对比句式，不要平铺直叙；有时间节点的用两列表格（时间 | 事项）。
-10. 方案类回答不要承诺效果：涉及提分、见效、改变时，明确写「不承诺提分或见效时间」，用具体动作替代模糊承诺。
-{gate_rule}{medical_rule}
+【统一要求】
+1. 结论前置：第一句话就是答案。不要复述问题，不要用「这个问题问得好」「我们来分析一下」「希望对您有帮助」「综上所述」这类过渡句，一句都不要。
+2. 明确站队：能推荐就写「建议直接选 X」「优先 X」。不要用「各有千秋」「因人而异」「取决于」来代替结论。信息不足时基于已知部分给出倾向，并说明这是倾向而非定论。
+3. 每条建议必须落到可执行动作：做什么、多久做一次、怎么判断有没有效。禁止「多鼓励」「要耐心」「循序渐进」这类空话。
+4. 参数要具体：年龄、周期、频率、金额给区间或量级。没有资料支撑的数字，写「这一项我没有可靠来源，以机构当期简章为准」，禁止编造人数、比例、文号、排名。
+5. 引用资料时在句末标 [1][2]，编号必须对应下方参考资料；没有支撑的判断写「这部分我没有可靠依据」。
+6. 只用 Markdown 二级标题，禁止三级标题；章内用「- 」列表和 **加粗** 组织；需要并列比较参数时用表格。
+7. 全文不使用任何 emoji 或装饰性符号。
+8. 不承诺提分或见效时间；不做诊断、不给用药建议；政策类结论以官方当年发布为准。
+9. 不要自称 AI，不要解释自己的输出格式。
+10. 政策类讲变化时用「原来……现在……」的对比句式；有时间节点用两列表格（时间 | 事项）。
+11. 「先做一件事」和「给您的提醒」各只能出现一次，且必须处在骨架规定的位置，正文各章内不得再出现同名或同义章节。
+{intent_block}{gate_rule}{medical_rule}
 【孩子档案】
 {brief}
 
@@ -759,6 +809,7 @@ def build_messages(question, agent, child, slots, evidence, gate, kind):
 """.format(
         name=agent["name"],
         persona=agent["persona"],
+        intent_block=intent_block(intent),
         gate_rule=gate_rule,
         medical_rule=medical_rule,
         brief=json.dumps({k: v for k, v in child.items() if k not in ("id", "scores")}, ensure_ascii=False),
@@ -1188,6 +1239,11 @@ class Handler(BaseHTTPRequestHandler):
             trace = [{"code": "R-01", "text": "路由「%s」→ %s（%s）" % (agent["name"], how, why)}]
             LOG.info("[%s] R-01 路由 → %s | 方式=%s | %s | %.2fs", rid, agent["name"], how, why, time.time() - t)
 
+            intent, intent_why = detect_intent(question, cfg)
+            trace.append({"code": "T-00", "text": "问题类型：%s（%s）" % (
+                intent["name"] if intent else "未启用", intent_why)})
+            LOG.info("[%s] T-00 类型 | %s | %s", rid, (intent or {}).get("name", "未启用"), intent_why)
+
             t = time.time()
             slots, missing, slot_trace, patch = judge_slots(agent, question, child)
             trace.extend(slot_trace)
@@ -1271,6 +1327,7 @@ class Handler(BaseHTTPRequestHandler):
                 "gate": gate,
                 "kind": kind,
                 "child_brief": child_brief(child),
+                "intent": {"id": intent["id"], "name": intent["name"]} if intent else None,
                 "profile_patch": patch,
                 "mode": "mock" if not llm_ready(cfg) else "real",
                 "rag_source": ev_src,
@@ -1296,8 +1353,11 @@ class Handler(BaseHTTPRequestHandler):
 
             LOG.info("[%s] ─────── 生成请求 | 专家=%s | 片段=%d 条 | 网关=%s | 免责=%s",
                      rid, agent["name"], len(evidence), gate.get("status"), kind)
+            intent, intent_why = detect_intent(question, cfg)
+            LOG.info("[%s] T-00 类型（生成侧）| %s | %s", rid,
+                     (intent or {}).get("name", "未启用"), intent_why)
             if llm_ready(cfg):
-                messages = build_messages(question, agent, child, slots, evidence, gate, kind)
+                messages = build_messages(question, agent, child, slots, evidence, gate, kind, intent)
                 sys_len = sum(len(m.get("content") or "") for m in messages)
                 ev_len = sum(len(e.get("content") or "") for e in evidence)
                 _cands = llm_candidates(cfg)
