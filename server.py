@@ -134,6 +134,9 @@ def _merged(llm, fb):
 def llm_candidates(cfg):
     """按优先级返回可用模型：[("main"|"fallback", 配置 dict)]"""
     llm = cfg.get("llm") or {}
+    if not llm.get("enabled"):
+        # llm.enabled 是总开关；关掉即整体走模拟，不看备用
+        return []
     fb = llm.get("fallback") or {}
     main_ok = bool(llm.get("enabled") and llm.get("api_key") and llm.get("base_url"))
     fb_ok = bool(fb.get("enabled") and fb.get("api_key") and fb.get("base_url"))
@@ -1229,8 +1232,11 @@ class Handler(BaseHTTPRequestHandler):
                 messages = build_messages(question, agent, child, slots, evidence, gate, kind)
                 sys_len = sum(len(m.get("content") or "") for m in messages)
                 ev_len = sum(len(e.get("content") or "") for e in evidence)
-                LOG.info("[%s] P-07 提示词 | 总 %d 字 | 其中参考片段 %d 字 | 模型=%s",
-                         rid, sys_len, ev_len, cfg["llm"].get("model"))
+                _cands = llm_candidates(cfg)
+                _name, _llm = _cands[0] if _cands else ("main", {})
+                LOG.info("[%s] P-07 提示词 | 总 %d 字 | 其中参考片段 %d 字 | 模型=%s（%s）",
+                         rid, sys_len, ev_len, _llm.get("model"),
+                         "主" if _name == "main" else "备用")
 
             self._sse_start()
             try:

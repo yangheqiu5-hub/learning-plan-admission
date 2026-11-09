@@ -24,9 +24,9 @@ const AGENT_COLOR = {
 };
 
 const PRESETS = [
+  { q: '写作业坐不住，一会儿喝水、一会上厕所，怎么办？', tip: '学习习惯 · 会先追问细节' },
+  { q: '孩子三年级数学总粗心，会做的题也做错', tip: '学习方法 · 信息够，直接作答' },
   { q: '2027 年北京小升初政策有什么变化？', tip: '升学政策 · 会触发时效校验' },
-  { q: '孩子三年级，数学总粗心怎么办？', tip: '学习方法 · 信息已足够，直接作答' },
-  { q: '孩子最近写作业特别拖拉，说了也没用', tip: '学习习惯 · 信息模糊，会追问' },
   { q: '五年级想走科技特长生路线，怎么规划？', tip: '特长发展 · 与档案冲突时会提示' },
 ];
 
@@ -342,6 +342,11 @@ function renderMsgs() {
   const box = $('#msgs');
   box.innerHTML = '';
   $('#chatEmpty').style.display = S.msgs.length ? 'none' : 'block';
+  const h2 = $('#chatEmpty h2');
+  if (h2) {
+    const hasHistory = (S.convs || []).some(c => c.msgs && c.msgs.length);
+    h2.textContent = hasHistory ? '欢迎回来，我们接着聊' : '今天想聊孩子的哪件事？';
+  }
   S.msgs.forEach(m => box.appendChild(m.role === 'user' ? userEl(m) : aiEl(m)));
   box.scrollIntoView({ block: 'end' });
   if (S.msgs.length) window.scrollTo(0, document.body.scrollHeight);
@@ -368,8 +373,11 @@ function aiEl(m) {
 
   let think = '';
   if (m.trace && m.trace.length) {
-    think = '<details class="think"' + (m.thinking ? ' open' : '') + '><summary><span class="dot"></span>'
-      + (m.thinking ? '正在判定与检索…' : '已完成判定（' + m.trace.length + ' 项）') + '</summary><div class="trace">'
+    think = '<details class="think"' + (m.thinking ? ' open' : '') + '><summary>'
+      + '<span class="dot' + (m.thinking ? ' pulse' : '') + '"></span>'
+      + (m.thinking ? '深度思考中' : '已完成判定（' + m.trace.length + ' 项）') + '</summary>'
+      + (m.thinking ? '<div class="think-sub">正在理解问题、检索资料并校验时效</div>' : '')
+      + '<div class="trace">'
       + m.trace.map(t => '<div class="trace-row"><code>' + esc(t.code) + '</code><span>' + esc(t.text) + '</span></div>').join('')
       + '</div></details>';
   }
@@ -398,8 +406,20 @@ function aiEl(m) {
       + '</div></details>';
   }
 
-  const body = '<div class="md">' + (m.text ? md2html(m.text) : '<p style="color:#93a1af">' + (m.agent ? m.agent.name + '正在组织答案…' : '正在理解您的问题…') + '</p>') +
-    (m.streaming ? '<span class="caret"></span>' : '') + '</div>';
+  let bodyText = m.text || '';
+  let footText = '';
+  if (bodyText) {
+    const parts = bodyText.split(/\n\s*---+\s*\n/);
+    const tail = parts.length > 1 ? parts[parts.length - 1].trim() : '';
+    if (tail && tail.length < 180 && /免责|为准|参考|建议/.test(tail)) {
+      footText = tail;
+      bodyText = parts.slice(0, -1).join('\n');
+    }
+  }
+  const body = '<div class="md">'
+    + (bodyText ? md2html(bodyText) : '<p style="color:#93a1af">' + (m.agent ? m.agent.name + '正在组织答案…' : '正在理解您的问题…') + '</p>')
+    + (m.streaming ? '<span class="caret"></span>' : '') + '</div>'
+    + (footText ? '<div class="ai-foot">' + esc(footText) + '</div>' : '');
 
   let actions = '';
   if (m.done) {
@@ -449,13 +469,26 @@ async function send(text) {
   await runTurn(S.msgs[S.msgs.length - 1], text, {});
 }
 
+let curCtrl = null;
+
+function setBusy(busy) {
+  const b = $('#sendBtn');
+  if (!b) return;
+  b.classList.toggle('stop', busy);
+  b.textContent = busy ? '停止' : '发送';
+  const inp = $('#input');
+  if (busy) inp.placeholder = '正在深度思考中…';
+  else updatePlaceholder();
+}
+
 async function runTurn(m, question, extra, keepText) {
   const turn = (m._turn = (m._turn || 0) + 1);
   if (m._ctrl) { try { m._ctrl.abort(); } catch (e) {} }
   const ctrl = new AbortController();
   m._ctrl = ctrl;
+  curCtrl = ctrl;
   S.streaming = true;
-  $('#sendBtn').disabled = true;
+  setBusy(true);
   if (!keepText) { m.text = ''; }
   m.failed = false; m.errorMsg = '';
   m.streaming = true; m.done = false; m.thinking = true;
@@ -468,7 +501,7 @@ async function runTurn(m, question, extra, keepText) {
     if (m._turn !== turn) return;
     m.thinking = false; m.streaming = false; m.done = true;
     m.text = '**没能开始这次咨询**：' + err.message;
-    patchAi(m); S.streaming = false; $('#sendBtn').disabled = false;
+    patchAi(m); S.streaming = false; setBusy(false);
     return;
   }
 
@@ -534,7 +567,9 @@ async function runTurn(m, question, extra, keepText) {
 
   if (m._turn !== turn) return;
   m.streaming = false; m.done = true; m.thinking = false;
-  S.streaming = false; $('#sendBtn').disabled = false;
+  S.streaming = false;
+  if (curCtrl === ctrl) curCtrl = null;
+  setBusy(false);
   patchAi(m);
   persistSession();
   if (S.autoReport && !m._reported && m.agent) { m._reported = true; makeReport(m); }
@@ -554,6 +589,8 @@ function scheduleRender(m) {
         const th = $('.msg-ai[data-id="' + mm.id + '"] .think');
         if (th && th.open) th.open = false;
         if (th) $('summary', th).innerHTML = '<span class="dot"></span>已完成判定（' + (mm.trace || []).length + ' 项）';
+        const sub = $('.msg-ai[data-id="' + mm.id + '"] .think-sub');
+        if (sub) sub.remove();
       }
     });
     renderQueue.clear();
@@ -790,7 +827,22 @@ input.addEventListener('input', () => {
 input.addEventListener('keydown', e => {
   if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); send(input.value); }
 });
-$('#sendBtn').onclick = () => send(input.value);
+$('#sendBtn').onclick = () => {
+  if (S.streaming) {
+    if (curCtrl) { try { curCtrl.abort(); } catch (e) {} }
+    const last = S.msgs[S.msgs.length - 1];
+    if (last && last.role === 'ai') {
+      last.streaming = false; last.done = true; last.thinking = false;
+      last.text += '\n\n> 已停止生成。';
+      patchAi(last);
+    }
+    S.streaming = false; curCtrl = null; setBusy(false);
+    saveConv();
+    toast('已停止生成');
+    return;
+  }
+  send(input.value);
+};
 
 /* ---------------- 启动 ---------------- */
 boot().then(() => {
