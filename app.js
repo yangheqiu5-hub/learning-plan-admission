@@ -89,37 +89,7 @@ async function boot() {
   }
   if (!S.profile.activeId) S.profile.activeId = S.profile.children[0].id;
 
-  try {
-    const h = await api('/api/health');
-    S.health = h; S.online = true;
-    const badge = $('#modeBadge');
-    const llmOn = h.llm && h.llm.ready;
-    const ragOn = h.rag && h.rag.enabled;
-    const onFallback = llmOn && h.llm.active === 'fallback';
-    if (onFallback) { badge.textContent = '备用'; badge.title = '主模型故障，正在用备用模型'; badge.className = 'badge mock'; }
-    else if (llmOn && ragOn) { badge.textContent = '在线'; badge.title = '模型 + 知识库均已接入'; badge.className = 'badge'; }
-    else if (llmOn) { badge.textContent = '模型'; badge.title = '仅接入模型，未连接知识库'; badge.className = 'badge'; }
-    else if (ragOn) { badge.textContent = '知识库'; badge.title = '仅连接知识库，未接入模型'; badge.className = 'badge mock'; }
-    else { badge.textContent = '模拟'; badge.title = '未接入模型与知识库，使用内置示例'; badge.className = 'badge mock'; }
-    if (h.app) {
-      if (h.app.name) { $('#appName').textContent = h.app.name; document.title = h.app.name + ' · 学业规划助手'; }
-      const sub = $('#appSub');
-      if (sub && h.app.subtitle) sub.textContent = h.app.subtitle;
-    }
-    // 服务端档案优先（首次）
-    try {
-      const sp = await api('/api/profile');
-      if (sp && sp.children && sp.children.length && !load(LS.synced, false)) {
-        S.profile = sp;
-        save(LS.profile, S.profile);
-        save(LS.synced, true);
-      }
-    } catch (e) {}
-  } catch (e) {
-    S.online = false;
-    const badge = $('#modeBadge');
-    badge.textContent = '未连接'; badge.className = 'badge off';
-  }
+  await connect(true);
 
   renderKidChip();
   renderPresets();
@@ -127,15 +97,114 @@ async function boot() {
   renderProfile();
   renderReports();
   updatePlaceholder();
-  if (!S.online) showOffline();
 }
 
-function showOffline() {
-  const box = document.createElement('div');
-  box.className = 'offline';
-  box.innerHTML = '<b>没有连接到本地服务</b>请回到项目文件夹，双击 <code>start.bat</code>（或命令行运行 <code>python server.py</code>），浏览器会自动打开带服务的页面。'
-    + '<br><br>直接双击 index.html 只能看到界面，问答与检索需要本地服务转发。';
-  $('#chatEmpty').prepend(box);
+/* ---------------- 连接本地服务 ---------------- */
+function applyHealth(h) {
+  S.health = h; S.online = true;
+  const badge = $('#modeBadge');
+  const llmOn = h.llm && h.llm.ready;
+  const ragOn = h.rag && h.rag.enabled;
+  const onFallback = llmOn && h.llm.active === 'fallback';
+  if (onFallback) { badge.textContent = '备用'; badge.title = '主模型故障，正在用备用模型'; badge.className = 'badge mock'; }
+  else if (llmOn && ragOn) { badge.textContent = '在线'; badge.title = '模型 + 知识库均已接入'; badge.className = 'badge'; }
+  else if (llmOn) { badge.textContent = '模型'; badge.title = '仅接入模型，未连接知识库'; badge.className = 'badge'; }
+  else if (ragOn) { badge.textContent = '知识库'; badge.title = '仅连接知识库，未接入模型'; badge.className = 'badge mock'; }
+  else { badge.textContent = '模拟'; badge.title = '未接入模型与知识库，使用内置示例'; badge.className = 'badge mock'; }
+  if (h.app) {
+    if (h.app.name) { $('#appName').textContent = h.app.name; document.title = h.app.name + ' · 学业规划助手'; }
+    const sub = $('#appSub');
+    if (sub && h.app.subtitle) sub.textContent = h.app.subtitle;
+  }
+}
+
+function setBadgeOff() {
+  const badge = $('#modeBadge');
+  if (badge) { badge.textContent = '未连接'; badge.title = '本地服务未响应'; badge.className = 'badge off'; }
+}
+
+/* 返回 true 表示已连上。first=true 用于启动首测，重连时不重复改写档案 */
+async function connect(first) {
+  // file:// 打开时 fetch 必然失败，这不是服务没起，要先把原因说清
+  if (location.protocol === 'file:') {
+    S.online = false;
+    setBadgeOff();
+    showOffline('file');
+    return false;
+  }
+  try {
+    const h = await api('/api/health');
+    applyHealth(h);
+    hideOffline();
+    try {
+      const sp = await api('/api/profile');
+      if (sp && sp.children && sp.children.length && !load(LS.synced, false)) {
+        S.profile = sp;
+        save(LS.profile, S.profile);
+        save(LS.synced, true);
+        if (!first) renderProfile();
+      }
+    } catch (e) {}
+    return true;
+  } catch (e) {
+    S.online = false;
+    setBadgeOff();
+    showOffline('down');
+    return false;
+  }
+}
+
+let retryTimer = null;
+
+function hideOffline() {
+  const box = $('#offlineBox');
+  if (box) box.remove();
+  if (retryTimer) { clearInterval(retryTimer); retryTimer = null; }
+}
+
+function showOffline(reason) {
+  const host = $('#chatEmpty');
+  if (!host) return;
+  let box = $('#offlineBox');
+  if (!box) {
+    box = document.createElement('div');
+    box.className = 'offline';
+    box.id = 'offlineBox';
+    // 挂在 app 上做浮动横幅：放进滚动区会被后续渲染滚到视野外
+    $('.app').appendChild(box);
+  }
+  if (reason === 'file') {
+    box.innerHTML = '<b>这个页面是从文件打开的</b>'
+      + '当前地址以 <code>file://</code> 开头，属于本地文件，没有服务可连。<br><br>'
+      + '请回到项目文件夹，双击 <code>start_all.bat</code>，'
+      + '它会启动服务并自动打开 <code>http://127.0.0.1:8777</code>。';
+    return;
+  }
+  box.innerHTML = '<b>没有连接到本地服务</b>'
+    + '服务还没启动，或者刚才被关掉了。双击项目里的 <code>start_all.bat</code> 即可，'
+    + '这个页面会<b>自动重连</b>，不用手动刷新。'
+    + '<span class="retry-line" id="retryLine">正在重试…</span>';
+  startAutoRetry();
+}
+
+function startAutoRetry() {
+  if (location.protocol === 'file:') return;
+  if (retryTimer) clearInterval(retryTimer);
+  let n = 0;
+  retryTimer = setInterval(async () => {
+    n++;
+    const ok = await connect(false);
+    if (ok) {
+      hideOffline();
+      renderKidChip();
+      renderPresets();
+      updatePlaceholder();
+      toast('已连接本地服务');
+      return;
+    }
+    const line = $('#retryLine');
+    if (line) line.textContent = '正在重试…（第 ' + n + ' 次）';
+  }, 4000);
 }
 
 /* ---------------- Tab ---------------- */
