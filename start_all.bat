@@ -1,8 +1,8 @@
 @echo off
-chcp 65001 >nul
+chcp 936 >nul
 cd /d "%~dp0"
-echo å¯åŠ¨çŸ¥è¯†åº“æ¡¥æŽ¥ï¼ˆæ–°çª—å£ï¼Œçº¦ 20-80 ç§’å°±ç»ªï¼‰...
-start "kotaemon Retrieval Bridge" cmd /c "..\rag\kotaemon\start_rag.bat"
-timeout /t 2 >nul
-echo å¯åŠ¨å¯ç¨‹...
+echo Æô¶¯ÖªÊ¶¿âÇÅ½Ó£¨ÐÂ´°¿Ú£¬Ô¼ 20-80 Ãë¾ÍÐ÷£©...
+start "kotaemon Bridge" /D "..\rag\kotaemon" cmd /k start_rag.bat
+timeout /t 3 >nul
+echo Æô¶¯Æô³Ì...
 if exist ".venv\Scripts\python.exe" (".venv\Scripts\python.exe" server.py) else (python server.py)
