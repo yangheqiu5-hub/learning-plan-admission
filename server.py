@@ -14,6 +14,7 @@ import json
 import os
 import re
 import shutil
+import socket
 import sys
 import time
 import threading
@@ -2259,6 +2260,32 @@ def bridge_status(cfg):
         return "未启动"
 
 
+class LocalServer(ThreadingHTTPServer):
+    """本地单实例服务。
+
+    不能用默认的 allow_reuse_address：Windows 上 SO_REUSEADDR 允许第二个进程
+    绑同一个端口而且两边都不报错，请求被系统随机分给新旧两个实例。
+    表现是「改了 config 重启后行为没变」「日志分散在两个进程里」，很难查。
+    关掉之后第二个实例会正常抛 OSError，走下面「已在运行」的分支。
+    """
+
+    allow_reuse_address = False
+    allow_reuse_port = False
+    daemon_threads = True
+
+
+def _port_busy(port):
+    """端口上有没有人在听。只探测连接，不绑定，避免影响 TIME_WAIT。"""
+    s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    s.settimeout(0.3)
+    try:
+        return s.connect_ex(("127.0.0.1", port)) == 0
+    except OSError:
+        return False
+    finally:
+        s.close()
+
+
 def main():
     ensure_config()
     cfg = load_config()
@@ -2266,14 +2293,24 @@ def main():
     if len(sys.argv) > 1 and sys.argv[1].isdigit():
         port = int(sys.argv[1])
     url = "http://127.0.0.1:%d/" % port
-    try:
-        server = ThreadingHTTPServer(("127.0.0.1", port), Handler)
-    except OSError:
-        print("端口 %d 已被占用——服务应该已经在运行了。" % port)
-        print("直接打开：%s" % url)
-        webbrowser.open(url)
-        time.sleep(2)
-        return
+    server = None
+    for i in range(3):
+        try:
+            server = LocalServer(("127.0.0.1", port), Handler)
+            break
+        except OSError:
+            # 端口上真有人听着 → 已经在跑了，别再起第二个。
+            if _port_busy(port):
+                print("端口 %d 已被占用——服务已经在运行了。" % port)
+                print("直接打开：%s" % url)
+                webbrowser.open(url)
+                time.sleep(2)
+                return
+            # 没人听却绑不上：上一实例刚结束、端口还在回收，稍等重试。
+            if i == 2:
+                print("端口 %d 绑定失败，请稍后重试。" % port)
+                return
+            time.sleep(0.6)
 
     print("=" * 52)
     print("  启程 · 学业规划助手（本地体验版）")
