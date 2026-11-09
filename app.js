@@ -96,14 +96,15 @@ async function boot() {
     const llmOn = h.llm && h.llm.ready;
     const ragOn = h.rag && h.rag.enabled;
     const onFallback = llmOn && h.llm.active === 'fallback';
-    if (onFallback) { badge.textContent = '备用模型在线'; badge.className = 'badge mock'; }
-    else if (llmOn && ragOn) { badge.textContent = '模型 + 知识库'; badge.className = 'badge'; }
-    else if (llmOn) { badge.textContent = '模型已接入'; badge.className = 'badge'; }
-    else if (ragOn) { badge.textContent = '知识库已接入'; badge.className = 'badge mock'; }
-    else { badge.textContent = '模拟模式'; badge.className = 'badge mock'; }
+    if (onFallback) { badge.textContent = '备用'; badge.title = '主模型故障，正在用备用模型'; badge.className = 'badge mock'; }
+    else if (llmOn && ragOn) { badge.textContent = '在线'; badge.title = '模型 + 知识库均已接入'; badge.className = 'badge'; }
+    else if (llmOn) { badge.textContent = '模型'; badge.title = '仅接入模型，未连接知识库'; badge.className = 'badge'; }
+    else if (ragOn) { badge.textContent = '知识库'; badge.title = '仅连接知识库，未接入模型'; badge.className = 'badge mock'; }
+    else { badge.textContent = '模拟'; badge.title = '未接入模型与知识库，使用内置示例'; badge.className = 'badge mock'; }
     if (h.app) {
       if (h.app.name) { $('#appName').textContent = h.app.name; document.title = h.app.name + ' · 学业规划助手'; }
-      if (h.app.subtitle) $('#appSub').textContent = h.app.subtitle;
+      const sub = $('#appSub');
+      if (sub && h.app.subtitle) sub.textContent = h.app.subtitle;
     }
     // 服务端档案优先（首次）
     try {
@@ -139,7 +140,7 @@ function showOffline() {
 
 /* ---------------- Tab ---------------- */
 function switchTab(name) {
-  $$('.tabbar button').forEach(b => b.classList.toggle('on', b.dataset.tab === name));
+  $$('.topnav button').forEach(b => b.classList.toggle('on', b.dataset.tab === name));
   $$('main.view').forEach(v => v.classList.toggle('active', v.id === 'view-' + name));
   $('#composer').style.display = name === 'chat' ? 'flex' : 'none';
   if (name === 'profile') renderProfile();
@@ -147,8 +148,7 @@ function switchTab(name) {
   const v = $('#view-' + name);
   if (v) v.scrollTop = 0;
 }
-$$('.tabbar button').forEach(b => b.onclick = () => switchTab(b.dataset.tab));
-$('#kidChip').onclick = () => switchTab('profile');
+$$('.topnav button').forEach(b => b.onclick = () => switchTab(b.dataset.tab));
 
 /* ---------------- 会话（多对话） ---------------- */
 function initConvs() {
@@ -273,8 +273,6 @@ function updatePlaceholder() {
 }
 
 function renderKidChip() {
-  const c = activeChild();
-  $('#kidChip').textContent = (c ? (c.name || '孩子') : '未建档') + ' ▾';
   updatePlaceholder();
 }
 
@@ -380,12 +378,12 @@ function aiEl(m) {
 
   let think = '';
   if (m.trace && m.trace.length) {
+    const steps = thinkSteps(m);
     think = '<details class="think"' + (m.thinking ? ' open' : '') + '><summary>'
       + '<span class="dot' + (m.thinking ? ' pulse' : '') + '"></span>'
-      + (m.thinking ? '深度思考中' : '已完成判定（' + m.trace.length + ' 项）') + '</summary>'
-      + (m.thinking ? '<div class="think-sub">正在理解问题、检索资料并校验时效</div>' : '')
-      + '<div class="trace">'
-      + m.trace.map(t => '<div class="trace-row"><code>' + esc(t.code) + '</code><span>' + esc(t.text) + '</span></div>').join('')
+      + (m.thinking ? '深度思考中' : '已完成深度思考')
+      + '</summary><div class="think-steps">'
+      + steps.map(st => '<div class="step' + (st.done ? ' done' : (st.active ? ' active' : '')) + '">' + esc(st.label) + '</div>').join('')
       + '</div></details>';
   }
 
@@ -401,7 +399,7 @@ function aiEl(m) {
   }
 
   let ev = '';
-  if (m.evidence && m.evidence.length) {
+  if (m.done && m.evidence && m.evidence.length) {
     ev = '<details class="ev"><summary><span>依据链 · ' + m.evidence.length + ' 条</span><em>条文 / 机关 / 年份</em></summary><div class="ev-body">'
       + m.evidence.map(e => '<div class="ev-item"><div class="t">[' + e.id + '] ' + esc(e.title) + '</div>'
         + '<div class="c">' + esc(e.content) + '</div><div class="m">'
@@ -451,6 +449,18 @@ function aiEl(m) {
   return d;
 }
 
+function thinkSteps(m) {
+  const codes = (m.trace || []).map(t => t.code);
+  const ev = (m.trace || []).find(t => t.code === 'E-04');
+  const num = ev ? (String(ev.text).match(/命中\s*(\d+)\s*段/) || [])[1] : null;
+  const done = codes.includes('S-02') || codes.includes('S-03');
+  return [
+    { label: '收集孩子信息', done: done },
+    { label: num ? '已检索到 ' + num + ' 段相关资料' : '检索相关资料', done: codes.includes('E-04') },
+    { label: '生成回答', done: !!m.text && !m.streaming, active: !!m.streaming },
+  ];
+}
+
 function patchAi(m) {
   renderQueue.delete(m.id);
   const old = $('.msg-ai[data-id="' + m.id + '"]');
@@ -478,11 +488,14 @@ async function send(text) {
 
 let curCtrl = null;
 
+const ICON_SEND = '<svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M21.5 2.5 10.5 13.5"/><path d="M21.5 2.5 14.5 21.5l-4-8-8-4 19-7z"/></svg>';
+const ICON_STOP = '<svg viewBox="0 0 24 24" width="19" height="19"><rect x="7" y="7" width="10" height="10" rx="2.5" fill="currentColor"/></svg>';
+
 function setBusy(busy) {
   const b = $('#sendBtn');
   if (!b) return;
   b.classList.toggle('stop', busy);
-  b.textContent = busy ? '停止' : '发送';
+  b.innerHTML = busy ? ICON_STOP : ICON_SEND;
   const inp = $('#input');
   if (busy) inp.placeholder = '正在深度思考中…';
   else updatePlaceholder();
@@ -595,9 +608,7 @@ function scheduleRender(m) {
         el.innerHTML = md2html(mm.text) + (mm.streaming ? '<span class="caret"></span>' : '');
         const th = $('.msg-ai[data-id="' + mm.id + '"] .think');
         if (th && th.open) th.open = false;
-        if (th) $('summary', th).innerHTML = '<span class="dot"></span>已完成判定（' + (mm.trace || []).length + ' 项）';
-        const sub = $('.msg-ai[data-id="' + mm.id + '"] .think-sub');
-        if (sub) sub.remove();
+        if (th) $('summary', th).innerHTML = '<span class="dot"></span>已完成深度思考';
       }
     });
     renderQueue.clear();
