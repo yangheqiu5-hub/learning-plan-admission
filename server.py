@@ -399,25 +399,51 @@ INTENT_SYS = (
     "L5 方案/行动：问路径、办法、怎么走、下一步做什么、有没有好的做法。\n"
     "\n"
     "判定要点：\n"
-    "1. 句尾的「吗」不构成求证。「有好的建议吗」「有什么途径吗」「学费贵吗」是在要方案或信息，不是 L1。\n"
+    "1. 句中出现「A 还是 B」「X 和 Y 怎么选」「选哪个」「哪个好」这类二选一，primary 一律 L2，"
+    "句尾带「呢」「吗」也不改判，句中出现「报名线上还是线下」同样归 L2。\n"
+    "2. 句尾的「吗」不构成求证。「有好的建议吗」「有什么途径吗」「学费贵吗」是在要方案或信息，不是 L1。\n"
     "   只有句子里已经含有一个待检验的判断（是不是/该不该/真的/靠谱）才是 L1。\n"
-    "2. 一句话含多个诉求时先切分，primary 取家长最想要的那个：带「怎么/如何/建议/规划」的诉求优先。\n"
-    "3. 费用、名额、年份、政策条文这类客观查询归 L4；要一条可执行的路线归 L5。\n"
-    "4. 拿不准时宁可给 L5 或 L4，不要给 L1。\n"
+    "3. 一句话含多个诉求时先切分，primary 取家长最想要的那个：带「怎么/如何/建议/规划」的诉求优先。\n"
+    "4. 费用、名额、年份、政策条文这类客观查询归 L4；要一条可执行的路线归 L5。\n"
+    "5. 拿不准时宁可给 L5 或 L4，不要给 L1。\n"
     "\n"
     "同时判断：要答准这题，还缺哪 1—2 个只有家长自己知道的前提。\n"
+    "每条追问必须挂在本题的具体对象上，用 anchor 证明：\n"
+    "anchor 必须是家长原话里连续出现的一段（2—8 个字），指出这条追问是冲着哪个词问的。\n"
+    "例：「四线城市报名围棋是线上还是线下」→ 可以问「线下每周能送几次」，anchor 写「围棋」；"
+    "不能问「多久内要落地」，家长这句话里没有「落地」这件事，anchor 为空即视为模板。\n"
+    "找不出 anchor 的前提，说明它是从别的题抄来的，不要写进 ask。\n"
+    "\n"
     "只问决策，不问事实：年级、区县、成绩、政策条文这些系统已有或能查，不许问。\n"
     "追问不是把家长的话换个说法问回去：「您想了解哪些 X」这种不算追问，答了也不改变结论。\n"
-    "每条追问都必须是一个能改变答案的前提选择，比如「现在就要结果还是先做准备」。\n"
-    "注意示例只示意格式，不要把它套到不相关的题目上。\n"
-    "典型决策前提：现在就要结果还是先做准备、预算量级、在两条路之间更看重什么、愿不愿意改变现状。\n"
+    "二选一的题，追问要落在「两个选项差在哪」上：问清哪个条件一票否决、哪个条件能妥协，"
+    "不要问「多久定下来」这种跟选项无关的事。\n"
     "每条给 2—4 个互斥选项，并按最可能的情况指定一个推荐项 rec（家长点一下就能过）。\n"
-    "信息已经够答这题时，ask 给空数组，不要凑数。\n"
+    "默认至少给 1 条，只有纯查定义（「X 是什么意思」这类）才给空数组。\n"
     "\n"
-    '输出格式：{"split":["诉求1","诉求2"],"primary":"L5","secondary":["L4"],"confidence":0.0,'
-    '"ask":[{"key":"时间定位","label":"您是想现在就走，还是先做准备？","why":"两种情况答案不同",'
-    '"options":["先做准备","现在就走"],"rec":"先做准备"}]}'
+    "下面示例里的文字只是格式示意，一个字都不许抄进你的输出：\n"
+    '{"split":["<诉求一>","<诉求二>"],"primary":"L4","secondary":[],"confidence":0.0,'
+    '"ask":[{"key":"<前提名 2-6 字>","anchor":"<家长原话里的片段>",'
+    '"label":"<一句问话，30 字内>","why":"<为什么这条会改变答案，20 字内>",'
+    '"options":["<选项一>","<选项二>"],"rec":"<最可能的那个选项>"}]}'
 )
+
+
+def is_ab_choice(question):
+    """「A 还是 B」「X 和 Y 怎么选」这类二选一。
+
+    结构本身就是决策，不需要模型猜。之前没有这条，「四线城市报名围棋是
+    线上还是线下」被判成 L5 方案题，于是追问问出「这件事您希望什么时候落地」——
+    追问问得离谱，根子是题型先判错了。
+    """
+    q = question or ""
+    if re.search(r"(最好还是|不如还是|建议还是|可能还是)", q):
+        return False
+    if re.search(r"(还是|抑或)", q):
+        return True
+    if re.search(r"(选哪个|哪个好|选哪|怎么选|哪个更|该选哪)", q):
+        return True
+    return False
 
 
 def split_questions(question):
@@ -510,6 +536,21 @@ def intent_from_model(question, cfg):
 # 只要它能生成 2 条，就不再依赖几个手写函数刚好命中某种问法。
 ASK_MAX = 2
 FACT_WORDS = ("年级", "几年级", "区县", "哪个区", "成绩", "分数", "排名", "学校名")
+# 太泛的锚点等于没有锚点：「孩子」「这件事」能在任何题里出现，
+# 拿它们当 anchor 就是在给模板开绿灯。
+WEAK_ANCHORS = {"孩子", "这个", "那个", "事情", "问题", "情况", "方面", "现在",
+                "时候", "一下", "我们", "你们", "请问", "还是", "什么", "怎么"}
+# 模型常把自己「需要的信息」当成「家长该选的前提」：
+# 「香港大学的学费是多少」「申请流程是怎样的」——这些是家长来问我们的，
+# 反过来问家长既荒谬又暴露系统不会答。这类追问一律丢。
+ASK_FACT_WORDS = ("是多少", "多少钱", "流程是", "有哪些", "优缺点", "区别", "是什么",
+                  "怎么样", "如何办理", "贵不贵", "哪个好", "是怎样的",
+                  "是指", "什么意思", "指什么", "含义", "概念是", "定义")
+
+# 求证词：家长已经摆出一个判断在等确认。这类问题归 L1，
+# 但必须同时没有特指疑问词——「为什么」「怎么」说明他要的是原因或办法，不是点头。
+CERTAIN_WORDS = ("真的", "是不是", "对不对", "对吗", "靠谱", "算不算", "值不值",
+                 "有必要", "来得及", "行不行", "好不好", "能不能")
 # 复述问题式的"追问"：看着像提问，其实只是把家长的话换了个说法，答了也不改变结论
 ECHO_WORDS = ("您想了解", "您希望了解", "想了解哪", "想知道哪", "需要了解哪", "帮您分析")
 # 升学/路径类话题才存在"现在走还是先准备"这种前提，别的问题问它是模板残留
@@ -555,8 +596,23 @@ def _parse_ask(obj, question):
             continue
         if len(key) > 12 or len(label) > 60:
             continue
+        # 追问必须锚在本题的对象上：anchor 得是家长原话里真实存在的一段。
+        # 模型最常犯的错是把示例里的「现在就走还是先做准备」抄过来，
+        # 抄来的句子在本题里找不到锚点，在这里一刀切掉。
+        # 这一关比关键词匹配可靠：它不判断「这句话像不像追问」，
+        # 只判断「这句话是不是冲着本题说的」。
+        anchor = str(a.get("anchor") or "").strip()
+        if not (2 <= len(anchor) <= 8) or anchor not in question or anchor in WEAK_ANCHORS:
+            why_bad = ("不在原句里" if anchor not in question
+                       else "太泛" if anchor in WEAK_ANCHORS else "长度不合法")
+            LOG.info("[P-06] 丢弃模板追问（锚点%s）| %s | anchor=%r", why_bad, label, anchor)
+            continue
         # 问事实是无效追问：系统已有档案，或者根本推得出来
         if any(w in key or w in label for w in FACT_WORDS):
+            continue
+        # 反过来问家长「学费是多少」——这是家长问我们的，不是他该答的前提
+        if any(w in label for w in ASK_FACT_WORDS):
+            LOG.info("[P-06] 丢弃反问事实的追问 | %s", label)
             continue
         # 复述问题不算追问
         if any(w in label for w in ECHO_WORDS) or _echo_question(label, question):
@@ -571,6 +627,7 @@ def _parse_ask(obj, question):
         out.append({
             "key": key,
             "label": label,
+            "anchor": anchor,
             "why": str(a.get("why") or "").strip()[:60],
             "options": opts,
             "rec": rec if rec in opts else opts[0],
@@ -685,6 +742,19 @@ def detect_intent(question, cfg):
             t = types.get(rule_id) or rule_t
             _remember_intent(key, rule_id, rule_why, None, [], got.get("ask"))
             return t, rule_why
+        # 二选一结构是确定性的：模型常把它当方案题，
+        # 「四线城市报名围棋是线上还是线下」就被判成 L5，
+        # 于是追问弹出「什么时候落地」。这里直接改判，不给模型留空间。
+        if is_ab_choice(question):
+            if tid != "L2":
+                LOG.info("[T-01] 二选一结构 → 改判 L2（模型给 %s）", tid)
+                tid = "L2"
+        elif any(w in question for w in CERTAIN_WORDS) and not any(w in question for w in WH_WORDS):
+            # 家长已经摆出一个判断在等确认（「学奥数真的有用吗」），模型容易读成
+            # 「问原因」给 L3。判据是求证词，不是「吗」——「有好的建议吗」不受影响。
+            if tid != "L1":
+                LOG.info("[T-01] 求证词 → 改判 L1（模型给 %s）", tid)
+                tid = "L1"
         t = types.get(tid)
         if t:
             if got["secondary"]:
@@ -1004,17 +1074,53 @@ def ask_money(question, child, learned):
     }
 
 
+# 「A 还是 B」「A 和 B 怎么选」——二选一结构。用来把追问里的「这两条路」
+# 换成「线上和线下」，家长才看得出这条是冲着他的问题问的。
+CHOICE_SPLIT = re.compile(r"(.{2,16}?)(?:还是|或者|vs|VS|和|与|跟)(.{2,16})")
+
+
+def _choice_pair(question):
+    """从「A 还是 B」「A 和 B 怎么选」里抽出两个候选，用于把追问说具体。
+
+    「这两条路您更看重哪一头」是模板，家长看不出跟他有什么关系；
+    「线上和线下，您更看重哪一头」才是追问——同一个前提，只是把对象说出来。
+    抽不出来就返回 None，由调用方退回通用措辞。
+    """
+    m = CHOICE_SPLIT.search(question or "")
+    if not m:
+        return None
+    left = m.group(1).strip()
+    # 左侧常带「是/报名/选」这类动词，层层剥掉才念得通：
+    # 「四线城市报名围棋是报名线上」→「围棋是报名线上」→「报名线上」→「线上」
+    for _ in range(3):
+        # 只剥动词。「学」「读」不能进这张表：「国际学校」会被切成「校」
+        cut = re.sub(r"^.*?(?:是|报名|选择|选|该|走|用)", "", left).strip()
+        if not cut or cut == left:
+            break
+        left = cut
+    # 右侧切掉语气词和疑问词：「线下班怎么选」→「线下班」
+    right = re.split(r"[呢吗么？?，,。！!]|怎么|如何|哪个|选哪|好不", m.group(2))[0].strip()
+    if not (2 <= len(left) <= 8 and 2 <= len(right) <= 8):
+        return None
+    if left == right:
+        return None
+    return left, right
+
+
 def ask_from_intent(intent, question, learned, used):
     """类型配置里的追问项，分两档：
 
     1. ask：带触发词的，只有问法对得上才问（贴题）。
-    2. premises：该类型的固定前提集，不管怎么问都缺（保底）。
+    2. premises：该类型常见的前提集，按 scope 判断这道题用不用得上。
 
-    原来的实现只有第 1 档、条目又少，命中不了就只弹一条甚至不弹，
-    家长看到的就是「问一句答一句」。加第 2 档是为了让每类问题都能一次问够。
+    第二档原来是无条件塞满，于是「四线城市报名围棋是线上还是线下」
+    被问了「什么时候落地」「走到哪一步」——这两句是升学话术，
+    套到围棋报名上纯属胡说。现在每条前提必须声明 scope（适用话题词），
+    话题不沾边就不启用；宁可少问一条，也不问一条跟本题无关的。
     """
     out = []
     seen = set(used)
+    pair = _choice_pair(question)
     for a in (intent or {}).get("ask") or []:
         if a.get("key") in seen or a.get("key") in learned:
             continue
@@ -1026,6 +1132,13 @@ def ask_from_intent(intent, question, learned, used):
     for a in (intent or {}).get("premises") or []:
         if a.get("key") in seen or a.get("key") in learned:
             continue
+        scope = a.get("scope") or []
+        if scope and not any(w in question for w in scope):
+            continue
+        a = dict(a)  # 配置里的对象是共享的，就地改会污染后续所有请求
+        if pair and a.get("fill") == "choice":
+            a["label"] = "%s和%s，您更看重哪一头？" % pair
+            a["why"] = "您问的正是这两条路，取舍标准不同，答案就相反"
         out.append(a)
         seen.add(a.get("key"))
     return out
@@ -1107,12 +1220,14 @@ ASK_TOTAL_MAX = 5  # 一次最多问 5 条：再多家长就不填了，等于�
 def plan_clarify(intent, question, child, answered=None, missing=None, llm_ask=None):
     """生成本轮追问，一次问够。
 
-    顺序：档案冲突 → 时间错位 → 预算参照系 → 类型前提（含固定前提集）→ 模型补充 → 专家必填项。
+    顺序：档案冲突 → 时间错位 → 预算参照系 → 模型追问（贴题）→ 类型前提 → 专家必填项。
     条数上限取类型配置的 ask_max（L1/L4 问 2 条，L2/L3/L5 问 3 条）；
     有档案冲突时冲突本身要占位，总上限抬到 5 条。
 
-    这里不做「够 1 条就收工」：家长一次答完，系统直接出方案，
-    不再答一句问一句——那是挤牙膏，不是追问。
+    模型追问排在手写规则之前，是因为只有它见过问题原句、且必须给出 anchor
+    （这句话是冲着原话里哪个词问的）。手写规则只知道题型，不知道题目；
+    它排前面会把位置占满，模型那条贴题的反而永远挤不进来——这正是
+    「四线城市报名围棋」被问「什么时候落地」的直接原因。
     """
     learned = dict((child or {}).get("learned") or {})
     for k in (answered or ()):
@@ -1128,23 +1243,24 @@ def plan_clarify(intent, question, child, answered=None, missing=None, llm_ask=N
         if f and not _dup_field(f, fields) and not any(_similar_label(f["label"], x.get("label")) for x in fields):
             fields.append(f)
 
-    for f in ask_from_intent(intent, question, learned, {x["key"] for x in fields}):
-        if len(fields) >= limit:
-            break
-        if not _dup_field(f, fields) and not any(_similar_label(f["label"], x.get("label")) for x in fields):
-            fields.append(f)
-
     used = {x["key"] for x in fields}
     for a in (llm_ask or []):
         if len(fields) >= limit:
             break
         if a.get("key") in used or a.get("key") in learned or _dup_field(a, fields):
             continue
-        # 和规则已经给出的追问撞车（「孩子具体是什么表现」vs「孩子最让您头疼的具体表现」）
+        # 和前面已经问过的撞车（「孩子具体是什么表现」vs「孩子最让您头疼的具体表现」）
         if any(_similar_label(a["label"], f.get("label")) for f in fields):
             continue
         fields.append(a)
         used.add(a["key"])
+
+    for f in ask_from_intent(intent, question, learned, used):
+        if len(fields) >= limit:
+            break
+        if not _dup_field(f, fields) and not any(_similar_label(f["label"], x.get("label")) for x in fields):
+            fields.append(f)
+            used.add(f["key"])
 
     for s in missing or []:
         if len(fields) >= limit:
