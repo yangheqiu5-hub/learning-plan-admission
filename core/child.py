@@ -1,0 +1,233 @@
+# -*- coding: utf-8 -*-
+"""孩子档案的解析：年级归一化、时间轴折算、区县抽取、档案冲突检测。
+
+所有「从档案/原话推出事实」的算术都集中在这里，
+模型不该自己拿年级减高考年份，也不该自己判断两个年级写法是否等价。
+"""
+import re
+import time
+
+_CN_NUM = {"一": "1", "二": "2", "三": "3", "四": "4", "五": "5", "六": "6"}
+
+
+_NUM_CN = {"1": "一", "2": "二", "3": "三"}
+
+
+GRADE_SEQ = ["一年级", "二年级", "三年级", "四年级", "五年级", "六年级",
+             "初一", "初二", "初三", "高一", "高二", "高三"]
+
+
+CITY_WORDS = ["北京", "上海", "天津", "重庆", "广州", "深圳", "杭州", "南京", "苏州", "成都", "武汉", "西安", "济南", "青岛", "郑州", "长沙", "合肥", "福州", "厦门", "宁波", "无锡", "石家庄", "太原", "沈阳", "大连", "长春", "哈尔滨", "南昌", "昆明", "贵阳", "南宁", "海口", "兰州", "银川", "西宁", "乌鲁木齐", "呼和浩特"]
+
+
+DISTRICT_STOP = {"学区", "社区", "园区", "城区", "小区", "考区", "赛区", "辖区", "厂区", "景区",
+                 "山区", "灾区", "营区", "防区", "跨区", "市区", "郊区", "本区", "外区", "分区"}
+
+
+def loc_of(child):
+    """province/city 同名（直辖市）时去重，输出到区县级。"""
+    parts = []
+    for k in ("province", "city", "district"):
+        v = (child.get(k) or "").strip()
+        if v and v not in parts:
+            parts.append(v)
+    return "".join(parts)
+
+
+GAOKAO_WORDS = ("高考", "大学", "留学", "港", "志愿", "DSE", "JUPAS", "申请")
+
+COUNTRY_WORDS = ("港", "香港", "新加坡", "留学", "出国", "海外", "签证", "DSE",
+                 "JUPAS", "受养人", "移民", "境外", "国际生")
+
+
+def grade_idx(child):
+    """年级 → 序号（一年级=0 … 高三=11），认不出返回 None。
+
+    倒序匹配：「二年级」是「高二年级」的子串，正序会把高二认成二年级。
+    """
+    g = (child or {}).get("grade") or ""
+    for i in range(len(GRADE_SEQ) - 1, -1, -1):
+        x = GRADE_SEQ[i]
+        if x and x in g:
+            return i
+    return None
+
+
+def gaokao_year(child):
+    """按年级推算高考年份：小学一年级 2026 入学 → 2038 高考。"""
+    i = grade_idx(child)
+    if i is None:
+        return None
+    return time.localtime().tm_year + (12 - i)
+
+
+def years_to_gaokao(child):
+    i = grade_idx(child)
+    return None if i is None else 12 - i
+
+
+def timeline_facts(child):
+    """把年级折算成关键节点年份，写进档案摘要给模型直接用。
+
+    不写这一段，模型就会自己拿「三年级」去减高考，实测能算出「距高考 5-6 年」
+    （实际 10 年）。算术是我们该做的事，不该让它猜。
+    """
+    i = grade_idx(child)
+    if i is None:
+        return ""
+    y = time.localtime().tm_year
+    marks = []
+    if i <= 5:
+        marks.append("%d 年小升初" % (y + 6 - i))
+    if i <= 8:
+        marks.append("%d 年中考" % (y + 9 - i))
+    marks.append("%d 年高考（距今 %d 年）" % (y + 12 - i, 12 - i))
+    return "时间轴：" + "、".join(marks)
+
+
+def child_brief(child):
+    if not child:
+        return "未填写档案"
+    parts = []
+    if child.get("grade"):
+        parts.append(child["grade"])
+    loc = loc_of(child)
+    if loc:
+        parts.append(loc)
+    tl = timeline_facts(child)
+    if tl:
+        parts.append(tl)
+    if child.get("name"):
+        parts.insert(0, child["name"])
+    return "｜".join(parts) if parts else "档案待完善"
+
+
+def norm_grade(g):
+    """把年级统一成档案下拉里的写法（一年级…六年级 / 初一…初三 / 高一…高三）。
+
+    不做这一步，「高一」和「高中一年级」会被当成两个不同年级：家长档案里选的是
+    「高一」，提问写「高中一年级」，就弹一条「档案记的是高一，按哪个算」的假冲突。
+    年级是同一件事的不同说法，比对前必须先归一到同一个表示。
+    """
+    g = (g or "").strip()
+    if not g:
+        return ""
+    m = re.match(r"^(?:小学)?([一二三四五六1-6])年级$", g)
+    if m:
+        return _CN_NUM.get(m.group(1), m.group(1)) + "年级"
+    m = re.match(r"^(初|高)(?:中)?([一二三1-3])(?:年级)?$", g)
+    if m:
+        n = _CN_NUM.get(m.group(2), m.group(2))
+        return m.group(1) + _NUM_CN.get(n, "一")
+    m = re.match(r"^([七八九789])年级$", g)
+    if m:
+        return {"七": "初一", "八": "初二", "九": "初三",
+                "7": "初一", "8": "初二", "9": "初三"}[m.group(1)]
+    return g
+
+
+def guess_grade(text):
+    # 先认「初/高」，再认「X 年级」。顺序反了的话「高中一年级」会被下面那条
+    # 抓成「一年级」——小学三年级，跟高一差了六年，后续推算全歪。
+    m = re.search(r"(初|高)中?([一二三1-3])(?:年级)?", text)
+    if m:
+        return m.group(1) + "中" + m.group(2) + "年级"
+    m = re.search(r"(小学)?([一二三四五六七八九1-9])年级", text)
+    if m:
+        n = m.group(2)
+        return "小学" + n + "年级" if n in "123456" else n + "年级"
+    return None
+
+
+def clean_district(text):
+    """把「北京市海淀区」这类前缀去掉，只留区县名。"""
+    out = text
+    for c in CITY_WORDS:
+        if out.startswith(c) and len(out) > len(c) + 1:
+            out = out[len(c):]
+            break
+    while out[:1] in ("市", "省"):  # 城市后缀「市」也一并去掉
+        out = out[1:]
+    return out
+
+
+def find_district(text):
+    """从问题里找区县名（带区/县后缀），过滤「学区」这类普通词。找不到返回 None。"""
+    for m in re.finditer(r"([\u4e00-\u9fa5]{1,8}?)(区|县)", text):
+        tail = m.group(1)[-1] + m.group(2)  # 区名最后一字 + 后缀，如「学」+「区」=「学区」
+        if tail in DISTRICT_STOP:
+            continue
+        stripped = clean_district(m.group(0))  # 去掉「北京市」这类城市前缀
+        if stripped != m.group(0):
+            return stripped
+        return m.group(1)[-2:] + m.group(2)  # 无城市前缀：取末两字作区名（两字区名占绝大多数）
+    return None
+
+
+def detect_updates(question, child):
+    """找出「本次提问与档案不一致」的字段。只报告，不写入。
+
+    原来这里是直接写回档案的（注释还写着「以本次为准」），结果是家长问一句
+    「现在高二了」就把三年级的档案改成高二，后续所有推算跟着错。
+    写入权限见 WRITE_POLICY：问题里提到的一律不落档，只作本轮事实。
+    """
+    out = []
+    g = guess_grade(question)
+    old_g = (child.get("grade") or "").strip()
+    # 档案本来就空时不叫冲突：家长是在补信息，不是跟档案打架。
+    # 之前空档案也照样报「档案为「未填」，本次说「高一」」，追问里就冒出一条
+    # 「档案里记的是「未填」，按哪个算」，纯噪音。
+    if g and old_g and norm_grade(g) != norm_grade(old_g):
+        out.append({"key": "grade", "label": "就读年级", "value": g,
+                    "old": old_g, "from": "本次提问", "conflict": True})
+    d = find_district(question)
+    if d:
+        d = clean_district(d)
+        old_d = (child.get("district") or "").strip()
+        if d and old_d and d != old_d:
+            out.append({"key": "district", "label": "区 / 县", "value": d,
+                        "old": old_d, "from": "本次提问", "conflict": True})
+    return out
+
+
+def profile_line(child):
+    """给分类模型看的档案摘要：原则二（冲突核对）的输入，一行塞下全部关键字段。
+
+    只放模型核对冲突用得上的决策字段，不放推算出来的东西（距高考年数
+    代码已算好喂给生成侧，这里再给一遍只会诱导模型自己算年份）。
+    """
+    if not child:
+        return "（未建档案）"
+    parts = []
+    if child.get("grade"):
+        parts.append("年级=%s" % child["grade"])
+    loc = loc_of(child)
+    if loc:
+        parts.append("区县=%s" % loc)
+    it = child.get("intention") or {}
+    inv = (it.get("invest") or "").strip()
+    if inv:
+        parts.append("预算=%s" % inv)
+    ctry = (it.get("country") or "").strip()
+    if ctry:
+        parts.append("目标国家=%s" % ctry)
+    # 没有有效字段就返回空串，不返回「（关键字段均未填）」。
+    # 模型看到「未填」会当成一个值去核对，编出「档案里记的是「未填」，按哪个算」
+    # 这种纯噪音追问——空档案就不该有摘要段。
+    return "；".join(parts)
+
+
+def expert_line(agent):
+    """专家必填槽位不再硬下发表单：含义交给模型，值不值得问由它按原则八判断。"""
+    slots = (agent or {}).get("slots") or []
+    lines = []
+    for s in slots:
+        if not s.get("key"):
+            continue
+        line = "%s（%s%s）" % (s["key"], s.get("label") or "",
+                              "，必填" if s.get("required") else "")
+        opts = s.get("options") or []
+        if opts:
+            line += " 可选：" + "/".join(str(o) for o in opts[:5])
+        lines.append(line)
+    return "专家关注项：%s" % "；".join(lines) if lines else ""

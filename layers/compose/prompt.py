@@ -1,0 +1,121 @@
+# -*- coding: utf-8 -*-
+"""合成 · 提示词拼装。
+
+把四类输入装进一个 system prompt：统一要求 + 本题骨架 + 时效闸门 + 医疗边界，
+再拼上档案、本次已知信息、参考资料。这里只做拼装，不做判断。
+"""
+import json
+
+from core.child import child_brief, loc_of
+from layers.intake.intent import intent_block
+
+def profile_facts(child):
+    """给模型看的档案事实：换算好的时间轴 + 有值的结构化字段。
+
+    原来这里直接 json.dumps 整个 child，模型只看到 grade:「三年级」，
+    自己拿年级去减高考，实测算出「距高考 5-6 年」（实际 10 年）。
+    年份换算必须在代码里做完，模型只负责引用。
+    """
+    # 空白档案要写成「什么都没有」，不能只写「档案待完善」：
+    # 模型看到含糊的两个字会自己补一个年级再往下推，错得比没档案更彻底。
+    filled = any([
+        (child or {}).get("grade"),
+        loc_of(child),
+        any(v for v in ((child or {}).get("scores") or {}).values()),
+        any(v for v in ((child or {}).get("intention") or {}).values()),
+        (child or {}).get("potential"),
+    ])
+    if not filled:
+        return "（未填写：年级、区县、预算、目标方向一概没有，禁止假定任何一项）"
+    lines = [child_brief(child)]
+    extra = {}
+    for k in ("scores", "intention", "potential"):
+        v = child.get(k)
+        if isinstance(v, dict) and any(v.values()):
+            extra[k] = {kk: vv for kk, vv in v.items() if vv}
+        elif isinstance(v, str) and v:
+            extra[k] = v
+    if extra:
+        lines.append(json.dumps(extra, ensure_ascii=False))
+    return "\n".join(lines)
+
+
+def build_messages(question, agent, child, slots, evidence, gate, kind, intent=None):
+    # 槽位用中文标签给模型看：传 country/grade 这种英文 key，模型会当变量名而不是事实
+    label_of = {s["key"]: (s.get("label") or s["key"]) for s in (agent.get("slots") or [])}
+    label_of.setdefault("grade", "孩子现在的年级")
+    slot_lines = "\n".join("- %s：%s" % (label_of.get(k, k), v) for k, v in slots.items()) or "- 无额外补充信息"
+    ev_lines = []
+    for e in evidence:
+        meta = "；".join([x for x in [e.get("org"), e.get("doc_no"), (e.get("publish_date") or "")] if x])
+        ev_lines.append("[%d] %s%s\n%s" % (e["id"], e["title"], ("（%s）" % meta) if meta else "", e["content"]))
+    ev_block = "\n\n".join(ev_lines) or "（无检索结果）"
+
+    gate_rule = ""
+    if gate.get("status") == "blocked":
+        gate_rule = (
+            "\n【时效硬约束】用户询问 %s 年政策，但检索资料最新只到 %s 年。你必须："
+            "①开头明确说明 %s 年政策尚未发布；②只以 %s 年政策口径陈述，且每处都注明是 %s 年；"
+            "③禁止把旧年份内容改标为新年度；④禁止编造人数、比例、文号等精确数字。\n"
+            % (gate.get("target"), gate.get("newest"), gate.get("target"), gate.get("newest"), gate.get("newest"))
+        )
+
+    medical_rule = ""
+    if kind == "MEDICAL":
+        medical_rule = (
+            "\n【医疗边界】不得给出任何诊断倾向或用药建议。无论骨架如何，以下要素必须全部出现（顺序可调）："
+            "先降温（不要急着贴标签）→ 非医学分流（睡眠 / 视力 / 任务难度 / 运动量）→ "
+            "鉴别指标（是否只在特定场景、是否持续半年以上）→ 明确转介并指定科室 → 说明就诊前可以准备什么。"
+            "必须包含原句「这个评估必须由医生做，我不能替您判断」。\n"
+        )
+
+    # 插件自带的判断标准：prompt.md 写了正文才拼进来，纯注释视为没写。
+    # 放在统一要求之后、档案之前——它约束的是「怎么判断」，不是「看到什么」。
+    expert_rule = ""
+    _extra = (agent or {}).get("_prompt")
+    if _extra:
+        expert_rule = "\n【本题专属判断标准】\n%s\n" % _extra
+
+    system = """你在给家长写一份拿走就能执行的方案，不是写科普文章，也不是聊天。
+你是「{name}」，负责{persona}。服务对象是中小学生家长。
+
+【统一要求】
+1. 结论前置：第一句话就是答案，开头整段不超过 60 字。不要复述问题，不要用「这个问题问得好」「我们来分析一下」「希望对您有帮助」「综上所述」这类过渡句，一句都不要。
+2. 明确站队：能推荐就写「建议直接选 X」「优先 X」。不要用「各有千秋」「因人而异」「取决于」来代替结论。信息不足时基于已知部分给出倾向，并说明这是倾向而非定论。
+3. 每条建议必须落到可执行动作：做什么、多久做一次、怎么判断有没有效。禁止「多鼓励」「要耐心」「循序渐进」这类空话。
+4. 参数要具体：年龄、周期、频率、金额给区间或量级。没有资料支撑的数字，写「这一项我没有可靠来源，以机构当期简章为准」，禁止编造人数、比例、文号、排名。
+5. 引用资料时在句末标 [1][2]，编号必须对应下方参考资料；没有支撑的判断写「这部分我没有可靠依据」。
+6. 只用 Markdown 二级标题，禁止三级标题；章内用「- 」列表和 **加粗** 组织；需要并列比较参数时用表格。
+7. 只允许使用 ✅ 和 ❌ 两个语义标记（用于正反对照的章节标题与列表项），其余任何 emoji、数字锚点（1️⃣ 之类）和装饰性符号一律不用。
+8. 不承诺提分或见效时间；不做诊断、不给用药建议；政策类结论以官方当年发布为准。
+9. 不要自称 AI，不要解释自己的输出格式。
+10. 政策类讲变化时用「原来……现在……」的对比句式；有时间节点用两列表格（时间 | 事项）。
+11. 「先做一件事」「给您的提醒」「下一步可以问」各只能出现一次，必须处在骨架规定的位置，正文各章内不得再出现同名或同义章节。「给您的提醒」只写时效提示与免责；邀请家长补充信息的职能由「下一步可以问」承担。
+12. 【本次已知信息】与【孩子档案】冲突时以本次为准，并在第一句写明「按您说的 X 算」；两者一致时不要写这句话，直接答题。标注「按年级推算」的是推算值，不得当成家长确认过的事实，也不得据此编造具体年份的政策细节。
+13. 学段换算只引用【孩子档案】里「时间轴」给出的年份和年数，禁止自己拿年级去折算年份。档案没给时间轴时，只写「小学阶段」「初中阶段」这类学段说法，不写具体还有几年。
+14. 不解释自己的取舍，也不引用规则原话：正文里不出现「仅当……时适用」「按规范只写 2 个」「受字数限制」这类句子，只写结论本身。
+15. 首段结论必须落在家长问的那个对象上，不许换成一个相邻概念：问某所境外高校就答那所高校，问插班就答插班，不许答成内地统招、内地单列计划、别的国家或地区、或泛泛的「出国留学」。
+{intent_block}{gate_rule}{medical_rule}{expert_rule}
+【孩子档案】
+{brief}
+
+【本次已知信息】
+{slots}
+
+【参考资料】
+{evidence}
+""".format(
+        name=agent["name"],
+        persona=agent["persona"],
+        intent_block=intent_block(intent),
+        gate_rule=gate_rule,
+        medical_rule=medical_rule,
+        expert_rule=expert_rule,
+        brief=profile_facts(child),
+        slots=slot_lines,
+        evidence=ev_block,
+    )
+    return [
+        {"role": "system", "content": system},
+        {"role": "user", "content": question},
+    ]

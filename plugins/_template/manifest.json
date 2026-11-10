@@ -1,0 +1,19 @@
+{
+  "id": "example",
+  "name": "示例专家",
+  "persona": "一句话说明这个功能官负责什么",
+  "enabled": false,
+  "priority": 90,
+  "version": 1,
+  "keywords": [
+    "关键词一",
+    "关键词二"
+  ],
+  "slots": [
+    {
+      "key": "目标",
+      "label": "这件事您想达成什么？",
+      "type": "text"
+    }
+  ]
+}

@@ -294,15 +294,57 @@ logs/20261110/141228-qTEST-A-孩子现在高一，想转国际部插班，有什
 
 ```
 启程/
-├─ server.py          中转 + 规则层 + 报告
+├─ server.py          入口层：静态托管 + 路由表（约 520 行，不含业务）
 ├─ index.html         页面结构与样式
 ├─ app.js             交互逻辑
-├─ config.json        模型 / RAG / 专家词根表
+├─ config.json        模型 / RAG / 专家词根表（agents 已降为兜底）
 ├─ start_all.bat      一键起两个服务
 ├─ start.bat          只起网页
+├─ core/              基础设施，不含业务判断
+│   ├─ config.py      路径常量、配置加载、MIME
+│   ├─ store.py       档案与会话落盘
+│   ├─ child.py       年级归一化、时间轴折算、区县抽取、档案冲突
+│   ├─ llm.py         主备模型、熔断、流式、调度专用模型
+│   ├─ plugins.py     插件发现（扫描 plugins/）
+│   └─ util.py        文本相似度、回声检测、字段去重
+├─ layers/            四层流水线
+│   ├─ intake/intent.py   问诊：意图判定 + 回答骨架
+│   ├─ intake/slots.py    问诊：槽位 + 追问
+│   ├─ dispatch.py        调度：意图 → 插件
+│   ├─ rag.py             检索、时效闸门、免责分级
+│   └─ compose/           合成：prompt.py 提示词、report.py 报告、mock.py 离线兜底
+├─ plugins/           功能官，一个目录一个，加目录即上线
+│   ├─ _template/     新建插件照抄这个
+│   ├─ learning/ admission/ talent/ abroad/ career/ general/
+│   └─ 每个插件：manifest.json + prompt.md + patterns.json
 └─ data/              服务端档案与会话副本
 
 rag/kotaemon/
 ├─ rag_bridge.py      检索桥接（用 kotaemon 的 venv 跑）
 └─ start_rag.bat
 ```
+
+### 四层怎么串
+
+```
+用户提问
+  → layers/intake     问诊：判意图、判槽位、缺什么就问什么（追问只问一次）
+  → layers/dispatch   调度：由意图挑功能官（词根 → 模型 → general 兜底）
+  → plugins/<id>      功能：出自己的判断，prompt.md 里的规则在这里生效
+  → layers/compose    合成：套骨架、控字数、拼引用、生成报告
+  → 流式吐给前端
+```
+
+### 加一个新功能官
+
+1. 复制 `plugins/_template` 整个目录，目录名就是新 id
+2. 改 `manifest.json`：`name` / `persona` / `keywords` / `slots`，`enabled` 改 true
+3. 写 `prompt.md`：这个领域特有的判断标准（只有注释不算写了内容）
+4. 重启服务。不用改任何一行代码
+
+`keywords` 决定调度能不能用词根直接命中，写得越贴近家长原话越好。
+`enabled: false` 可以临时摘掉一个插件，不用删文件。
+
+排查插件不生效，按这个顺序看：manifest 是不是合法 JSON → enabled 是否 true →
+关键词能不能对上问题 → `logs/日期/_server.log` 里有没有 `[plugins]` 报错。
+

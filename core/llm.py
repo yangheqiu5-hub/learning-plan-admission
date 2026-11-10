@@ -1,0 +1,235 @@
+# -*- coding: utf-8 -*-
+"""模型调用：主备切换、熔断、流式首字超时、调度专用模型。
+
+这一层只认 llm 配置字典，不认业务。任何业务模块要调模型都走这里，
+换模型、加熔断、改超时只需要动这一个文件。
+"""
+import json
+import re
+import time
+import urllib.error
+import urllib.request
+
+import qclog
+
+LOG = qclog.get("app")
+
+LLM_STATE = {"main_fail": 0, "cooldown_until": 0.0, "last_used": "main"}
+
+
+LLM_COOLDOWN = 300
+
+
+LLM_FAIL_THRESHOLD = 2
+
+
+def _merged(llm, fb):
+    """备用配置覆盖主配置里同名字段（空值不覆盖）。"""
+    out = dict(llm)
+    for k, v in (fb or {}).items():
+        if v not in (None, "", {}):
+            out[k] = v
+    out["enabled"] = True
+    return out
+
+
+def llm_candidates(cfg):
+    """按优先级返回可用模型：[("main"|"fallback", 配置 dict)]"""
+    llm = cfg.get("llm") or {}
+    if not llm.get("enabled"):
+        # llm.enabled 是总开关；关掉即整体走模拟，不看备用
+        return []
+    fb = llm.get("fallback") or {}
+    main_ok = bool(llm.get("enabled") and llm.get("api_key") and llm.get("base_url"))
+    fb_ok = bool(fb.get("enabled") and fb.get("api_key") and fb.get("base_url"))
+    cooling = time.time() < LLM_STATE.get("cooldown_until", 0)
+    out = []
+    if cooling and fb_ok:
+        out.append(("fallback", _merged(llm, fb)))
+        if main_ok:
+            out.append(("main", llm))
+    else:
+        if main_ok:
+            out.append(("main", llm))
+        if fb_ok:
+            out.append(("fallback", _merged(llm, fb)))
+    return out
+
+
+def llm_ready(cfg):
+    return bool(llm_candidates(cfg))
+
+
+def _label(name):
+    return "主模型" if name == "main" else "备用模型"
+
+
+def _mark_ok(name, model):
+    if name == "main":
+        LLM_STATE["main_fail"] = 0
+    if LLM_STATE.get("last_used") != name:
+        LLM_STATE["last_used"] = name
+        LOG.info("[llm] 当前使用%s：%s", _label(name), model)
+
+
+def _mark_fail(name, exc):
+    LOG.warning("[llm] %s失败：%s", _label(name), exc)
+    if name != "main":
+        return
+    LLM_STATE["main_fail"] = LLM_STATE.get("main_fail", 0) + 1
+    if LLM_STATE["main_fail"] >= LLM_FAIL_THRESHOLD:
+        LLM_STATE["cooldown_until"] = time.time() + LLM_COOLDOWN
+        LOG.warning("[llm] 主模型连续失败 %d 次，熔断 %d 秒，期间优先使用备用模型",
+                    LLM_STATE["main_fail"], LLM_COOLDOWN)
+
+
+def _post_chat(llm, messages, stream=False, max_tokens=None, temperature=None, timeout=None):
+    url = llm["base_url"].rstrip("/") + "/chat/completions"
+    body = {
+        "model": llm["model"],
+        "messages": messages,
+        "temperature": llm.get("temperature", 0.5) if temperature is None else temperature,
+        "max_tokens": max_tokens or llm.get("max_tokens", 2000),
+        "stream": stream,
+    }
+    # 讯飞 spark-x2.6 是深度思考模型：默认 enabled 会先想几十秒再吐字，
+    # 实测生成首字 41s，关掉（disabled）后 1.4s。思考内容也算 token，
+    # 判定类请求若被思考吃光 max_tokens，正文会是空的（finish=length）。
+    if llm.get("thinking"):
+        body["thinking"] = {"type": llm["thinking"]}
+    req = urllib.request.Request(
+        url,
+        data=json.dumps(body, ensure_ascii=False).encode("utf-8"),
+        headers={
+            "Content-Type": "application/json",
+            "Authorization": "Bearer " + llm["api_key"],
+            "Accept": "text/event-stream" if stream else "application/json",
+        },
+        method="POST",
+    )
+    return urllib.request.urlopen(req, timeout=timeout or llm.get("timeout", 180))
+
+
+def _stream_once(llm, messages, first_token_timeout):
+    """真正读一次流；首字超时抛 TimeoutError。
+
+    计时必须从请求发出前开始：模型可能把几十秒全耗在建连和排队上，
+    响应头回来后才开始吐字，若从 resp 拿到后才计时，超时永远不会触发。
+    """
+    started = time.time()
+    resp = _post_chat(llm, messages, stream=True)
+    try:
+        got = False
+        for raw in resp:
+            if not got and time.time() - started > first_token_timeout:
+                raise TimeoutError("首字等待超过 %d 秒" % first_token_timeout)
+            line = raw.decode("utf-8", "ignore").strip()
+            if not line or not line.startswith("data:"):
+                continue
+            payload = line[5:].strip()
+            if payload == "[DONE]":
+                break
+            try:
+                obj = json.loads(payload)
+                # 部分网关（如 mlxz）会在流末尾补一条 choices 为空的用量块，
+                # 直接取 [0] 会 IndexError 把整条流打断，必须先判空。
+                choices = obj.get("choices") or []
+                if not choices:
+                    continue
+                delta = choices[0].get("delta") or {}
+                piece = delta.get("content") or ""
+            except Exception:
+                continue
+            if piece:
+                got = True
+                yield piece
+    finally:
+        resp.close()
+
+
+def llm_stream_iter(cfg, messages, first_token_timeout=90):
+    """主 → 备依次尝试；同一候选失败先原样重试一次再换下一个。
+
+    只有「还没吐出任何字」时失败才允许重试/切换，避免半截拼接。
+    deepseek 首字 2.5-10s、偶发抖动，慢可以接受，断了重试就行；
+    一次失败就切备用会让 glm 悄悄接管大量回答，先重试再说。
+    """
+    cands = llm_candidates(cfg)
+    if not cands:
+        raise RuntimeError("没有可用的模型配置（检查 llm.api_key 与 llm.fallback.api_key）")
+    last = None
+    produced = 0
+    for name, llm in cands:
+        for attempt in (1, 2):
+            try:
+                for piece in _stream_once(llm, messages, first_token_timeout):
+                    produced += 1
+                    yield piece
+                _mark_ok(name, llm.get("model"))
+                return
+            except Exception as exc:
+                if produced:
+                    raise
+                last = exc
+                _mark_fail(name, exc)
+                LOG.warning("[G-08] %s 第 %d 次调用失败：%s", llm.get("model"), attempt,
+                            str(exc)[:120])
+    raise last or RuntimeError("所有模型均不可用")
+
+
+def _complete_with(llm, messages, max_tokens=1200, temperature=0.3, timeout=None):
+    resp = _post_chat(llm, messages, stream=False, max_tokens=max_tokens,
+                      temperature=temperature, timeout=timeout or llm.get("timeout"))
+    try:
+        obj = json.loads(resp.read().decode("utf-8", "ignore"))
+        # 同上：空 choices 视为空回复，交由上层兜底，不要抛异常
+        choices = obj.get("choices") or []
+        if not choices:
+            return ""
+        return (choices[0].get("message") or {}).get("content") or ""
+    finally:
+        resp.close()
+
+
+def llm_complete(cfg, messages, max_tokens=1200, temperature=0.3, timeout=None):
+    cands = llm_candidates(cfg)
+    if not cands:
+        raise RuntimeError("没有可用的模型配置")
+    last = None
+    for name, llm in cands:
+        try:
+            text = _complete_with(llm, messages, max_tokens, temperature, timeout)
+            _mark_ok(name, llm.get("model"))
+            return text
+        except Exception as exc:
+            last = exc
+            _mark_fail(name, exc)
+    raise last or RuntimeError("所有模型均不可用")
+
+
+def _intent_model(cfg):
+    """分类/追问/路由调度共用模型：deepseek（glm-4-flash 只留给 RAG）。
+
+    慢可以接受，失败靠 retries 重试。显式写全 base_url/api_key，
+    不继承 llm.fallback——否则换主/备模型会连带把调度打歪。
+    """
+    llm = cfg.get("llm") or {}
+    ic = (cfg.get("intent") or {}).get("llm") or {}
+    if not ic.get("enabled", True):
+        return None
+    fb = llm.get("fallback") or {}
+    base = ic.get("base_url") or fb.get("base_url") or llm.get("base_url")
+    key = ic.get("api_key") or fb.get("api_key") or llm.get("api_key")
+    model = ic.get("model") or fb.get("model") or llm.get("model")
+    if not (base and key and model):
+        return None
+    return {
+        "base_url": base,
+        "api_key": key,
+        "model": model,
+        "timeout": ic.get("timeout", 30),
+        "temperature": 0,
+        "max_tokens": ic.get("max_tokens", 1600),
+        "thinking": ic.get("thinking"),
+        "retries": int(ic.get("retries", 1)),
+    }
