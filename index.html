@@ -329,10 +329,20 @@ main::-webkit-scrollbar,.msgs::-webkit-scrollbar{width:0}
 }
 /* ---------- 报告 ---------- */
 .rep-list{display:flex;flex-direction:column;gap:10px}
-.rep-item{padding:13px 14px;border:1px solid var(--line);border-radius:var(--r);background:var(--card);box-shadow:var(--shadow);cursor:pointer}
+.rep-item{display:flex;align-items:center;gap:6px;padding:13px 14px;border:1px solid var(--line);border-radius:var(--r);background:var(--card);box-shadow:var(--shadow)}
+.rep-main{flex:1;min-width:0;cursor:pointer}
 .rep-item b{display:block;font-size:14px;font-weight:500;margin-bottom:3px}
-.rep-item small{font-size:11.5px;color:var(--hint)}
+.rep-item small{display:block;font-size:11.5px;color:var(--hint)}
 .rep-item:hover{border-color:#c3d2de}
+/* 删除按钮与对话记录同款：默认淡出，悬停/触屏才明显 */
+.rep-del{
+  flex:none;width:26px;height:26px;padding:0;display:flex;align-items:center;justify-content:center;
+  border:none;background:none;border-radius:7px;color:var(--hint);cursor:pointer;opacity:.38;
+  transition:opacity .15s,background .15s,color .15s;
+}
+.rep-item:hover .rep-del{opacity:1}
+.rep-del:hover{background:var(--red-soft);color:var(--red);opacity:1}
+@media (hover:none){.rep-del{opacity:1}}
 /* 报告详情覆盖层 */
 .reader{position:absolute;inset:0;background:#fff;z-index:70;display:flex;flex-direction:column}
 .reader.hidden{display:none}

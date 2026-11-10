@@ -1044,6 +1044,7 @@ function collectProfile() {
 }
 
 /* ---------------- 报告 ---------------- */
+let readerRepId = null;   // 预览层当前展示的是哪一份，删它时要能顺手关掉
 async function makeReport(m) {
   if (!S.online) { toast('未连接本地服务'); return; }
   toast('正在生成报告…');
@@ -1070,17 +1071,40 @@ function renderReports() {
   box.innerHTML = '<div class="sec"><h3>我的报告</h3>'
     + (list.length
       ? '<div class="rep-list">' + list.map(r =>
-        '<div class="rep-item" data-id="' + r.id + '"><b>' + esc(r.title) + '</b><small>'
-        + esc(r.agent || '') + ' · ' + esc(r.child_brief || '') + ' · ' + new Date(r.createdAt).toLocaleString('zh-CN', { hour12: false }) + '</small></div>').join('') + '</div>'
+        '<div class="rep-item" data-id="' + r.id + '">'
+        + '<div class="rep-main" data-id="' + r.id + '"><b>' + esc(r.title) + '</b><small>'
+        + esc(r.agent || '') + ' · ' + esc(r.child_brief || '') + ' · ' + new Date(r.createdAt).toLocaleString('zh-CN', { hour12: false }) + '</small></div>'
+        + '<button class="rep-del" data-id="' + r.id + '" title="删除这份报告" aria-label="删除这份报告">'
+        + '<svg viewBox="0 0 12 12" width="11" height="11" fill="none" stroke="currentColor" '
+        + 'stroke-width="1.5" stroke-linecap="round"><path d="M2.6 2.6l6.8 6.8M9.4 2.6l-6.8 6.8"/></svg>'
+        + '</button></div>').join('') + '</div>'
       : '<div class="card"><div class="blank">还没有报告。<br>在任意一条回答下点「生成规划报告」，就能得到可导出 PDF 的结构化建议书。</div></div>')
     + '</div>'
     + '<div class="sec"><h3>说明</h3><div class="card"><div class="card-body"><p class="hintline">报告带依据清单与免责说明，导出为 PDF 后可打印或转发。所有报告仅保存在本机浏览器。</p></div></div></div>'
     + '<div style="height:14px"></div>';
 
-  $$('.rep-item', box).forEach(el => el.onclick = () => {
+  $$('.rep-main', box).forEach(el => el.onclick = () => {
     const rep = S.reports.find(r => r.id === el.dataset.id);
     if (rep) openReader(rep);
   });
+  $$('.rep-del', box).forEach(el => el.onclick = (e) => {
+    e.stopPropagation();
+    delReport(el.dataset.id);
+  });
+}
+
+// 删除一份报告：只删本地这一条，正打开着的预览顺手关掉，避免停留在已删内容上
+function delReport(id) {
+  const r = (S.reports || []).find(x => x.id === id);
+  if (!r) return;
+  const when = new Date(r.createdAt || Date.now()).toLocaleString('zh-CN', { hour12: false });
+  if (!confirm('删除报告「' + (r.title || '未命名') + '」？\n生成于 ' + when + '，删除后无法恢复。')) return;
+
+  S.reports = S.reports.filter(x => x.id !== id);
+  save(LS.reports, S.reports);
+  if (readerRepId === id) { $('#reader').classList.add('hidden'); readerRepId = null; }
+  renderReports();
+  toast('已删除');
 }
 
 function openReader(rep) {
@@ -1106,9 +1130,10 @@ function openReader(rep) {
     + '<div class="foot">' + esc(rep.disclaimer || '') + '<br>' + esc(rep.watermark || '') + ' · 本报告由启程生成，仅供家庭内部参考。</div>'
     + '</div>';
   $('#reader').classList.remove('hidden');
+  readerRepId = rep.id || null;
 }
 
-$('#closeReader').onclick = () => $('#reader').classList.add('hidden');
+$('#closeReader').onclick = () => { $('#reader').classList.add('hidden'); readerRepId = null; };
 $('#printBtn').onclick = () => window.print();
 
 /* ---------------- 输入 ---------------- */
