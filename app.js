@@ -632,6 +632,8 @@ function setBusy(busy) {
 
 async function runTurn(m, question, extra, keepText, skipForm, touched) {
   const turn = (m._turn = (m._turn || 0) + 1);
+  // 一问一个 qid：prepare / stream / 报告 都用它，后端据此把日志写进同一个文件
+  const qid = m.qid || (m.qid = 'q' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6));
   if (m._ctrl) { try { m._ctrl.abort(); } catch (e) {} }
   const ctrl = new AbortController();
   m._ctrl = ctrl;
@@ -645,7 +647,7 @@ async function runTurn(m, question, extra, keepText, skipForm, touched) {
 
   let prep;
   try {
-    prep = await api('/api/prepare', { question: question, profile: S.profile, extra_slots: extra || {}, session_slots: (curConv() || {}).ctx || {} });
+    prep = await api('/api/prepare', { qid: qid, question: question, profile: S.profile, extra_slots: extra || {}, session_slots: (curConv() || {}).ctx || {} });
   } catch (err) {
     if (m._turn !== turn) return;
     m.thinking = false; m.streaming = false; m.done = true;
@@ -696,6 +698,7 @@ async function runTurn(m, question, extra, keepText, skipForm, touched) {
       headers: { 'Content-Type': 'application/json' },
       signal: ctrl.signal,
       body: JSON.stringify({
+        qid: qid,
         question: question, agent_id: prep.agent.id, slots: prep.slots,
         evidence: prep.evidence, gate: prep.gate, kind: prep.kind, profile: S.profile,
       }),
@@ -1050,7 +1053,7 @@ async function makeReport(m) {
   toast('正在生成报告…');
   try {
     const r = await api('/api/report', {
-      question: m.question, agent_id: m.agent.id, slots: m.slots || {},
+      qid: m.qid || '', question: m.question, agent_id: m.agent.id, slots: m.slots || {},
       evidence: m.evidence || [], gate: m.gate || {}, kind: m.kind || 'GENERAL', profile: S.profile,
     });
     const rep = r.report;

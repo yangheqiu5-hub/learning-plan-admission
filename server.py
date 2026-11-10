@@ -1607,7 +1607,24 @@ def mock_evidence(question):
     ]
 
 
+def thread_bound(rid, fn):
+    """把问句 ID 带进线程池跑的活里。
+
+    日志按线程记归属，线程池里换了线程，不主动绑一下就会落进 _server.log。
+    """
+    def run(*args, **kw):
+        qclog.bind(rid)
+        try:
+            return fn(*args, **kw)
+        finally:
+            qclog.unbind()
+    return run
+
+
 def rag_search(question, cfg, rid=None):
+    # 检索跑在线程池里，线程换了但 rid 是同一个：绑一下，日志才会落进同一问的文件
+    if rid:
+        qclog.bind(rid)
     rag = cfg.get("rag", {})
     if not rag.get("enabled") or not rag.get("url"):
         return mock_evidence(question), "mock"
@@ -2108,6 +2125,7 @@ class Handler(BaseHTTPRequestHandler):
 
     # --- GET
     def do_GET(self):
+        qclog.unbind()          # 线程是复用的，先摘掉上一问，免得上一条问题的日志串过来
         path = self.path.split("?")[0]
         if path == "/api/health":
             cfg = load_config()
@@ -2139,6 +2157,7 @@ class Handler(BaseHTTPRequestHandler):
 
     # --- POST
     def do_POST(self):
+        qclog.unbind()
         path = self.path.split("?")[0]
         cfg = load_config()
 
@@ -2158,8 +2177,9 @@ class Handler(BaseHTTPRequestHandler):
 
         if path == "/api/rag/test":
             t = time.time()
-            rid = qclog.rid()
-            q = (self._body().get("query") or "北京市义务教育入学政策").strip()
+            body = self._body()
+            q = (body.get("query") or "北京市义务教育入学政策").strip()
+            rid = qclog.bind(body.get("qid"), "RAG 自检：" + q)
             LOG.info("[%s] RAG 自检 | 查询=%s", rid, q)
             ev, src = rag_search(q, cfg, rid)
             LOG.info("[%s] RAG 自检结果 | 来源=%s | 命中=%d | %.2fs", rid, src, len(ev), time.time() - t)
@@ -2186,9 +2206,9 @@ class Handler(BaseHTTPRequestHandler):
 
         if path == "/api/prepare":
             t_req = time.time()
-            rid = qclog.rid()
             data = self._body()
             question = (data.get("question") or "").strip()
+            rid = qclog.bind(data.get("qid"), question)
             profile = data.get("profile") or read_json(PROFILE_PATH, {})
             child = active_child(profile)
             LOG.info("[%s] ─────── 新问题：%s", rid, question)
@@ -2208,8 +2228,8 @@ class Handler(BaseHTTPRequestHandler):
             # 首字延迟不增加。判定用的小模型和生成用的主模型是两条独立调用，互不阻塞。
             t_par = time.time()
             pool = ThreadPoolExecutor(max_workers=2)
-            fut_intent = pool.submit(detect_intent, question, cfg, child, agent)
-            fut_rag = pool.submit(rag_search, question, cfg, rid)
+            fut_intent = pool.submit(thread_bound(rid, detect_intent), question, cfg, child, agent)
+            fut_rag = pool.submit(thread_bound(rid, rag_search), question, cfg, rid)
             try:
                 intent, intent_why = fut_intent.result()
             except Exception as exc:
@@ -2339,9 +2359,9 @@ class Handler(BaseHTTPRequestHandler):
 
         if path == "/api/chat/stream":
             t_gen = time.time()
-            rid = qclog.rid()
             data = self._body()
             question = (data.get("question") or "").strip()
+            rid = qclog.bind(data.get("qid"), question)
             agent_id = data.get("agent_id") or "general"
             slots = data.get("slots") or {}
             evidence = data.get("evidence") or []
@@ -2412,9 +2432,9 @@ class Handler(BaseHTTPRequestHandler):
 
         if path == "/api/report":
             t_rep = time.time()
-            rid = qclog.rid()
             data = self._body()
             question = (data.get("question") or "").strip()
+            rid = qclog.bind(data.get("qid"), question)
             agent_id = data.get("agent_id") or "general"
             slots = data.get("slots") or {}
             evidence = data.get("evidence") or []

@@ -92,6 +92,10 @@
 [✓] 年级归一化（2026-11-10）：norm_grade 把高一/高中一年级/高中1年级/9年级 统一后再比
       踩坑：guess_grade 原先把「高中一年级」抓成「一年级」（顺序反了），差六年
       生成提示词第 15 条去掉「香港大学」举例，改中性表述，否则诱导跑题
+[✓] 日志改成一问一文件（2026-11-10）：qclog 换成 PerQuestionHandler，按线程绑定
+      落盘 logs/YYYYMMDD/HHMMSS-<qid>-<问题开头>.log；没归属的进 _server.log。
+      前端每轮生成 qid，prepare / stream / report 三处都带上，同一问的判定、
+      检索、生成、报告追加到同一个文件；旧 logs/app-YYYYMMDD.log 停写。
 [✓] 分类链路加固（2026-11-10）：
       intent.max_tokens 180→360→1600（180 会把 JSON 截断在 confidence 字段，退词根判错题）
       分类输出解析前剥 ```json 围栏；空回复/解析失败记 WARNING 留痕
@@ -226,6 +230,12 @@
   「已经被占用」后退出。查端口上的实例：
     netstat -ano | findstr "127.0.0.1:8777"
   杀之前确认有几个，别只杀一个。
+
+· 日志按线程归属，线程池里跑的函数会丢归属（2026-11-10 改日志时踩到）。
+  prepare 里 detect_intent / rag_search 都是 pool.submit 出去的，线程换了，
+  线程本地变量读不到 rid，T-01、P-06 这些记录就全落进 _server.log。
+  修法：thread_bound(rid, fn) 包一层，进线程先 bind、跑完 unbind。
+  另：HTTP 线程是复用的，do_GET/do_POST 入口先 unbind，否则上一问的归属会串到新请求上。
 
 · 网关兼容差异各不相同（换模型必测）：
   - mlxz 流末尾会补一条 choices 为空的用量块，`choices[0]` 直接 IndexError 打断整条流
