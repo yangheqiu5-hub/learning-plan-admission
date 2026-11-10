@@ -298,10 +298,41 @@ function renderConvList() {
     const n = (c.msgs || []).filter(m => m.role === 'user').length;
     const d = new Date(c.updatedAt || Date.now());
     const time = d.toLocaleString('zh-CN', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false });
-    return '<button class="conv-item' + (c.id === S.activeConvId ? ' on' : '') + '" data-id="' + c.id + '">'
-      + '<b>' + esc(c.title || '新对话') + '</b><small>' + n + ' 轮 · ' + esc(time) + '</small></button>';
+    // 行本身是 div：里面要放两个按钮，嵌套 button 在 HTML 里是非法的
+    return '<div class="conv-item' + (c.id === S.activeConvId ? ' on' : '') + '" data-id="' + c.id + '">'
+      + '<button class="conv-open" data-id="' + c.id + '">'
+      + '<b>' + esc(c.title || '新对话') + '</b><small>' + n + ' 轮 · ' + esc(time) + '</small></button>'
+      + '<button class="conv-del" data-id="' + c.id + '" title="删除这条对话" aria-label="删除这条对话">'
+      + '<svg viewBox="0 0 12 12" width="11" height="11" fill="none" stroke="currentColor" '
+      + 'stroke-width="1.5" stroke-linecap="round"><path d="M2.6 2.6l6.8 6.8M9.4 2.6l-6.8 6.8"/></svg>'
+      + '</button></div>';
   }).join('');
-  $$('.conv-item', box).forEach(b => b.onclick = () => switchConv(b.dataset.id));
+  $$('.conv-open', box).forEach(b => b.onclick = (e) => { e.stopPropagation(); switchConv(b.dataset.id); });
+  $$('.conv-del', box).forEach(b => b.onclick = (e) => { e.stopPropagation(); delConv(b.dataset.id); });
+}
+
+/* 删除一条对话：连同它的消息一起从 localStorage 里抹掉，报告是独立存档、不受影响 */
+function delConv(id) {
+  if (S.streaming) { toast('当前回答还在生成，稍等一下'); return; }
+  const c = S.convs.find(x => x.id === id);
+  if (!c) return;
+  const n = (c.msgs || []).filter(m => m.role === 'user').length;
+  if (!confirm('删除「' + (c.title || '新对话') + '」？\n共 ' + n + ' 轮对话，删除后无法恢复。')) return;
+
+  S.convs = S.convs.filter(x => x.id !== id);
+  if (!S.convs.length) {
+    // 全部删完就留一个空对话，否则界面上没有可写的地方
+    const nc = { id: uid(), title: '新对话', msgs: [], updatedAt: Date.now() };
+    S.convs = [nc];
+    S.activeConvId = nc.id;
+  } else if (S.activeConvId === id) {
+    S.activeConvId = S.convs.slice().sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0))[0].id;
+  }
+  S.msgs = curConv().msgs;
+  save(LS.convs, { activeId: S.activeConvId, list: S.convs });
+  renderConvList();
+  renderMsgs();
+  toast('已删除');
 }
 
 $('#convBtn').onclick = (e) => {

@@ -81,14 +81,24 @@ body{
 .conv-new{font:inherit;font-size:12px;color:var(--brand);background:var(--brand-soft);border:none;border-radius:7px;padding:4px 9px;cursor:pointer}
 .conv-new:hover{opacity:.85}
 .conv-list{overflow-y:auto;padding:6px}
-.conv-item{
-  display:block;width:100%;text-align:left;font:inherit;background:none;border:none;
-  padding:9px 10px;border-radius:9px;cursor:pointer;
-}
+.conv-item{position:relative;display:flex;align-items:center;border-radius:9px;cursor:pointer}
 .conv-item:hover{background:#f5f8fa}
 .conv-item.on{background:var(--brand-soft)}
+.conv-open{
+  flex:1;min-width:0;text-align:left;font:inherit;background:none;border:none;color:inherit;
+  padding:9px 4px 9px 10px;border-radius:9px;cursor:pointer;
+}
 .conv-item b{display:block;font-size:13px;font-weight:400;color:var(--ink);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .conv-item small{display:block;font-size:11px;color:var(--hint);margin-top:2px}
+/* 删除按钮：默认淡出，不抢标题的位置；悬停或选中时才亮起来 */
+.conv-del{
+  flex:none;width:24px;height:24px;margin-right:4px;padding:0;display:flex;align-items:center;justify-content:center;
+  border:none;background:none;border-radius:6px;color:var(--hint);cursor:pointer;opacity:.38;
+  transition:opacity .15s,background .15s,color .15s;
+}
+.conv-item:hover .conv-del,.conv-item.on .conv-del{opacity:1}
+.conv-del:hover{background:var(--red-soft);color:var(--red);opacity:1}
+@media (hover:none){.conv-del{opacity:1}}
 .conv-empty{padding:18px 12px;text-align:center;color:var(--hint);font-size:12px}
 /* ---------- 视图 ---------- */
 main{flex:1;min-height:0;overflow-y:auto;overflow-x:hidden;padding:0 0 8px;display:none;-webkit-overflow-scrolling:touch}
