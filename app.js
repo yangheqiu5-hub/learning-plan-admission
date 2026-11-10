@@ -535,10 +535,11 @@ function aiEl(m) {
     }
   }
   const waiting = m.awaitingForm && !m.done;
+  const ack = (m.form && m.form.ack) ? '<p class="wait-note">' + esc(m.form.ack) + '</p>' : '';
   const body = '<div class="md">'
     + (bodyText ? md2html(bodyText)
       : waiting
-        ? '<p class="wait-note">写回答之前，想先跟您确认几项信息，这样结论会更贴合您家孩子。<br>'
+        ? ack + '<p class="wait-note">写回答之前，想先跟您确认几项信息，这样结论会更贴合您家孩子。<br>'
           + '不想填也没关系，直接跳过，我按通用情况来答。</p>'
           + '<button class="act primary wait-btn" data-act="form">补充这几项信息</button>'
         : '<p style="color:#93a1af">' + (m.agent ? m.agent.name + '正在组织答案…' : '正在理解您的问题…') + '</p>')
@@ -563,7 +564,7 @@ function aiEl(m) {
     if (b.dataset.act === 'report') makeReport(m);
     if (b.dataset.act === 'copy') { navigator.clipboard.writeText(m.text || '').then(() => toast('已复制')); }
     if (b.dataset.act === 'form' && m.form) openSheet(m);
-    if (b.dataset.act === 'retry') { runTurn(m, m.question, m.extra || {}, false); }
+    if (b.dataset.act === 'retry') { runTurn(m, m.question, m.extra || {}, false, false, null, true); }
   });
   return d;
 }
@@ -630,7 +631,7 @@ function setBusy(busy) {
   else updatePlaceholder();
 }
 
-async function runTurn(m, question, extra, keepText, skipForm, touched) {
+async function runTurn(m, question, extra, keepText, skipForm, touched, retry) {
   const turn = (m._turn = (m._turn || 0) + 1);
   // 一问一个 qid：prepare / stream / 报告 都用它，后端据此把日志写进同一个文件
   const qid = m.qid || (m.qid = 'q' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6));
@@ -645,9 +646,19 @@ async function runTurn(m, question, extra, keepText, skipForm, touched) {
   m.streaming = true; m.done = false; m.thinking = true;
   m.trace = m.trace || [];
 
+  // 追问轮次：m.askRound 记录「已经问过几轮」，由上一轮 prepare 返回的 form.round 写入。
+  // 作答、跳过、重试都沿用同一个轮次，只有全新提问才归零。
+  const hasExtra = !!(extra && Object.keys(extra).length);
+  const askRound = (hasExtra || skipForm || retry) ? (m.askRound || 0) : 0;
+  if (!hasExtra && !skipForm && !retry) m.askRound = 0;
+
   let prep;
   try {
-    prep = await api('/api/prepare', { qid: qid, question: question, profile: S.profile, extra_slots: extra || {}, session_slots: (curConv() || {}).ctx || {} });
+    prep = await api('/api/prepare', {
+      qid: qid, question: question, profile: S.profile,
+      extra_slots: extra || {}, session_slots: (curConv() || {}).ctx || {},
+      ask_round: askRound, force_answer: !!retry,
+    });
   } catch (err) {
     if (m._turn !== turn) return;
     m.thinking = false; m.streaming = false; m.done = true;
@@ -665,6 +676,8 @@ async function runTurn(m, question, extra, keepText, skipForm, touched) {
   m.kind = prep.kind || 'GENERAL';
   m.childBrief = prep.child_brief;
   m.form = prep.form;
+  // 记住这一轮问的是第几轮：作答后原样回传，后端据此决定还问不问
+  if (prep.form && prep.form.round) m.askRound = prep.form.round;
   m.question = question;
   m.extra = extra || {};
   // 对话里说的信息只留在本会话上下文，不回写档案——档案只能在档案页改
@@ -675,8 +688,9 @@ async function runTurn(m, question, extra, keepText, skipForm, touched) {
   }
   patchAi(m);
 
-  // 缺关键信息时先停下来问，不再并行生成——避免白烧一次 token，也避免答完又重写
-  if (prep.form && !Object.keys(extra || {}).length && !skipForm) {
+  // 缺关键信息时先停下来问，不再并行生成——避免白烧一次 token，也避免答完又重写。
+  // 多轮问诊：作答之后如果模型还有必卡项没问到，会再下发一轮，这里不再限制「只能问一次」。
+  if (prep.form && !skipForm) {
     m.awaitingForm = true;
     m.thinking = false; m.streaming = false; m.done = false; m.text = '';
     patchAi(m);
@@ -779,15 +793,20 @@ function openSheet(m) {
   const touched = {};
   sheetState = { m: m, picked: picked, touched: touched };
 
-  // 每条追问都带一个推荐答案，默认采纳；家长改选或点「还不确定」才算自己定的
+  // 只有事实层带推荐答案并默认采纳；判断层不给推荐，必须家长自己定
   (f.fields || []).forEach(fd => { if (fd.rec) picked[fd.key] = fd.rec; });
+  const roundNote = f.round > 1
+    ? '第 ' + f.round + ' 轮追问（最多 3 轮）：只问会改变结论的部分，答完就出方案'
+    : '每轮最多 3 问，事实类带推荐、判断类不给推荐；也可以直接跳过，按通用情况作答';
 
   $('#sheet').innerHTML =
     '<h4>' + esc(f.title) + '</h4>'
+    + (f.ack ? '<p class="sub">' + esc(f.ack) + '</p>' : '')
     + '<p class="sub">' + esc(f.hint) + '</p>'
-    + '<div class="parallel-note"><span class="dot"></span>一次性问完，答完直接出方案，中途不再打断；也可以直接跳过，按通用情况作答</div>'
+    + '<div class="parallel-note"><span class="dot"></span>' + esc(roundNote) + '</div>'
     + (f.fields || []).map(fd => '<div class="f" data-key="' + esc(fd.key) + '">'
-      + '<label>' + esc(fd.label) + '</label>'
+      + '<label>' + esc(fd.label)
+      + (fd.layer === 'judge' ? '<i class="rec">需要您定</i>' : '') + '</label>'
       + (fd.why ? '<p class="why">' + esc(fd.why) + '</p>' : '')
       + (fd.type === 'text'
         ? '<input type="text" placeholder="' + esc(fd.placeholder || '') + '">'
@@ -798,7 +817,7 @@ function openSheet(m) {
           + '</div>')
       + '</div>').join('')
     + '<div class="sheet-foot"><button class="btn ghost" id="skipBtn">跳过</button>'
-    + '<button class="btn primary" id="submitBtn">按上面这些生成回答</button></div>';
+    + '<button class="btn primary" id="submitBtn">下一步</button></div>';
 
   $$('#sheet .opt').forEach(b => b.onclick = () => {
     const wrap = b.closest('.f');
@@ -819,7 +838,9 @@ function openSheet(m) {
     $('#sheetMask').classList.add('hidden');
     const target = sheetState.m;
     if (!Object.keys(picked).length) { closeSheet(true); return; }
-    await runTurn(target, target.question, picked, false, true, touched);
+    // 这里必须传 skipForm=false：传 true 会把后端下发的下一轮追问直接吞掉，
+    // 表现为「回答了第一轮就出答案，永远只有一轮」。轮次上限由后端 max_rounds 封顶。
+    await runTurn(target, target.question, picked, false, false, touched);
   };
 }
 function closeSheet(skip) {
@@ -829,7 +850,8 @@ function closeSheet(skip) {
   if (!skip) return;
   target.awaitingForm = false;
   toast('已按通用情况作答');
-  runTurn(target, target.question, {}, false, true);
+  // 跳过 = 不再追问：传 retry 让后端 force_answer，否则还会白跑一次 8—17s 的追问规划
+  runTurn(target, target.question, {}, false, true, null, true);
 }
 
 $('#sheetMask').onclick = (e) => { if (e.target.id === 'sheetMask') closeSheet(true); };

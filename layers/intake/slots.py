@@ -11,7 +11,7 @@ import qclog
 from core.child import (CITY_WORDS, COUNTRY_WORDS, GAOKAO_WORDS, clean_district,
                         detect_updates, find_district, grade_idx, guess_grade,
                         loc_of, norm_grade)
-from core.util import ASK_GROUPS, _dup_field, _similar_label
+
 
 LOG = qclog.get("app")
 
@@ -155,55 +155,44 @@ def _apply_conflict(field, answer, question, child, slots, ctx, trace):
         trace.append({"code": "S-05", "text": "冲突未裁决：%s 两种取值都保留，回答需分别说明" % label})
 
 
-ASK_TOTAL_MAX = 5  # 一次最多问 5 条：再多家长就不填了，等于没问
+ASK_TOTAL_MAX = 3  # 每轮追问条数硬上限：提示词要求在信息增益够时给 2—3 问
 
 
-def plan_clarify(intent, question, child, answered=None, llm_ask=None):
-    """生成本轮追问，一次问够。
+def plan_clarify(intent, question, child, answered=None, llm_ask=None, ask_round=0):
+    """生成本轮追问。问什么、问几个、要不要推荐答案，全部由提示词决定。
 
-    追问完全由模型出（INTENT_SYS 八原则：冲突最优先、只问决策、anchor 锚点、
-    依赖排序、专家视角），代码只保留两类职责：
+    代码只做三件与内容无关的事：
+    1. 条数封顶（ASK_TOTAL_MAX），并把「已经答过的 key」挡掉，避免同一轮内重复渲染；
+    2. 冲突兜底——只有在模型一条追问都没给、而代码确实检出档案冲突时才补一条。
+       这是「一句话改档案」的数据安全红线，不属于追问质量判断，所以保留；
+    3. 打日志，方便回溯这一轮为什么问 / 为什么没问。
 
-    1. 机械校验——在 _parse_ask 里做完了（格式/锚点/去重/条数），这里只做
-       模型条目与冲突条目之间的去重；
-    2. 冲突兜底——「一句话改档案」是红线，不能押注模型不漏检：
-       模型问过冲突（_similar_label 兜得住「档案里…海淀区…」这类措辞差异）
-       就不重复，模型漏了而代码检出冲突时，补发一条固定话术的裁决问。
-       冲突条目允许超出 ask_max，但总量不超过 ASK_TOTAL_MAX。
-
-    已退役、职责移交提示词的手写规则：ask_tense（时间错位）、ask_money
-    （预算口径）、ask_from_intent（premises 前提集 + scope 词表）、
-    专家必填槽位硬下发表单（judge_slots 的 missing 只进响应不再进表单）。
+    已删除的代码级内容判断：anchor 是否在原句、是否反问事实、是否复述原句、
+    是否把升学前提套到非升学题、语义相似去重（_similar_label / _dup_field /
+    ASK_GROUPS）。这些闸门曾经误杀过合格追问，而它们本来该由提示词的
+    问诊官纪律负责。
     """
-    learned = dict((child or {}).get("learned") or {})
-    for k in (answered or ()):
-        learned.setdefault(k, {"v": ""})
-
-    limit = min(ASK_TOTAL_MAX, int((intent or {}).get("ask_max") or 3))
+    limit = min(ASK_TOTAL_MAX, int((intent or {}).get("ask_max") or ASK_TOTAL_MAX))
     fields, used = [], set()
     for a in (llm_ask or []):
         if len(fields) >= limit:
             break
-        if a.get("key") in used or a.get("key") in learned or _dup_field(a, fields):
-            continue
-        # 和已收下的追问撞车（「孩子具体是什么表现」vs「孩子最让您头疼的具体表现」）
-        if any(_similar_label(a["label"], f.get("label")) for f in fields):
+        key = a.get("key")
+        if not key or key in used or key in (answered or ()):
             continue
         fields.append(a)
-        used.add(a["key"])
+        used.add(key)
 
-    # 冲突兜底（红线，允许超出类型配额）
-    out = list(fields)
+    if fields:
+        return fields
+
+    # 模型零追问时的冲突兜底（红线）：只补一条，且只在真检出冲突时补
     for f in ask_conflict(question, child, answered or ()):
-        if len(out) >= ASK_TOTAL_MAX:
-            break
-        if f["key"] in used or _dup_field(f, out):
+        if f["key"] in used:
             continue
-        if any(_similar_label(f["label"], x.get("label")) for x in out):
-            continue
-        out.append(f)
-        used.add(f["key"])
-    return out
+        LOG.info("[P-06] 模型未给追问，代码补冲突裁决问 | %s", f["label"])
+        return [f][:limit]
+    return []
 
 
 def slot_value(slot, question, child):

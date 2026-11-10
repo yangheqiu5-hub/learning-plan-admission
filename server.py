@@ -36,7 +36,8 @@ from layers.compose.mock import mock_answer
 from layers.compose.prompt import build_messages
 from layers.compose.report import build_report
 from layers.dispatch import route_agent
-from layers.intake.intent import cached_ask, detect_intent, intent_postcheck
+from layers.intake.intent import (ask_next, cached_ack, cached_ask, detect_intent,
+                                  intent_postcheck)
 from layers.intake.slots import _apply_conflict, judge_slots, plan_clarify
 from layers.rag import (DISCLAIMER_TEXT, disclaimer_for, rag_search, thread_bound,
                         validity_gate)
@@ -261,10 +262,32 @@ class Handler(BaseHTTPRequestHandler):
                      len(missing), ",".join(s["key"] for s in missing) or "-", time.time() - t)
 
             extra = data.get("extra_slots") or {}
+            ask_round = max(0, int(data.get("ask_round") or 0))
+            # 重试回答：已经答完的追问不再问一遍，强行进入作答
+            force_answer = bool(data.get("force_answer"))
             # 本会话已答过的（含上一轮追问），不再问第二遍
             answered = set(extra) | set(k for k, v in sess_ctx.items() if v)
+            ask_cfg = (cfg.get("intent") or {}).get("ask_rounds") or {}
+            max_rounds = max(0, int(ask_cfg.get("max") if ask_cfg.get("max") is not None else 2))
+            # 第一轮用判定阶段一起算好的追问（不额外调用）；第二轮起重新问一次模型，
+            # 把轮次、已问槽位、本轮回答一起带过去，否则模型会把第一轮的问句再弹一遍。
+            ack = ""
+            if force_answer or ask_round >= max_rounds:
+                # 重试回答 / 已到轮次上限：不再规划新一轮，省掉一次 8—17s 的判定调用
+                llm_ask = []
+            elif ask_round <= 0:
+                llm_ask, ack = cached_ask(question), cached_ack(question)
+            else:
+                llm_ask, ack = ask_next(question, cfg, child, agent, ctx={
+                    "round": ask_round + 1,
+                    "asked": sorted(answered),
+                    "known": sess_ctx,
+                    "answer": extra,
+                })
             ask_fields = plan_clarify(intent, question, child, answered=answered,
-                                      llm_ask=cached_ask(question))
+                                      llm_ask=llm_ask, ask_round=ask_round)
+            if max_rounds <= 0:
+                ask_fields = []
             if extra:
                 filled = 0
                 for k, v in extra.items():
@@ -278,12 +301,16 @@ class Handler(BaseHTTPRequestHandler):
                     ctx[k] = v
                     filled += 1
                 missing = [s for s in missing if not extra.get(s["key"])]
-                # 已经是「答完再答」这一轮，不再生成新一轮追问：追问只在作答前问一次。
-                # 否则前端虽然靠 skipForm 挡住了，接口仍会返回一份空 label 的 form，
-                # 日志里还会记一条「下发表单 N 项」，排查时全是假信号。
-                ask_fields = []
-                trace.append({"code": "S-03", "text": "家长补充 %d 项（本会话上下文，不写档案），本轮不再追问" % filled})
-                LOG.info("[%s] S-03 家长补充 %d 项：%s", rid, filled, json.dumps(extra, ensure_ascii=False))
+                if ask_round >= max_rounds or not ask_fields:
+                    # 到轮次上限或模型认为信息够用：出方案，不再打断
+                    ask_fields = []
+                    trace.append({"code": "S-03", "text": "家长补充 %d 项（本会话上下文，不写档案），追问结束" % filled})
+                else:
+                    trace.append({"code": "S-03", "text": "家长补充 %d 项（本会话上下文，不写档案），第 %d 轮继续问 %d 条" % (
+                        filled, ask_round + 1, len(ask_fields))})
+                LOG.info("[%s] S-03 家长补充 %d 项：%s | 追问轮次=%d/%d | 本轮追问=%d 条",
+                         rid, filled, json.dumps(extra, ensure_ascii=False),
+                         ask_round, max_rounds, len(ask_fields))
 
             t = time.time()
             try:
@@ -322,15 +349,28 @@ class Handler(BaseHTTPRequestHandler):
 
             form = None
             if ask_fields:
+                if ask_round > 0:
+                    title = "还想再确认 %d 件事" % len(ask_fields)
+                    hint = "刚才的回答已经记下，只留本会话、不写档案。这一轮只问会改变结论的部分，答完就出方案。"
+                else:
+                    title = "先确认这 %d 件事" % len(ask_fields)
+                    hint = ("事实类已给推荐答案，点一下就能过；判断类不给推荐，需要您自己定。"
+                            "不确定可以直接跳过，我按通用情况答。")
                 form = {
-                    "title": "先确认这 %d 件事（一次问完）" % len(ask_fields),
-                    "hint": "每条都给了推荐答案，点一下就能过；不确定就选「还不确定」，我不会替您填。答完直接出方案，中途不再打断。",
+                    "title": title,
+                    "hint": hint,
                     "fields": ask_fields,
+                    "round": ask_round + 1,
+                    "ack": ack,
                 }
             for f in ask_fields:
-                trace.append({"code": "P-06", "text": "追问「%s」（推荐：%s）" % (f["label"], f.get("rec") or "-")})
-            LOG.info("[%s] P-06 追问 %d 项：%s", rid, len(ask_fields),
-                     "；".join("%s→%s" % (f["key"], f.get("rec")) for f in ask_fields) or "不追问")
+                how = ("推荐：%s" % f["rec"]) if f.get("rec") else "无推荐（判断层）"
+                trace.append({"code": "P-06", "text": "追问「%s」（%s）" % (f["label"], how)})
+            LOG.info("[%s] P-06 第 %d 轮追问 %d 条：%s", rid, ask_round + 1, len(ask_fields),
+                     "；".join("%s[%s]→%s" % (f["key"], f.get("layer"), f.get("rec") or "-")
+                              for f in ask_fields) or "不追问")
+            if ack:
+                LOG.info("[%s] P-06 回执：%s", rid, ack)
 
             if ctx:
                 LOG.info("[%s] S-06 会话上下文 %d 项（不写档案）：%s", rid, len(ctx),
