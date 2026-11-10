@@ -8,9 +8,9 @@
   },
   "llm": {
     "enabled": false,
-    "base_url": "https://api.agnes-ai.cn/v1",
+    "base_url": "https://api.mlxz.cc/v1",
     "api_key": "",
-    "model": "agnes-3.0-flash",
+    "model": "deepseek-v4.1-flash-1017",
     "fallback": {
       "enabled": true,
       "base_url": "https://open.bigmodel.cn/api/paas/v4",
@@ -460,7 +460,7 @@
       "mode": "on",
       "model": "glm-4-flash",
       "timeout": 8,
-      "max_tokens": 180,
+      "max_tokens": 360,
       "_note": "分类与追问同一次调用完成（追问不额外增加延迟）。主模型 agnes 单次 25s 以上，做分类不可用；这里固定走 glm-4-flash。mode 设为 shadow 时只记日志、不改变结论。"
     },
     "order": [

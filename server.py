@@ -248,7 +248,12 @@ def _stream_once(llm, messages, first_token_timeout):
                 break
             try:
                 obj = json.loads(payload)
-                delta = obj.get("choices", [{}])[0].get("delta", {})
+                # 部分网关（如 mlxz）会在流末尾补一条 choices 为空的用量块，
+                # 直接取 [0] 会 IndexError 把整条流打断，必须先判空。
+                choices = obj.get("choices") or []
+                if not choices:
+                    continue
+                delta = choices[0].get("delta") or {}
                 piece = delta.get("content") or ""
             except Exception:
                 continue
@@ -286,7 +291,11 @@ def _complete_with(llm, messages, max_tokens=1200, temperature=0.3, timeout=None
                       temperature=temperature, timeout=timeout or llm.get("timeout"))
     try:
         obj = json.loads(resp.read().decode("utf-8", "ignore"))
-        return obj.get("choices", [{}])[0].get("message", {}).get("content", "") or ""
+        # 同上：空 choices 视为空回复，交由上层兜底，不要抛异常
+        choices = obj.get("choices") or []
+        if not choices:
+            return ""
+        return (choices[0].get("message") or {}).get("content") or ""
     finally:
         resp.close()
 
@@ -484,7 +493,8 @@ def _intent_model(cfg):
         "base_url": base,
         "api_key": key,
         "model": model,
-        "timeout": ic.get("timeout", 4),
+        # 默认 12s：分类一超时就退词根，硬关键词会把题判歪（实测 8s 边界常踩）
+        "timeout": ic.get("timeout", 12),
         "temperature": 0,
         "max_tokens": ic.get("max_tokens", 90),
     }
@@ -505,17 +515,28 @@ def intent_from_model(question, cfg):
         {"role": "user", "content": "家长问题：%s%s" % (question, hint)},
     ]
     out = _complete_with(m, msgs, max_tokens=m["max_tokens"], temperature=0, timeout=m["timeout"])
+    # 分类失败必须留痕：静默返回 None 会让词根兜底悄悄接管，
+    # 「途径」把港大题判成 L5 这类事故查不到根源就是这么来的。
+    if not (out or "").strip():
+        LOG.warning("[T-01] 分类模型返回空回复（%s），本次退词根判定", m["model"])
+        return None
+    # 有的模型（glm 系）喜欢把 JSON 包进 ```json 围栏，先剥掉再解析
+    cleaned = re.sub(r"^```(?:json)?\s*|\s*```$", "", (out or "").strip())
     obj = None
-    hit = re.search(r"\{[\s\S]*\}", out or "")
+    hit = re.search(r"\{[\s\S]*\}", cleaned)
     if hit:
         try:
             obj = json.loads(hit.group(0))
         except Exception:
             obj = None
     if not isinstance(obj, dict):
+        # 预览里带 "conf 就到头，多半是 max_tokens 把 JSON 截断了——
+        # 180 这种小配额不够 split+secondary+confidence+ask 一起输出
+        LOG.warning("[T-01] 分类模型输出无法解析为 JSON（疑似截断）：%r", (cleaned or "")[:100])
         return None
     primary = str(obj.get("primary") or "").strip().upper()
     if primary not in ("L1", "L2", "L3", "L4", "L5"):
+        LOG.warning("[T-01] 分类模型给出的类型无效：%r", primary)
         return None
     sec = [str(x).strip().upper() for x in (obj.get("secondary") or []) if str(x).strip().upper() in
            ("L1", "L2", "L3", "L4", "L5")]
@@ -776,7 +797,9 @@ def detect_intent(question, cfg):
                      ",".join(got["secondary"]) or "-", " / ".join(got["split"]) or "-")
             return pick_variant(t, cue) if cue else t, why
 
-    _remember_intent(key, rule_id, rule_why, None, [])
+    # 失败不写缓存：缓存只放模型真实判定的结果。否则一次网络抖动会把
+    # 词根结论固化成 500 条缓存——「途径」判 L5 就是这么烙进去的，
+    # 重启服务都洗不掉。宁可下次同题多花一次分类调用，也不固化错误。
     return rule_t, ("模型不可用，" if not got else "模型结论无效，") + rule_why
 
 

@@ -1,7 +1,7 @@
 # 启程 · 学业规划助手（本地版）
 
 复刻 e生涯 的家长端 AI 咨询骨架，并把它的缺陷补成差异点：**时效校验闸门 + 依据链 + 可带走的报告**。
-已接通真实模型（Agnes 3.0 Flash）与本地知识库（kotaemon）。
+已接通真实模型（现役 deepseek-v4.1-flash-1017，mlxz 网关）与本地知识库（kotaemon）。
 
 > 接手先读 **`项目记忆.txt`**：项目定位、已定死的规则、当前进度与待办、踩过的坑，都在那一份里。
 > 本文档只讲怎么跑、骨架长什么样、日志怎么读。
@@ -40,10 +40,14 @@
 
 | 项 | 值 | 位置 |
 |---|---|---|
-| 模型 | `agnes-3.0-flash` | `config.json` → `llm` |
-| 接口 | `https://api.agnes-ai.cn/v1/chat/completions`（OpenAI 兼容，SSE 流式） | 同上 |
+| 主模型 | `deepseek-v4.1-flash-1017`（mlxz 网关，2026-11-09 起） | `config.json` → `llm` |
+| 接口 | `https://api.mlxz.cc/v1/chat/completions`（OpenAI 兼容，SSE 流式） | 同上 |
+| 兜底模型 | `glm-4-flash`（bigmodel） | `config.json` → `llm.fallback` |
+| 分类模型 | `glm-4-flash`（bigmodel，显式写全，不继承 fallback） | `config.json` → `intent.llm` |
 | 知识库 | kotaemon `File Collection` 索引，经 `rag_bridge.py` 暴露 | `config.json` → `rag` |
 | 检索端口 | `http://127.0.0.1:7871/search` | 同上 |
+
+主模型历经三任：agnes-3.0-flash（首字 11—54s 常 503，弃）→ crowllm `glm-4.7-flash:free`（思考模型，首字 5—38s 波动且免费站不稳，当日弃）→ deepseek-v4.1-flash（首字 2.5—10s，现役）。注意 crowllm 对部分客户端 UA 返回 403，勿再踩。
 
 密钥写在 `config.json`，来自 `rag/kotaemon/.env` 的 `OPENAI_API_KEY`。换 key 改一处即可。
 
@@ -70,7 +74,7 @@
 | L2 词根 | 模型超时/不可用/结论非法时兜底 | 0ms |
 | L3 默认 | 归方案类 | 0ms |
 
-要点：分类固定走 `glm-4-flash`（主模型 Agnes 单次 25s 以上，做分类不可用）；结果按问题缓存，同题重复问为 0ms；`intent.llm.mode` 设为 `shadow` 时只记日志不改结论，可用于上线前比对。次类型只在句子里有字面依据时才采用，避免模型把「顺手提一句」当成第二个诉求。
+要点：分类固定走 `glm-4-flash`（deepseek 首字 2.5—10s、crowllm 5—38s，做分类都太慢；glm 1.5—3s 合适）；结果按问题缓存——**只缓存模型真实判定，失败退词根的结果不缓存**，否则一次网络抖动会把词根结论固化；`intent.llm` 里 base_url/api_key 显式写全，不继承 `llm.fallback`，换主/备模型不会连带打歪分类；`intent.llm.max_tokens` 至少 360（180 会把 JSON 截断在 confidence 字段上）；glm 系输出可能带 ```json 围栏，解析前已剥。`intent.llm.mode` 设为 `shadow` 时只记日志不改结论，可用于上线前比对。次类型只在句子里有字面依据时才采用，避免模型把「顺手提一句」当成第二个诉求。
 
 每类骨架五件套：**角色**（`role`，家长此刻的心理状态，定调）+ **表达**（`voice`，措辞与判断力度，与 rules 不重复）+ **简单版规则**（`lead`，第一段怎么写）+ **详细版章节**（`sections`）+ **特别规范**（`rules`，数量与格式这类可核验的硬指标）。
 
@@ -261,7 +265,7 @@ grep b5415e logs/app-20261109.log
 
 1. **kotaemon 的 `.venv` 指向了另一个目录**：`D:\项目\261106\rag\kotaemon\.venv` 里是 editable 安装，实际加载的 `ktem` 代码来自 `D:\项目\问答机器人\kotaemon`。也就是说：你在 `261106\rag\kotaemon` 里改 `libs/ktem` 的代码，桥接和 UI 都不会生效。要么去原目录改，要么在 261106 目录重装（`.venv\Scripts\pip install -e .`）。数据目录（`ktem_app_data`）不受影响，仍读当前目录的。
 2. **桥接首次启动 20—80 秒**：要加载 embedding、lancedb、chroma。先开桥接再开网页体验最好。
-3. **Agnes 首字延迟波动大**（实测 3—18 秒），不是代码问题，是服务端排队。页面会在等待期间显示判定记录，避免干等。
+3. **主模型首字延迟波动大**：现役 deepseek-v4.1-flash 首字 2.5—10s，仍受 mlxz 网关排队影响（前任 Agnes 3—18s、crowllm 5—38s 更差）。页面会在等待期间显示判定记录，避免干等。
 4. 检索默认关闭 rerank（跟随你 `.env` 里的设置），所以片段的 `score` 为 0，排序用检索原序。
 5. 城市名匹配是内置词表（约 40 个城市），区县只能从问题文本和档案里取。
 6. **五类骨架是提示词约束，模型只守得住「能数的」那一半**：169 条 G-12 后验实测——章节数遵守 94%（10 条不符），字数区间遵守 52%（82 条超出，多数只差 1—50 字）。差异来自约束性质：章节数模型边写边能数，全文字数它没有计数器（逐字生成，写第一节时不知道最终多长），同义词替换它也无从预判（禁「未定」就写「暂无硬顶」）。结论是**提示词管结构，代码管数量**：继续加压提示词会挤掉后面的约束（加 role/voice 那次就出现过「路线图从高一写起」）。字数硬兜底要么改「先缓冲再吐」再按节截断（首字慢 2—3 秒），要么先换掉不稳定的主模型重测。另外主模型 agnes-3.0-flash 首字 11—54 秒且常 503，全量退 glm-4-flash 时出现过只写首段、0 章节（219 字 / 章节 0/6）。
