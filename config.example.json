@@ -8,9 +8,9 @@
   },
   "llm": {
     "enabled": false,
-    "base_url": "https://api.mlxz.cc/v1",
-    "api_key": "",
-    "model": "deepseek-v4.1-flash-1017",
+    "base_url": "https://maas-api.cn-huabei-1.xf-yun.com/v2",
+    "api_key": "ak-a645d66b54a1698993ef337de659b0d1",
+    "model": "spark-x2.6",
     "fallback": {
       "enabled": true,
       "base_url": "https://open.bigmodel.cn/api/paas/v4",
@@ -20,7 +20,8 @@
     },
     "temperature": 0.4,
     "max_tokens": 4000,
-    "timeout": 90
+    "timeout": 120,
+    "thinking": "disabled"
   },
   "rag": {
     "enabled": false,
@@ -458,13 +459,14 @@
     "llm": {
       "enabled": true,
       "mode": "on",
-      "base_url": "https://api.mlxz.cc/v1",
-      "api_key": "",
-      "model": "deepseek-v4.1-flash-1017",
-      "timeout": 30,
-      "max_tokens": 480,
+      "base_url": "https://maas-api.cn-huabei-1.xf-yun.com/v2",
+      "api_key": "ak-a645d66b54a1698993ef337de659b0d1",
+      "model": "spark-x2.6",
+      "timeout": 60,
+      "max_tokens": 1600,
       "retries": 1,
-      "_note": "分类/追问/路由调度统一走 deepseek（glm-4-flash 只留给 RAG）。慢可以接受，失败重试 retries 次；实测判定+追问一次 5-12s，超时 30s 给足余量。max_tokens 480：ask 数组比纯分类长。"
+      "_note": "判定/追问/路由统一走 spark-x2.6，thinking=disabled（思考会把 max_tokens 吃光，正文为空）。实测单次判定 8.5s 左右，超时给到 60s。glm-4-flash 只留给 RAG 兜底。",
+      "thinking": "disabled"
     },
     "order": [
       "L1",

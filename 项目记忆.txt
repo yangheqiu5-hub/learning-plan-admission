@@ -70,8 +70,16 @@
 [✓] 主模型换代（2026-11-09/10）：agnes-3.0-flash → crowllm glm-4.7-flash:free（当日弃，
       思考模型首字 5-38s 且免费站对部分 UA 返 403）→ deepseek-v4.1-flash-1017（mlxz 网关）
       首字 2.5-10s；兼容修复：网关流末尾空 choices 块会打断流，已判空跳过
+[✓] 主模型换代（2026-11-10）：→ spark-x2.6（讯飞星辰 MaaS，maas-api.cn-huabei-1.xf-yun.com/v2）
+      首字 1.4-2.4s，比 deepseek 快一个量级；生成与判定都换成它，glm-4-flash 仍只留 RAG
+      必须显式 thinking.type=disabled：默认 enabled 是深度思考，生成首字实测 41.6s
+      思考内容同样计入 max_tokens：判定给 480 时 1555 字思考吃光额度，
+      正文为空且 finish_reason=length，表现成「模型没回答」的静默失败
+      故 intent.llm.max_tokens 必须 >=1600（死线，不是调优），超时给到 60s
+      坑：disabled 下仍偶发抖动，实测有一轮首字 10.8s，不能假设永远 2s
+      测速脚本 D:/项目/261106/bench_llm.py（零依赖），加了 --thinking 与 --max-tokens
 [✓] 分类链路加固（2026-11-10）：
-      intent.max_tokens 180→360（180 会把 JSON 截断在 confidence 字段，退词根判错题）
+      intent.max_tokens 180→360→1600（180 会把 JSON 截断在 confidence 字段，退词根判错题）
       分类输出解析前剥 ```json 围栏；空回复/解析失败记 WARNING 留痕
       失败退词根的结果不再写判定缓存（缓存只放模型真实判定），
       否则一次抖动把「途径→L5」固化，重启都洗不掉
@@ -83,9 +91,9 @@
       专家必填槽位硬下发表单（config 的 premises 段已不参与运行，暂留参考）
       代码只留两类职责：_parse_ask 机械闸（六道）+ 冲突兜底（红线，模型漏检才补）
 [✓] 模型分工定死（2026-11-10）：glm-4-flash 只留 RAG；
-      判定/追问/路由调度/生成全走 deepseek，慢可以接受、失败重试
-      intent.llm.timeout 30s + retries 1；生成侧同模型失败先原样重试一次再换兜底
-      路由模型调用 4s→25s（4s 对 deepseek 必挂）
+      判定/追问/路由调度/生成全走 spark-x2.6，慢可以接受、失败重试
+      intent.llm.timeout 60s + retries 1；生成侧同模型失败先原样重试一次再换兜底
+      路由模型调用 4s→25s（4s 对任一远程模型都必挂）
 
 当前数据（169 条后验）：
 - 章节数遵守 94%（10 条不符）

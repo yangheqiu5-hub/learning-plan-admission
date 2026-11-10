@@ -214,6 +214,11 @@ def _post_chat(llm, messages, stream=False, max_tokens=None, temperature=None, t
         "max_tokens": max_tokens or llm.get("max_tokens", 2000),
         "stream": stream,
     }
+    # 讯飞 spark-x2.6 是深度思考模型：默认 enabled 会先想几十秒再吐字，
+    # 实测生成首字 41s，关掉（disabled）后 1.4s。思考内容也算 token，
+    # 判定类请求若被思考吃光 max_tokens，正文会是空的（finish=length）。
+    if llm.get("thinking"):
+        body["thinking"] = {"type": llm["thinking"]}
     req = urllib.request.Request(
         url,
         data=json.dumps(body, ensure_ascii=False).encode("utf-8"),
@@ -523,7 +528,8 @@ def _intent_model(cfg):
         "model": model,
         "timeout": ic.get("timeout", 30),
         "temperature": 0,
-        "max_tokens": ic.get("max_tokens", 480),
+        "max_tokens": ic.get("max_tokens", 1600),
+        "thinking": ic.get("thinking"),
         "retries": int(ic.get("retries", 1)),
     }
 
