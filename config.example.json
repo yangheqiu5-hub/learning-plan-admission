@@ -458,10 +458,13 @@
     "llm": {
       "enabled": true,
       "mode": "on",
-      "model": "glm-4-flash",
-      "timeout": 8,
-      "max_tokens": 360,
-      "_note": "分类与追问同一次调用完成（追问不额外增加延迟）。主模型 agnes 单次 25s 以上，做分类不可用；这里固定走 glm-4-flash。mode 设为 shadow 时只记日志、不改变结论。"
+      "base_url": "https://api.mlxz.cc/v1",
+      "api_key": "",
+      "model": "deepseek-v4.1-flash-1017",
+      "timeout": 30,
+      "max_tokens": 480,
+      "retries": 1,
+      "_note": "分类/追问/路由调度统一走 deepseek（glm-4-flash 只留给 RAG）。慢可以接受，失败重试 retries 次；实测判定+追问一次 5-12s，超时 30s 给足余量。max_tokens 480：ask 数组比纯分类长。"
     },
     "order": [
       "L1",
