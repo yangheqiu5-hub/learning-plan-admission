@@ -78,6 +78,20 @@
       故 intent.llm.max_tokens 必须 >=1600（死线，不是调优），超时给到 60s
       坑：disabled 下仍偶发抖动，实测有一轮首字 10.8s，不能假设永远 2s
       测速脚本 D:/项目/261106/bench_llm.py（零依赖），加了 --thinking 与 --max-tokens
+[✓] 清空档案重填（2026-11-10）：data/profile.json 清成空白孩子（id 保留，避免
+      /api/prepare 的 no_child 拦截），旧档案备份到 data/profile.backup-*.json
+      前端不再自动造「示例孩子（三年级/海淀）」——那份 demo 的 intention.country
+      写着「新加坡 / 中国香港」，被 profile_facts 无条件注入，问插班就答港新
+      顺手补上 LS.synced 缺失的键名（原来 load(LS.synced) 读的是 "undefined"，
+      首次同步后本地缓存永远盖住服务端）
+[✓] 空档案三个修复（2026-11-10）：
+      profile_facts 空白档案 → 「一概没有，禁止假定任何一项」（原来只写「档案待完善」，
+        模型会自己补年级）
+      profile_line 空白档案 → 返回空串，整个「档案摘要」段不拼（给「未填」会被当值核对）
+      detect_updates 空值不算冲突（原来弹「档案为未填，按哪个算」的纯噪音）
+[✓] 年级归一化（2026-11-10）：norm_grade 把高一/高中一年级/高中1年级/9年级 统一后再比
+      踩坑：guess_grade 原先把「高中一年级」抓成「一年级」（顺序反了），差六年
+      生成提示词第 15 条去掉「香港大学」举例，改中性表述，否则诱导跑题
 [✓] 分类链路加固（2026-11-10）：
       intent.max_tokens 180→360→1600（180 会把 JSON 截断在 confidence 字段，退词根判错题）
       分类输出解析前剥 ```json 围栏；空回复/解析失败记 WARNING 留痕
