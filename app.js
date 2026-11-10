@@ -27,7 +27,7 @@ const PRESETS = [
   { q: '写作业坐不住，一会儿喝水、一会上厕所，怎么办？', tip: '学习习惯 · 会先追问细节' },
   { q: '孩子三年级数学总粗心，会做的题也做错', tip: '学习方法 · 信息够，直接作答' },
   { q: '2027 年北京小升初政策有什么变化？', tip: '升学政策 · 会触发时效校验' },
-  { q: '五年级想走科技特长生路线，怎么规划？', tip: '特长发展 · 与档案冲突时会提示' },
+  { q: '五年级想走科技特长生路线，怎么规划？', tip: '特长发展 · 就题作答' },
 ];
 
 /* ---------------- 基础工具 ---------------- */
@@ -329,14 +329,12 @@ function renderPresets() {
 
 function updatePlaceholder() {
   const c = activeChild();
-  const name = c && c.name ? c.name : '孩子';
-  const grade = c && c.grade ? c.grade : '';
-  $('#input').placeholder = '回答将结合' + name + '的档案数据…';
+  // 档案功能已停用：回答不读档案，只按这句话和本次会话里说过的信息来答。
+  $('#input').placeholder = '直接说问题，我就题作答…';
   const hint = $('#emptyHint');
   if (hint) {
     let t = '你好，欢迎来到咨询室。';
-    if (grade) t += name + '现在' + grade + '，正是习惯和方向一起打底的时候。';
-    t += '有具体的事直接说，我会结合档案和资料来答。';
+    t += '有具体的事直接说：把年级、城市、想要的结果一并讲清，我直接针对问题答。';
     hint.textContent = t;
     const demo = $('#demoHint');
     if (demo) demo.classList.toggle('hidden', !(c && c.demo));
@@ -445,7 +443,7 @@ function aiEl(m) {
   let head = '<div class="ai-head">'
     + '<span class="avatar" style="color:' + color + ';background:' + color + '14">' + esc(initial) + '</span>'
     + '<div class="who"><b>' + esc(m.agent ? m.agent.name : '启程规划助手') + '</b>'
-    + '<small>本轮回答将结合' + esc(m.childBrief || '孩子') + '的档案数据</small></div></div>';
+    + '<small>基于本次提问与检索资料作答</small></div></div>';
 
   let think = '';
   if (m.trace && m.trace.length && !m.awaitingForm) {
@@ -551,8 +549,7 @@ async function send(text) {
   text = (text || '').trim();
   if (!text || S.streaming) return;
   if (!S.online) { toast('未连接本地服务，请先运行 start.bat'); return; }
-  const c = activeChild();
-  if (!c) { toast('请先在「档案」建立孩子信息'); switchTab('profile'); return; }
+  // 档案功能停用：不要求先建档案，没有档案也能直接提问
 
   // 上一条还在等补充信息：用户直接问新的，那条就放弃，不生成，省一次调用
   const pending = S.msgs.find(x => x.role === 'ai' && x.awaitingForm);
@@ -586,6 +583,23 @@ function setBusy(busy) {
   const inp = $('#input');
   if (busy) inp.placeholder = '正在深度思考中…';
   else updatePlaceholder();
+}
+
+/* 本次会话最近几轮问答：只把对话文本带给生成侧，不传档案。
+   不带历史的后果是「接着刚才说」被当成新题，家长得把前提重说一遍。 */
+function recentHistory(curr) {
+  const out = [];
+  let lastAsk = null;
+  for (const x of S.msgs) {
+    if (x === curr) break;
+    if (x.role === 'user') {
+      lastAsk = x.text;
+    } else if (x.role === 'ai' && lastAsk && x.done && x.text && !x.awaitingForm) {
+      out.push({ q: lastAsk, a: x.text });
+      lastAsk = null;
+    }
+  }
+  return out.slice(-3);
 }
 
 async function runTurn(m, question, extra, keepText, skipForm, touched) {
@@ -656,6 +670,7 @@ async function runTurn(m, question, extra, keepText, skipForm, touched) {
       body: JSON.stringify({
         question: question, agent_id: prep.agent.id, slots: prep.slots,
         evidence: prep.evidence, gate: prep.gate, kind: prep.kind, profile: S.profile,
+        history: recentHistory(m),
       }),
     });
     if (!res.ok || !res.body) throw new Error('生成失败（' + res.status + '）');
@@ -850,8 +865,7 @@ function renderProfile() {
 
   const demo = c.demo
     ? '<div class="pf-card" style="background:#fdf3e2;box-shadow:none;padding:11px 14px 12px">'
-      + '<span style="font-size:12px;color:#6f4708;line-height:1.65">当前是示例档案，改成真实信息回答会更贴合，'
-      + '尤其是「区 / 县」——政策按区县执行。</span></div>'
+      + '<span style="font-size:12px;color:#6f4708;line-height:1.65">当前是示例档案。档案暂未接入问答——回答只看您在对话里说过的内容。</span></div>'
     : '';
 
   let body = '';
