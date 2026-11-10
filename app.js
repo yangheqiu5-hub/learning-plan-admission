@@ -4,7 +4,10 @@
 const $ = (s, r) => (r || document).querySelector(s);
 const $$ = (s, r) => Array.from((r || document).querySelectorAll(s));
 
-const LS = { profile: 'qc_profile', sessions: 'qc_sessions', reports: 'qc_reports', convs: 'qc_convs' };
+// synced 之前漏了 key，load(LS.synced) 读的是 localStorage 里名为 "undefined" 的键，
+// 结果第一次同步后本地缓存就再也不会被服务端覆盖。补上真实键名。
+const LS = { profile: 'qc_profile', sessions: 'qc_sessions', reports: 'qc_reports',
+             convs: 'qc_convs', synced: 'qc_synced' };
 
 const S = {
   health: null,
@@ -79,12 +82,14 @@ async function boot() {
   initConvs();
 
   if (!S.profile.children.length) {
+    // 不再自动造「示例孩子（三年级 / 海淀）」。一份假档案会被当成真实事实注入回答，
+    // 曾导致「问高一插班，答案通篇香港新加坡」。空着让家长自己填，比填假的好。
     const kid = {
-      id: 'k' + Date.now().toString(36), name: '示例孩子', gender: '男', role: '家长',
-      grade: '三年级', province: '北京市', city: '北京市', district: '海淀区',
+      id: 'k' + Date.now().toString(36), name: '', gender: '', role: '家长',
+      grade: '', province: '', city: '', district: '',
       scores: { chinese: '', math: '', english: '' },
-      intention: { schoolType: '', school: '', interest: '', invest: '', major: '', job: '' },
-      potential: '', demo: true,
+      intention: { schoolType: '', school: '', interest: '', invest: '', major: '', job: '', country: '' },
+      potential: '', demo: false, learned: {},
     };
     S.profile = { activeId: kid.id, children: [kid] };
     save(LS.profile, S.profile);
@@ -331,12 +336,18 @@ function updatePlaceholder() {
   const c = activeChild();
   const name = c && c.name ? c.name : '孩子';
   const grade = c && c.grade ? c.grade : '';
-  $('#input').placeholder = '回答将结合' + name + '的档案数据…';
+  // 档案空着就别承诺「结合档案答」——承诺了做不到，比不承诺更糟
+  const blank = !grade && !(c && (c.district || c.province || c.city));
+  $('#input').placeholder = blank
+    ? '直接说问题，我就题作答…'
+    : '回答将结合' + name + '的档案数据…';
   const hint = $('#emptyHint');
   if (hint) {
     let t = '你好，欢迎来到咨询室。';
     if (grade) t += name + '现在' + grade + '，正是习惯和方向一起打底的时候。';
-    t += '有具体的事直接说，我会结合档案和资料来答。';
+    t += blank
+      ? '档案还没填，现在就可以直接问；想答得更贴合，可以去「档案」补上年级和区县。'
+      : '有具体的事直接说，我会结合档案和资料来答。';
     hint.textContent = t;
     const demo = $('#demoHint');
     if (demo) demo.classList.toggle('hidden', !(c && c.demo));

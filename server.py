@@ -555,7 +555,10 @@ def profile_line(child):
     ctry = (it.get("country") or "").strip()
     if ctry:
         parts.append("目标国家=%s" % ctry)
-    return "；".join(parts) or "（关键字段均未填）"
+    # 没有有效字段就返回空串，不返回「（关键字段均未填）」。
+    # 模型看到「未填」会当成一个值去核对，编出「档案里记的是「未填」，按哪个算」
+    # 这种纯噪音追问——空档案就不该有摘要段。
+    return "；".join(parts)
 
 
 def expert_line(agent):
@@ -588,7 +591,11 @@ def intent_from_model(question, cfg, child=None, agent=None):
     if len(parts) > 1:
         hint = "\n（初步切分，仅供参考：%s）" % " ｜ ".join(
             "%d.%s" % (i + 1, p) for i, p in enumerate(parts))
-    user = "家长问题：%s%s\n档案摘要：%s" % (question, hint, profile_line(child))
+    pl = profile_line(child)
+    # 空档案不拼摘要段：拼了反而让模型把「无档案」当成一个有值的档案去核对。
+    user = "家长问题：%s%s" % (question, hint)
+    if pl:
+        user += "\n档案摘要：%s" % pl
     ex = expert_line(agent)
     if ex:
         user += "\n" + ex
@@ -1061,14 +1068,44 @@ def find_district(text):
     return None
 
 
+_CN_NUM = {"一": "1", "二": "2", "三": "3", "四": "4", "五": "5", "六": "6"}
+_NUM_CN = {"1": "一", "2": "二", "3": "三"}
+
+
+def norm_grade(g):
+    """把年级统一成档案下拉里的写法（一年级…六年级 / 初一…初三 / 高一…高三）。
+
+    不做这一步，「高一」和「高中一年级」会被当成两个不同年级：家长档案里选的是
+    「高一」，提问写「高中一年级」，就弹一条「档案记的是高一，按哪个算」的假冲突。
+    年级是同一件事的不同说法，比对前必须先归一到同一个表示。
+    """
+    g = (g or "").strip()
+    if not g:
+        return ""
+    m = re.match(r"^(?:小学)?([一二三四五六1-6])年级$", g)
+    if m:
+        return _CN_NUM.get(m.group(1), m.group(1)) + "年级"
+    m = re.match(r"^(初|高)(?:中)?([一二三1-3])(?:年级)?$", g)
+    if m:
+        n = _CN_NUM.get(m.group(2), m.group(2))
+        return m.group(1) + _NUM_CN.get(n, "一")
+    m = re.match(r"^([七八九789])年级$", g)
+    if m:
+        return {"七": "初一", "八": "初二", "九": "初三",
+                "7": "初一", "8": "初二", "9": "初三"}[m.group(1)]
+    return g
+
+
 def guess_grade(text):
-    m = re.search(r"(小学)?([一二三四五六1-6])年级", text)
+    # 先认「初/高」，再认「X 年级」。顺序反了的话「高中一年级」会被下面那条
+    # 抓成「一年级」——小学三年级，跟高一差了六年，后续推算全歪。
+    m = re.search(r"(初|高)中?([一二三1-3])(?:年级)?", text)
+    if m:
+        return m.group(1) + "中" + m.group(2) + "年级"
+    m = re.search(r"(小学)?([一二三四五六七八九1-9])年级", text)
     if m:
         n = m.group(2)
         return "小学" + n + "年级" if n in "123456" else n + "年级"
-    m = re.search(r"(初|高)([一二三1-3])", text)
-    if m:
-        return m.group(1) + "中" + m.group(2) + "年级"
     return None
 
 
@@ -1386,15 +1423,20 @@ def detect_updates(question, child):
     """
     out = []
     g = guess_grade(question)
-    if g and g != (child.get("grade") or ""):
+    old_g = (child.get("grade") or "").strip()
+    # 档案本来就空时不叫冲突：家长是在补信息，不是跟档案打架。
+    # 之前空档案也照样报「档案为「未填」，本次说「高一」」，追问里就冒出一条
+    # 「档案里记的是「未填」，按哪个算」，纯噪音。
+    if g and old_g and norm_grade(g) != norm_grade(old_g):
         out.append({"key": "grade", "label": "就读年级", "value": g,
-                    "old": child.get("grade") or "", "from": "本次提问", "conflict": True})
+                    "old": old_g, "from": "本次提问", "conflict": True})
     d = find_district(question)
     if d:
         d = clean_district(d)
-        if d and d != (child.get("district") or ""):
+        old_d = (child.get("district") or "").strip()
+        if d and old_d and d != old_d:
             out.append({"key": "district", "label": "区 / 县", "value": d,
-                        "old": child.get("district") or "", "from": "本次提问", "conflict": True})
+                        "old": old_d, "from": "本次提问", "conflict": True})
     return out
 
 
@@ -1648,6 +1690,17 @@ def profile_facts(child):
     自己拿年级去减高考，实测算出「距高考 5-6 年」（实际 10 年）。
     年份换算必须在代码里做完，模型只负责引用。
     """
+    # 空白档案要写成「什么都没有」，不能只写「档案待完善」：
+    # 模型看到含糊的两个字会自己补一个年级再往下推，错得比没档案更彻底。
+    filled = any([
+        (child or {}).get("grade"),
+        loc_of(child),
+        any(v for v in ((child or {}).get("scores") or {}).values()),
+        any(v for v in ((child or {}).get("intention") or {}).values()),
+        (child or {}).get("potential"),
+    ])
+    if not filled:
+        return "（未填写：年级、区县、预算、目标方向一概没有，禁止假定任何一项）"
     lines = [child_brief(child)]
     extra = {}
     for k in ("scores", "intention", "potential"):
@@ -1708,7 +1761,7 @@ def build_messages(question, agent, child, slots, evidence, gate, kind, intent=N
 12. 【本次已知信息】与【孩子档案】冲突时以本次为准，并在第一句写明「按您说的 X 算」；两者一致时不要写这句话，直接答题。标注「按年级推算」的是推算值，不得当成家长确认过的事实，也不得据此编造具体年份的政策细节。
 13. 学段换算只引用【孩子档案】里「时间轴」给出的年份和年数，禁止自己拿年级去折算年份。档案没给时间轴时，只写「小学阶段」「初中阶段」这类学段说法，不写具体还有几年。
 14. 不解释自己的取舍，也不引用规则原话：正文里不出现「仅当……时适用」「按规范只写 2 个」「受字数限制」这类句子，只写结论本身。
-15. 首段结论必须落在家长问的那个对象上，不许换成一个相邻概念：问香港大学就答香港大学，不许答成内地自主招生、内地单列计划或泛泛的「出国留学」。
+15. 首段结论必须落在家长问的那个对象上，不许换成一个相邻概念：问某所境外高校就答那所高校，问插班就答插班，不许答成内地统招、内地单列计划、别的国家或地区、或泛泛的「出国留学」。
 {intent_block}{gate_rule}{medical_rule}
 【孩子档案】
 {brief}
