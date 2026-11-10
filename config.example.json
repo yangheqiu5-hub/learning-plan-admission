@@ -526,7 +526,7 @@
         "min_chars": 300,
         "max_chars": 460,
         "action": false,
-        "ask_max": 3,
+        "ask_max": 6,
         "premises": [
           {
             "key": "当前阶段",
@@ -592,7 +592,7 @@
         "min_chars": 300,
         "max_chars": 460,
         "action": true,
-        "ask_max": 3,
+        "ask_max": 6,
         "premises": [
           {
             "key": "取舍标准",
@@ -669,7 +669,7 @@
         "min_chars": 300,
         "max_chars": 460,
         "action": false,
-        "ask_max": 3,
+        "ask_max": 6,
         "premises": [
           {
             "key": "具体表现",
@@ -928,7 +928,7 @@
             "action": false
           }
         },
-        "ask_max": 3,
+        "ask_max": 6,
         "premises": [
           {
             "key": "用途",
@@ -1063,7 +1063,7 @@
         "min_chars": 320,
         "max_chars": 520,
         "action": true,
-        "ask_max": 3,
+        "ask_max": 6,
         "premises": [
           {
             "key": "目标截止",
@@ -1165,8 +1165,8 @@
       }
     ],
     "ask_rounds": {
-      "max": 3,
-      "_note": "追问最多 3 轮，每轮最多 3 问（提示词按信息增益决定给 2 还是 3）。调大能更贴题，但每轮多一次 8—17s 判定调用。"
+      "max": 2,
+      "_note": "追问按「决策树 + 前沿」走：第 1 轮把能定的决策一次问完，第 2 轮只问由答案牵出的下一层，之后前沿为空就出答案。每题都带默认答案。"
     }
   }
 }

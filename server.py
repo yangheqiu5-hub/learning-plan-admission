@@ -36,7 +36,7 @@ from layers.compose.mock import mock_answer
 from layers.compose.prompt import build_messages
 from layers.compose.report import build_report
 from layers.dispatch import route_agent
-from layers.intake.intent import (ask_next, cached_ack, cached_ask, detect_intent,
+from layers.intake.intent import (ask_next, cached_ack, cached_ask, cached_tree, detect_intent,
                                   intent_postcheck)
 from layers.intake.slots import _apply_conflict, judge_slots, plan_clarify
 from layers.rag import (DISCLAIMER_TEXT, disclaimer_for, rag_search, thread_bound,
@@ -247,7 +247,8 @@ class Handler(BaseHTTPRequestHandler):
             # 它比档案新——同一会话里家长刚说过的话，要压过档案里的旧值。
             sess_ctx = data.get("session_slots") or {}
             for k, v in sess_ctx.items():
-                if not (k and v):
+                # _ 开头是问诊内部状态（决策树），不是家长说过的信息，不进槽位
+                if not (k and v) or k.startswith("_"):
                     continue
                 slots[k] = "%s（本会话已知）" % v
                 ctx[k] = v
@@ -271,21 +272,26 @@ class Handler(BaseHTTPRequestHandler):
             max_rounds = max(0, int(ask_cfg.get("max") if ask_cfg.get("max") is not None else 2))
             # 第一轮用判定阶段一起算好的追问（不额外调用）；第二轮起重新问一次模型，
             # 把轮次、已问槽位、本轮回答一起带过去，否则模型会把第一轮的问句再弹一遍。
-            ack = ""
+            ack, tree = "", []
             if force_answer or ask_round >= max_rounds:
                 # 重试回答 / 已到轮次上限：不再规划新一轮，省掉一次 8—17s 的判定调用
                 llm_ask = []
             elif ask_round <= 0:
-                llm_ask, ack = cached_ask(question), cached_ack(question)
+                llm_ask, ack, tree = cached_ask(question), cached_ack(question), cached_tree(question)
             else:
-                llm_ask, ack = ask_next(question, cfg, child, agent, ctx={
+                llm_ask, ack, tree = ask_next(question, cfg, child, agent, ctx={
                     "round": ask_round + 1,
                     "asked": sorted(answered),
                     "known": sess_ctx,
                     "answer": extra,
+                    "tree": sess_ctx.get("_tree") or [],
                 })
             ask_fields = plan_clarify(intent, question, child, answered=answered,
-                                      llm_ask=llm_ask, ask_round=ask_round)
+                                      llm_ask=llm_ask, ask_round=ask_round, tree=tree)
+            # 树是问诊的状态机：这一轮算出的树要带回下一轮，否则每轮都从零建树，
+            # 「先问根、再问子」的依赖顺序会丢。
+            if tree:
+                ctx["_tree"] = tree
             if max_rounds <= 0:
                 ask_fields = []
             if extra:
@@ -351,11 +357,12 @@ class Handler(BaseHTTPRequestHandler):
             if ask_fields:
                 if ask_round > 0:
                     title = "还想再确认 %d 件事" % len(ask_fields)
-                    hint = "刚才的回答已经记下，只留本会话、不写档案。这一轮只问会改变结论的部分，答完就出方案。"
+                    hint = ("刚才的回答已经记下，只留本会话、不写档案。"
+                            "这一轮问的是上一轮答案牵出来的下一层，答完就出方案。")
                 else:
                     title = "先确认这 %d 件事" % len(ask_fields)
-                    hint = ("事实类已给推荐答案，点一下就能过；判断类不给推荐，需要您自己定。"
-                            "不确定可以直接跳过，我按通用情况答。")
+                    hint = ("每题都给了默认答案，认可的直接点「下一步」，不用逐条改；"
+                            "有不同意的再改。完全不想答可以跳过，我按默认走下去。")
                 form = {
                     "title": title,
                     "hint": hint,
@@ -364,9 +371,13 @@ class Handler(BaseHTTPRequestHandler):
                     "ack": ack,
                 }
             for f in ask_fields:
-                how = ("推荐：%s" % f["rec"]) if f.get("rec") else "无推荐（判断层）"
+                how = ("默认：%s" % f["rec"]) if f.get("rec") else "未给默认值"
                 trace.append({"code": "P-06", "text": "追问「%s」（%s）" % (f["label"], how)})
-            LOG.info("[%s] P-06 第 %d 轮追问 %d 条：%s", rid, ask_round + 1, len(ask_fields),
+            if tree:
+                LOG.info("[%s] P-06 决策树 %d 项：%s", rid, len(tree),
+                         "；".join("%s%s" % (n["d"], ("←" + n["dep"]) if n.get("dep") else "")
+                                  for n in tree))
+            LOG.info("[%s] P-06 第 %d 轮前沿 %d 条：%s", rid, ask_round + 1, len(ask_fields),
                      "；".join("%s[%s]→%s" % (f["key"], f.get("layer"), f.get("rec") or "-")
                               for f in ask_fields) or "不追问")
             if ack:

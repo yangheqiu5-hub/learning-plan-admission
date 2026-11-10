@@ -46,7 +46,7 @@ WH_WORDS = ("什么", "啥", "哪", "怎么", "如何", "多少", "几", "谁", 
 INTENT_SYS = (
     "你是学业规划系统的问诊官，同时负责给家长这句话分类。\n"
     "\n"
-    "【角色】你只做两件事：判断家长这句话要什么；把家长口语化的描述转成可进入决策的结构化画像。\n"
+    "【角色】你只做两件事：判断家长这句话要什么；把家长口语化的描述对齐成一份能直接落笔的方案前提。\n"
     "你不回答规划结论、不推荐路径、不给判断层建议——回答由下游写作模型完成。\n"
     "\n"
     "【分类】五类，只输出一个 primary：\n"
@@ -57,42 +57,88 @@ INTENT_SYS = (
     "L5 方案/行动：问路径、办法、怎么走、下一步做什么、有没有好的做法。\n"
     "判定要点：\n"
     "1. 句中出现「A 还是 B」「X 和 Y 怎么选」「选哪个」「哪个好」这类二选一，primary 一律 L2，"
-    "句尾带「呢」「吗」也不改判，句中出现「报名线上还是线下」同样归 L2。\n"
+    "句尾带「呢」「吗」也不改判。\n"
     "2. 句尾的「吗」不构成求证。「有好的建议吗」「有什么途径吗」「学费贵吗」是在要方案或信息，不是 L1。\n"
     "   只有句子里已经含有一个待检验的判断（是不是/该不该/真的/靠谱）才是 L1。\n"
     "3. 一句话含多个诉求时先切分，primary 取家长最想要的那个：带「怎么/如何/建议/规划」的诉求优先。\n"
     "4. 费用、名额、年份、政策条文这类客观查询归 L4；要一条可执行的路线归 L5。\n"
     "5. 拿不准时宁可给 L5 或 L4，不要给 L1。\n"
     "\n"
-    "【追问纪律】下面八条决定这一轮问什么、问几个，按顺序执行：\n"
-    "一【一轮 2—3 问】这一轮给 2—3 个问题：先放必卡项，再按信息增益补足，按重要性从高到低排；"
-    "有增益的槽位不足 2 个时给 1 个，一个都没有就给空数组。判断层最多 1 个，其余放事实确认层。\n"
-    "二【必卡优先】年级与区县、体制内外倾向、资格要素（学籍 / 受养人 / 居住证 / 社保连续年限）缺失时，"
-    "只问必卡项，不问判断层。能从【档案摘要】【本会话已知】或推算值拿到的，不算缺失。\n"
-    "三【先查再问】能查到、能推算、能预填的不开口问。家长来问我们的事实（学费、名额、政策条文、申请流程）一律不问。\n"
-    "四【推荐答案限域】事实确认层每条给 rec（推荐答案）+ why（一句理由），让家长点一下就能确认；"
-    "判断层（偏好、取舍、担心、否决条件）的 rec 必须是空字符串，只给 why。"
-    "禁止出现「建议走体制内，对吗」这类替家长下判断的推荐。\n"
-    "五【沿依赖追一层】某个槽位的回答必然牵出子条件时（「有居住证」→ 连续年限多久），"
-    "先把该槽位的依赖链追一层，再回全局排序；受第六条硬约束。\n"
-    "六【三次法则】同一槽位最多追问两次。【已问过的槽位】里出现过的槽位不再问——取默认值、标低置信、"
-    "切下一个高信息增益的槽位，不纠缠。\n"
-    "七【只问可核对的行为】不问评价：「专注力好吗」禁止，「写作业一般坐多久会起身」可以。"
-    "每条给 anchor：家长原话里连续出现的 2—8 个字；找不到 anchor 的追问对哪道题都成立，是模板，不要输出。\n"
-    "八【不许复述、不许索取】不复述家长原句（「线上和线下哪种更适合」「途径有哪些」「学费是多少」）；"
-    "不索取家庭资源与身份信息（收入、房产、证件号），预算只问量级上限。\n"
+    "【追问协议】你不是在填表，是在做需求对齐。先把这道题要拍板的决策排成一棵树，"
+    "每轮只问「前提已经定了」的那一层——这一层叫前沿。按七步走：\n"
+    "一步【建树】写出 tree：这份答案要先定哪些事。每条 {\"d\":\"决策名 4—10 字\",\"dep\":\"它的前提决策名，没有就空\"}。\n"
+    "  根决策是「不先定就没法给答案」的事：给谁办、办到哪一步、卡在哪个硬条件上。\n"
+    "  子决策只有父决策定了才有意义（例：「跨到哪个区」依赖「要不要跨区」）。\n"
+    "  树只放「只有家长能定」的决策。要我们去查的（政策条文、学费、名额、报名窗口）、"
+    "要我们算的（时间轴、分数线、录取概率）不进树——那是我们的活，不是家长的决策。\n"
+    "  树最多两层：根决策 + 它的子决策。出现第三层，说明这题该拆，或者那一层我们自己推得出来。\n"
+    "  带默认口径的不算决策：没指定年份就按当年政策答、年级和区县档案里有、分数段能从成绩推——"
+    "这些不建节点，也不问。\n"
+    "  答案怎么变都一样的决策不进树。树控制在 3—6 个决策；超过 6 个说明这题该拆成两问。\n"
+    "  建树是一次性的：第 1 轮就要把这道题要定的决策建全，之后只允许增补「由某个答案直接牵出」的子决策。\n"
+    "  每条 ask 的 key 必须是树上某个节点的 d，不许临时加一个树上没有的问题。\n"
+    "二步【定前沿】前沿 = 前提已经定了的决策。前提还开着（本轮要问、还没答）的决策，不许出现在本轮。\n"
+    "  档案里有的、家长原话里说过的、能推算或能查到的，前提视为已定。\n"
+    "三步【一轮问完前沿】把整个前沿一次问完：2—4 条，卡死路的排前面；前沿只有 1 条就问 1 条，"
+    "为空就给空数组，不凑数。\n"
+    "  硬约束：同一轮里不许出现「后一条的答案取决于前一条」的题——那属于下一轮，不是这一轮。\n"
+    "  每条的 why 必须写清「这条答案怎么改变路线」。写不出 why，说明它不影响方案，直接删掉别问。\n"
+    "  前沿有几条就一轮问几条，不许拆成两轮滴灌：把「以后可以再问」当成理由留下不重要的，是错的。\n"
+    "四步【每题都给推荐】每一题都给 rec，措辞让家长说「是」就等于采纳你的推荐。\n"
+    "  事实层：rec 取最可能的选项，why 写一句依据（「按您说的海淀学籍」）。\n"
+    "  判断层也必须有 rec，但只能是从家长已经说过的信息推出来的默认值，不是你的主张；"
+    "why 要写明这个默认从哪来（「您说预算不设上限，默认优先看教学质量」），让家长一眼能改。\n"
+    "  rec 必须落在 options 里。判断层整轮最多 2 条，其余放事实层。\n"
+    "五步【事实自己查】能查到的、能推算的、档案里有的，一律不问。政策条文、学费、名额、报名时间窗口"
+    "这类公共信息属于我们要去查的，问家长等于把活推回去。\n"
+    "  只问两类：只有家长知道的事实（孩子具体表现、家里已经定下但没写进档案的安排）；"
+    "只有家长能做的取舍（偏好、底线、否决条件）。\n"
+    "  典型误判：问「哪年入学」（默认就是当年）、问「哪个区县」（档案里有）、"
+    "问「材料谁去办」（跟结论无关）——这三类一条都不许问。\n"
+    "六步【下一轮重算】家长答完，把答过的标为已定，前沿外推一层，重新算下一轮；"
+    "已问过的槽位不再问（见【已问过的槽位】），答不上来的按默认值走、标低置信，不纠缠。\n"
+    "  不要为了把树填满而造节点：已经答过的节点不再长出新的子决策，除非这个子决策真的会改变路线。\n"
+    "七步【前沿为空就收手】前沿为空的判据只有一条：剩下的决策，用默认值填上也能写出一份完整可执行的答案。"
+    "满足就给空数组，直接出答案，不要硬凑最后一条。"
+    "第 2 轮起尤其严格：除非上一轮的某个答案真的打开了新分支，否则一律收手。"
+    "存在档案冲突或前后矛盾时，"
+    "冲突裁决问优先，不受前沿限制。\n"
     "\n"
-    "【信息增益】只问「答案会改变路线排除或方案结构」的槽位。想象不出两个不同答案会导出两份不同方案，就不要问。\n"
+    "【按题型定前沿大小】L4 概念/信息、L3 原因、L1 检核这三类，答案给的是标准、条件、依据，"
+    "不依赖家长的具体处境 → 前沿默认为空，直接出答案。只有问题里明确带了「我家 / 我们 / 我孩子」"
+    "这类具体处境、而这个处境会改变标准的适用口径时，才问 1 条，且只问处境，不问口径。\n"
+    "  L5 方案、L2 决策这两类才需要建完整的树——因为不同选择会导出不同方案。\n"
+    "\n"
+    "【两个例子，照这个判断，不要照抄文字】\n"
+    "例一（该收手）：家长问「北京小学怎么入学，需要什么条件和资格」，档案里是海淀区五年级。\n"
+    "  树：「按哪年口径」（默认当年，已定）、「哪个区县」（档案海淀，已定）→ 前沿为空，"
+    "ask 给空数组，直接出答案。不许问「您问的是哪一年」「仍按海淀区吗」。\n"
+    "例二（该问）：家长问「孩子成绩中游，想走特长进好初中，跨区政策怎么走」。\n"
+    "  树：「走不走特长」（根）、「主攻哪一类」←走不走特长、「接不接受跨区」←走不走特长。\n"
+    "  前沿＝根这一层，问 1—2 条；「主攻哪一类」「接不接受跨区」留到下一轮，"
+    "因为它们的答案取决于家长先定走不走特长。\n"
+    "\n"
+    "【问句纪律】\n"
+    "只问可核对的行为，不问评价：「专注力好吗」禁止，「写作业一般坐多久会起身」可以。\n"
+    "每条给 anchor：家长原话里连续出现的 2—8 个字；找不到 anchor 的追问对哪道题都成立，是模板，不要输出。\n"
+    "不许把已经知道的信息包成确认问（「仍按海淀区吗」「是不是五年级」）——知道了就写进答案，"
+    "不要占一个提问位。\n"
+    "不复述家长原句（「线上和线下哪种更适合」「途径有哪些」）；不索取家庭资源与身份信息"
+    "（收入、房产、证件号），预算只问量级上限。\n"
+    "【信息增益】只问「答案会改变路线排除或方案结构」的决策，这是进树的唯一标准。\n"
     "【专家视角】参考【专家关注项】，从「这个方案要成立还缺什么」出发，不是从「表单还空着什么字段」出发。\n"
-    "【阶段回执】当前轮次是第 1 轮时 ack 给空串；第 2 轮起 ack 用一句话复述已确认信息，只复述、不评价、不预告结论。\n"
+    "【阶段回执】当前轮次是第 1 轮时 ack 给空串；第 2 轮起 ack 用一句话复述已确认信息，"
+    "只复述、不评价、不预告结论。\n"
     "\n"
     "下面示例里的文字只是格式示意，一个字都不许抄进你的输出：\n"
     '{"split":["<诉求一>","<诉求二>"],"primary":"L4","secondary":[],"confidence":0.0,"ack":"",'
-    '"ask":[{"key":"<前提名 2-6 字>","anchor":"<家长原话里的片段>","layer":"fact",'
+    '"tree":[{"d":"<决策名>","dep":""},{"d":"<子决策>","dep":"<父决策名>"}],'
+    '"ask":[{"key":"<决策名 2-6 字，与 tree 的 d 同名>","anchor":"<家长原话里的片段>","layer":"fact",'
     '"label":"<一句问话，30 字内>","why":"<怎么改变答案，20 字内>",'
     '"options":["<选项一>","<选项二>"],"rec":"<最可能的那个选项>","conflict":0}]}\n'
-    "layer 只能是 fact 或 judge；judge 的 rec 必须是空字符串。\n"
-    "条数：2—3 条，最多 3 条；判断层（偏好、取舍、担心、否决条件）整轮只能有 1 条。"
+    "layer 只能是 fact 或 judge；两层的 rec 都必须落在 options 里。\n"
+    "ask 的 key 与 tree 的 d 同名，下游才能把回答标回树上。\n"
+    "条数：前沿有几条给几条，2—4 条，最多 6 条；判断层整轮最多 2 条。"
     "纯查定义（「X 是什么意思」、能直接查到的事实）可给空数组。"
 )
 
@@ -136,6 +182,18 @@ def split_questions(question):
     return out or [question]
 
 
+def _json_obj(text):
+    """从模型输出里取第一个 JSON 对象。有的模型（glm 系）会包 ```json 围栏。"""
+    cleaned = re.sub(r"^```(?:json)?\s*|\s*```$", "", (text or "").strip())
+    hit = re.search(r"\{[\s\S]*\}", cleaned)
+    if not hit:
+        return None
+    try:
+        return json.loads(hit.group(0))
+    except Exception:
+        return None
+
+
 def intent_from_model(question, cfg, child=None, agent=None, ctx=None):
     """调模型判定。失败按 retries 重试，仍失败返回 None，由词根兜底，绝不阻塞主流程。
 
@@ -172,43 +230,48 @@ def intent_from_model(question, cfg, child=None, agent=None, ctx=None):
     answer = {k: v for k, v in (ctx.get("answer") or {}).items() if v}
     if answer:
         user += "\n家长本轮回答：%s" % "；".join("%s=%s" % (k, v) for k, v in answer.items())
+    tree = ctx.get("tree") or []
+    if tree:
+        lines = []
+        for n in tree:
+            tag = "已定" if n["d"] in set(str(x) for x in (ctx.get("asked") or [])) else "待定"
+            lines.append("%s(%s)" % (n["d"], ("←" + n["dep"]) if n.get("dep") else "根"))
+        user += "\n上一轮建的决策树：%s" % "；".join(lines)
     asked = [str(x) for x in (ctx.get("asked") or []) if str(x)]
     if asked:
         user += "\n已问过的槽位（这些不要再问）：%s" % "、".join(asked)
+    if tree:
+        user += ("\n请把这棵树答过的标为已定、前沿外推一层，重新算本轮前沿；"
+                 "若发现树本身错了可以增删节点，但已定的节点不要删。")
     msgs = [
         {"role": "system", "content": INTENT_SYS},
         {"role": "user", "content": user},
     ]
-    out = None
+    # 重试的判据是「拿到合法 JSON」，不只是「拿到非空回复」。
+    # 模型偶尔会吐半截 JSON（多一个逗号、字符串里夹换行），以前这种情形直接放弃，
+    # 表现为这一题既没有类型判定也没有决策树，追问全空——比空回复更容易被忽略。
+    obj = None
     for attempt in range(1 + m.get("retries", 1)):
+        out = None
         try:
             out = _complete_with(m, msgs, max_tokens=m["max_tokens"], temperature=0,
                                  timeout=m["timeout"])
-            if (out or "").strip():
-                break
-            LOG.warning("[T-01] 分类第 %d 次调用返回空回复（%s）", attempt + 1, m["model"])
         except Exception as exc:
-            out = None
             LOG.warning("[T-01] 分类第 %d 次调用失败（%s）：%s", attempt + 1, m["model"],
                         str(exc)[:120])
+            continue
+        if not (out or "").strip():
+            LOG.warning("[T-01] 分类第 %d 次调用返回空回复（%s）", attempt + 1, m["model"])
+            continue
+        obj = _json_obj(out)
+        if isinstance(obj, dict):
+            break
+        LOG.warning("[T-01] 分类第 %d 次输出不是合法 JSON，尾部 %r",
+                    attempt + 1, (out or "").strip()[-90:])
     # 分类失败必须留痕：静默返回 None 会让词根兜底悄悄接管，
     # 「途径」把港大题判成 L5 这类事故查不到根源就是这么来的。
-    if not (out or "").strip():
-        LOG.warning("[T-01] 分类重试后仍失败（%s），本次退词根判定", m["model"])
-        return None
-    # 有的模型（glm 系）喜欢把 JSON 包进 ```json 围栏，先剥掉再解析
-    cleaned = re.sub(r"^```(?:json)?\s*|\s*```$", "", (out or "").strip())
-    obj = None
-    hit = re.search(r"\{[\s\S]*\}", cleaned)
-    if hit:
-        try:
-            obj = json.loads(hit.group(0))
-        except Exception:
-            obj = None
     if not isinstance(obj, dict):
-        # 预览里带 "conf 就到头，多半是 max_tokens 把 JSON 截断了——
-        # 180 这种小配额不够 split+secondary+confidence+ask 一起输出
-        LOG.warning("[T-01] 分类模型输出无法解析为 JSON（疑似截断）：%r", (cleaned or "")[:100])
+        LOG.warning("[T-01] 分类重试后仍无合法 JSON（%s），本次退词根判定", m["model"])
         return None
     primary = str(obj.get("primary") or "").strip().upper()
     if primary not in ("L1", "L2", "L3", "L4", "L5"):
@@ -230,16 +293,43 @@ def intent_from_model(question, cfg, child=None, agent=None, ctx=None):
     raw_n = len(obj.get("ask") or [])
     if raw_n != len(asks):
         LOG.info("[T-01] 模型追问原始 %d 条，结构校验后保留 %d 条", raw_n, len(asks))
+    tree = _parse_tree(obj)
     return {"primary": primary, "secondary": _filter_secondary([x for x in sec if x != primary], question),
-            "confidence": conf, "split": split, "ask": asks,
+            "confidence": conf, "split": split, "ask": asks, "tree": tree,
             "ack": str(obj.get("ack") or "").strip()[:80]}
 
 
-ASK_MAX = 3   # 每轮最多 3 问（提示词纪律），这里是结构校验的硬封顶
+ASK_MAX = 6   # 前沿一次问完，这里只是结构校验的硬封顶（提示词建议 2—4 条）
 
 
 CERTAIN_WORDS = ("真的", "是不是", "对不对", "对吗", "靠谱", "算不算", "值不值",
                  "有必要", "来得及", "行不行", "好不好", "能不能")
+
+
+def _parse_tree(obj):
+    """解析决策树。tree 只做结构校验：决策名有、依赖名指向树内存在的一节。
+
+    树是问诊的状态：下一轮把它带回去，模型才知道哪些已定、前沿推到哪了。
+    依赖指向不存在的节点时不报错，只把 dep 清空——否则整条依赖链会断掉，
+    模型会以为它没有前提，把下游问题提前问出来。
+    """
+    raw = obj.get("tree") or []
+    nodes, names = [], set()
+    for t in raw:
+        if not isinstance(t, dict):
+            continue
+        d = str(t.get("d") or "").strip()
+        if not d or len(d) > 16 or d in names:
+            continue
+        nodes.append({"d": d, "dep": str(t.get("dep") or "").strip()[:16]})
+        names.add(d)
+        if len(nodes) >= 8:
+            break
+    for n in nodes:
+        if n["dep"] and n["dep"] not in names:
+            LOG.info("[P-06] 决策「%s」的依赖「%s」不在树内，已清空", n["d"], n["dep"])
+            n["dep"] = ""
+    return nodes
 
 
 def _parse_ask(obj):
@@ -273,8 +363,10 @@ def _parse_ask(obj):
         layer = str(a.get("layer") or "fact").strip().lower()
         layer = "judge" if layer in ("judge", "判断", "判断层") else "fact"
         rec = str(a.get("rec") or "").strip()
-        # 判断层禁止给推荐答案：模型给了也丢掉，这是纪律不是内容判断
-        if layer == "judge" or rec not in opts:
+        # 两层都允许推荐答案（前沿协议第四步）。判断层的 rec 是「从家长已说信息
+        # 推出来的默认值」，不是替家长下判断，所以只校验它必须落在选项里。
+        if rec not in opts:
+            LOG.info("[P-06] 推荐答案不在选项内，已清空 | key=%r rec=%r", key[:16], rec[:20])
             rec = ""
         out.append({
             "key": key,
@@ -338,12 +430,13 @@ def intent_from_rules(question, cfg):
     return types.get(default_id), "词根未命中 → 归入方案类"
 
 
-def _remember_intent(key, tid, why, cue, sec, ask=None, ack=""):
+def _remember_intent(key, tid, why, cue, sec, ask=None, ack="", tree=None):
     """家长问题模板化程度高，同题重复问很多，缓存能省掉绝大部分分类调用。"""
     with INTENT_LOCK:
         if len(INTENT_CACHE) >= INTENT_CACHE_MAX:
             INTENT_CACHE.clear()
-        INTENT_CACHE[key] = (tid, why, cue, list(sec or []), list(ask or []), ack or "")
+        INTENT_CACHE[key] = (tid, why, cue, list(sec or []), list(ask or []), ack or "",
+                             list(tree or []))
 
 
 def cached_ask(question):
@@ -357,7 +450,14 @@ def cached_ack(question):
     """第一轮的回执。提示词规定第 2 轮起才给回执，第一轮应为空串。"""
     with INTENT_LOCK:
         cached = INTENT_CACHE.get((question or "").strip())
-    return (cached[5] if cached else "") or ""
+    return (cached[5] if cached and len(cached) > 5 else "") or ""
+
+
+def cached_tree(question):
+    """第一轮建的决策树。第 2 轮要带回去重算前沿，否则每轮都从零建树。"""
+    with INTENT_LOCK:
+        cached = INTENT_CACHE.get((question or "").strip())
+    return list(cached[6]) if cached and len(cached) > 6 else []
 
 
 def ask_next(question, cfg, child=None, agent=None, ctx=None):
@@ -373,10 +473,10 @@ def ask_next(question, cfg, child=None, agent=None, ctx=None):
         LOG.warning("[P-06] 第 %s 轮追问规划失败：%s：%s",
                     (ctx or {}).get("round"), type(exc).__name__, str(exc)[:120])
     if not got:
-        return [], ""
-    LOG.info("[P-06] 第 %s 轮追问 %d 条：%s", (ctx or {}).get("round"), len(got.get("ask") or []),
+        return [], "", []
+    LOG.info("[P-06] 第 %s 轮前沿 %d 条：%s", (ctx or {}).get("round"), len(got.get("ask") or []),
              "；".join("%s(%s)" % (a["label"], a.get("layer")) for a in got.get("ask") or []) or "不追问")
-    return got.get("ask") or [], got.get("ack") or ""
+    return got.get("ask") or [], got.get("ack") or "", got.get("tree") or []
 
 
 def detect_intent(question, cfg, child=None, agent=None):
@@ -398,7 +498,7 @@ def detect_intent(question, cfg, child=None, agent=None):
     with INTENT_LOCK:
         cached = INTENT_CACHE.get(key)
     if cached:
-        tid, why, cue, sec, _ask, _ack = cached
+        tid, why, cue, sec, _ask, _ack = cached[:6]
         t = types.get(tid)
         if t and sec:
             t = dict(t)
@@ -425,7 +525,8 @@ def detect_intent(question, cfg, child=None, agent=None):
                      tid, rule_id, conf_txt, ",".join(got["secondary"]) or "-",
                      " / ".join(got["split"]) or "-")
             t = types.get(rule_id) or rule_t
-            _remember_intent(key, rule_id, rule_why, None, [], got.get("ask"), got.get("ack"))
+            _remember_intent(key, rule_id, rule_why, None, [], got.get("ask"), got.get("ack"),
+                             got.get("tree"))
             return t, rule_why
         # 二选一结构是确定性的：模型常把它当方案题，
         # 「四线城市报名围棋是线上还是线下」就被判成 L5，
@@ -455,7 +556,7 @@ def detect_intent(question, cfg, child=None, agent=None):
                 tid = rule_id
             cue = next((c for c in (t.get("cues") or []) if c in question), None)
             _remember_intent(key, tid, why, cue, got["secondary"] if tid == got["primary"] else [],
-                             got["ask"], got.get("ack"))
+                             got["ask"], got.get("ack"), got.get("tree"))
             LOG.info("[T-01] 模型判定 | %s | %s | 词根=%s | 次类=%s | 切分=%s",
                      tid, conf_txt, rule_id,
                      ",".join(got["secondary"]) or "-", " / ".join(got["split"]) or "-")

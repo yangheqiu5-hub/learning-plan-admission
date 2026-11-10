@@ -218,16 +218,22 @@ def profile_line(child):
 
 
 def expert_line(agent):
-    """专家必填槽位不再硬下发表单：含义交给模型，值不值得问由它按原则八判断。"""
+    """本领域常见关注面。
+
+    它只是帮模型建树时知道这个领域通常卡在哪，**不是必问清单**。
+    早先的写法是「专家关注项：target_year（您关心的是哪一年的入学）」，模型会
+    原样当成待填字段问出来，于是政策题第一问永远是「哪年入学」、学科题永远是
+    「具体表现 / 持续多久」——和「建树再定前沿」是两套来源，必然打架。
+    """
     slots = (agent or {}).get("slots") or []
     lines = []
     for s in slots:
         if not s.get("key"):
             continue
-        line = "%s（%s%s）" % (s["key"], s.get("label") or "",
-                              "，必填" if s.get("required") else "")
-        opts = s.get("options") or []
-        if opts:
-            line += " 可选：" + "/".join(str(o) for o in opts[:5])
-        lines.append(line)
-    return "专家关注项：%s" % "；".join(lines) if lines else ""
+        # 只给「关心什么」，不给「必填」和选项菜单：给了就变回表单，
+        # 模型会照着菜单问「2026 还是 2027 年入学」。
+        lines.append("%s（%s）" % (s["key"], s.get("label") or ""))
+    if not lines:
+        return ""
+    return ("本领域常见关注面（不是必问清单，只有它真的会改变答案时才进决策树；"
+            "能按默认口径填的、档案里有的，一律不问）：%s" % "；".join(lines))

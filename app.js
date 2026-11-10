@@ -793,11 +793,12 @@ function openSheet(m) {
   const touched = {};
   sheetState = { m: m, picked: picked, touched: touched };
 
-  // 只有事实层带推荐答案并默认采纳；判断层不给推荐，必须家长自己定
+  // 每题都有默认答案，一律预选：家长认可就一路「下一步」，不同意的再改。
+  // 判断层的默认值是从已经说过的信息推出来的，不是替家长做决定，所以也预选。
   (f.fields || []).forEach(fd => { if (fd.rec) picked[fd.key] = fd.rec; });
   const roundNote = f.round > 1
-    ? '第 ' + f.round + ' 轮追问（最多 3 轮）：只问会改变结论的部分，答完就出方案'
-    : '每轮最多 3 问，事实类带推荐、判断类不给推荐；也可以直接跳过，按通用情况作答';
+    ? '第 ' + f.round + ' 轮（最多 3 轮）：问的是上一轮答案牵出来的下一层，答完就出方案'
+    : '这 ' + (f.fields || []).length + ' 件事是现在就能定的全部；每题都有默认答案，认可就点「下一步」';
 
   $('#sheet').innerHTML =
     '<h4>' + esc(f.title) + '</h4>'
@@ -806,13 +807,15 @@ function openSheet(m) {
     + '<div class="parallel-note"><span class="dot"></span>' + esc(roundNote) + '</div>'
     + (f.fields || []).map(fd => '<div class="f" data-key="' + esc(fd.key) + '">'
       + '<label>' + esc(fd.label)
-      + (fd.layer === 'judge' ? '<i class="rec">需要您定</i>' : '') + '</label>'
+      + (fd.rec ? '<i class="rec">' + (fd.layer === 'judge' ? '默认' : '推荐') + '</i>'
+                : (fd.layer === 'judge' ? '<i class="rec">需要您定</i>' : '')) + '</label>'
       + (fd.why ? '<p class="why">' + esc(fd.why) + '</p>' : '')
       + (fd.type === 'text'
         ? '<input type="text" placeholder="' + esc(fd.placeholder || '') + '">'
         : '<div class="opts">'
           + (fd.options || []).map(o => '<button class="opt' + (o === fd.rec ? ' on' : '') + '" data-v="' + esc(o) + '">'
-            + esc(o) + (o === fd.rec ? '<i class="rec">推荐</i>' : '') + '</button>').join('')
+            + esc(o) + (o === fd.rec ? '<i class="rec">' + (fd.layer === 'judge' ? '默认' : '推荐') + '</i>' : '')
+            + '</button>').join('')
           + '<button class="opt" data-v="">还不确定</button>'
           + '</div>')
       + '</div>').join('')

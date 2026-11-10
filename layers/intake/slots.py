@@ -155,10 +155,38 @@ def _apply_conflict(field, answer, question, child, slots, ctx, trace):
         trace.append({"code": "S-05", "text": "冲突未裁决：%s 两种取值都保留，回答需分别说明" % label})
 
 
-ASK_TOTAL_MAX = 3  # 每轮追问条数硬上限：提示词要求在信息增益够时给 2—3 问
+ASK_TOTAL_MAX = 6  # 每轮追问条数硬上限：一轮问完整个前沿，提示词建议 2—4 条
 
 
-def plan_clarify(intent, question, child, answered=None, llm_ask=None, ask_round=0):
+def frontier_only(fields, tree, answered):
+    """按决策树剪一遍本轮追问：前提还没定的，一律推到下一轮。
+
+    这条不交给提示词。依赖顺序是结构问题，模型天生爱按「这个话题接下来还想知道什么」
+    往下问，实测会把「要不要跨区」和它的父节点「锁定哪所学校」放进同一轮——
+    家长还没说锁哪所学校，问要不要跨区就是在猜。
+
+    判定：某条的 tree.dep 不在「已定」里 → 本轮不问。已定 = 以前答过的（answered）
+    或家长原话/档案里给过的（answered 里同样有）；同一轮里排在前面的那条不算已定，
+    所以父子同轮时子会被推走。
+    """
+    dep = {n["d"]: n["dep"] for n in (tree or []) if n.get("d")}
+    if not dep:
+        return fields
+    for f in fields:
+        if f["key"] not in dep:
+            LOG.info("[P-06] 追问「%s」不在决策树上（模型临时加的，已保留但留痕）", f["key"])
+    settled = set(str(x) for x in (answered or ()))
+    kept = []
+    for f in fields:
+        d = dep.get(f["key"])
+        if d and d not in settled:
+            LOG.info("[P-06] 推到下一轮：「%s」的前提「%s」还没定", f["key"], d)
+            continue
+        kept.append(f)
+    return kept
+
+
+def plan_clarify(intent, question, child, answered=None, llm_ask=None, ask_round=0, tree=None):
     """生成本轮追问。问什么、问几个、要不要推荐答案，全部由提示词决定。
 
     代码只做三件与内容无关的事：
@@ -183,6 +211,7 @@ def plan_clarify(intent, question, child, answered=None, llm_ask=None, ask_round
         fields.append(a)
         used.add(key)
 
+    fields = frontier_only(fields, tree, answered or ())
     if fields:
         return fields
 
