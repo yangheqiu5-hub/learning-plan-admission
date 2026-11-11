@@ -20,7 +20,6 @@ import threading
 import webbrowser
 import urllib.error
 import urllib.request
-from concurrent.futures import ThreadPoolExecutor
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 
 import qclog
@@ -36,11 +35,10 @@ from layers.compose.mock import mock_answer
 from layers.compose.prompt import build_messages
 from layers.compose.report import build_report
 from layers.dispatch import route_agent
-from layers.intake.intent import (ask_next, cached_ack, cached_ask, cached_tree, detect_intent,
-                                  intent_postcheck)
+from layers.intake.intent import ask_next, detect_intent, intent_postcheck
 from layers.intake.slots import _apply_conflict, judge_slots, plan_clarify
-from layers.rag import (DISCLAIMER_TEXT, disclaimer_for, rag_search, thread_bound,
-                        validity_gate)
+from layers.rag import (DISCLAIMER_TEXT, cached_evidence, disclaimer_for, put_evidence,
+                        rag_search, validity_gate)
 
 LOG = qclog.get("app")
 
@@ -224,28 +222,68 @@ class Handler(BaseHTTPRequestHandler):
             trace = [{"code": "R-01", "text": "路由「%s」→ %s（%s）" % (agent["name"], how, why)}]
             LOG.info("[%s] R-01 路由 → %s | 方式=%s | %s | %.2fs", rid, agent["name"], how, why, time.time() - t)
 
-            # 类型判定与知识检索互不依赖，并行发出：分类多花的 1.5 秒被检索时间吸收，
-            # 首字延迟不增加。判定用的小模型和生成用的主模型是两条独立调用，互不阻塞。
-            t_par = time.time()
-            pool = ThreadPoolExecutor(max_workers=2)
-            fut_intent = pool.submit(thread_bound(rid, detect_intent), question, cfg, child, agent)
-            fut_rag = pool.submit(thread_bound(rid, rag_search), question, cfg, rid)
-            try:
-                intent, intent_why = fut_intent.result()
-            except Exception as exc:
-                LOG.warning("[%s] T-00 判定异常：%s", rid, exc)
-                intent, intent_why = None, "判定异常（%s）" % type(exc).__name__
-            trace.append({"code": "T-00", "text": "问题类型：%s（%s）" % (
-                intent["name"] if intent else "未启用", intent_why)})
-            LOG.info("[%s] T-00 类型 | %s | %s | %.2fs", rid, (intent or {}).get("name", "未启用"),
-                     intent_why, time.time() - t_par)
+            # 检索先行：类型判定与追问共用同一份资料，不能再并行发出。
+            # 追问轮次等参数只依赖请求体，先算好才能决定复用还是重新检索。
+            extra = data.get("extra_slots") or {}
+            ask_round = max(0, int(data.get("ask_round") or 0))
+            force_answer = bool(data.get("force_answer"))
+            sess_ctx = data.get("session_slots") or {}
+            answered = set(extra) | set(k for k, v in sess_ctx.items() if v)
+            ask_cfg = (cfg.get("intent") or {}).get("ask_rounds") or {}
+            max_rounds = max(0, int(ask_cfg.get("max") if ask_cfg.get("max") is not None else 2))
+            qid = (data.get("qid") or "").strip()
+
+            t = time.time()
+            if ask_round > 0:
+                evidence, ev_src = cached_evidence(qid)
+                if evidence is None:
+                    LOG.warning("[%s] E-04 按 qid 复用检索结果未命中（服务重启或多实例），重新检索", rid)
+                    evidence, ev_src = rag_search(question, cfg, rid)
+                    put_evidence(qid, evidence, ev_src)
+                else:
+                    LOG.info("[%s] E-04 检索结果按 qid 复用（第 %d 轮，不重复检索）", rid, ask_round + 1)
+            else:
+                evidence, ev_src = rag_search(question, cfg, rid)
+                put_evidence(qid, evidence, ev_src)
+            trace.append({"code": "E-04", "text": "检索命中 %d 段（%s）" % (len(evidence), "本地 RAG" if ev_src == "rag" else "模拟知识库")})
+            LOG.info("[%s] E-04 检索 | 来源=%s | 命中=%d 段 | 耗时=%.2fs", rid, ev_src, len(evidence), time.time() - t)
+            for e in evidence:
+                LOG.info("[%s]   #%d %s | 年份=%s | %d字 | %s | %s",
+                         rid, e.get("id"), qclog.brief(e.get("title"), 40),
+                         e.get("year") or "未标注", len(e.get("content") or ""),
+                         qclog.brief(e.get("source"), 30) or "-",
+                         qclog.brief(e.get("content"), 50))
+
+            # 降级到内置示例资料时不喂判定模型：假资料会诱导它编造分档与年份。
+            brief_cfg = (cfg.get("intent") or {}).get("evidence_for_ask") or {}
+            evidence_for_ask = evidence if (ev_src == "rag" and brief_cfg.get("enabled", True)) else []
+            LOG.info("[%s] P-06 资料驱动 | %s", rid,
+                     ("注入 %d 段真实检索资料" % len(evidence_for_ask)) if evidence_for_ask
+                     else "开关关闭 / 检索降级 / 无资料，追问按原提示词收手")
+
+            gate = validity_gate(question, evidence)
+            gate_text = {
+                "blocked": "目标年份 %s 晚于资料最新年份 %s → 触发降级" % (gate.get("target"), gate.get("newest")),
+                "partial": "目标 %s 年，资料最新 %s 年 → 部分覆盖" % (gate.get("target"), gate.get("newest")),
+                "pass": "目标年份命中资料年份 → 通过",
+                "unknown": "资料未标注年份 → 无法校验",
+                "no-target": "问题未指定目标年份 → 以最新资料作答",
+                "skip": "非政策类问题 → 不启用时效校验",
+            }.get(gate.get("status"), "")
+            trace.append({"code": "V-03", "text": "时效校验：%s" % gate_text})
+            LOG.info("[%s] V-03 时效 | 状态=%s | 目标年份=%s | 资料年份=%s | %s",
+                     rid, gate.get("status"), gate.get("target") or "-",
+                     gate.get("years") or "-", gate_text)
+
+            kind = disclaimer_for(question, agent)
+            trace.append({"code": "D-05", "text": "免责分级：%s" % {"MEDICAL": "健康类（转介 + 观察阈值）", "POLICY": "政策类（来源 + 启用年份）", "GENERAL": "一般建议"}[kind]})
+            LOG.info("[%s] D-05 免责分级=%s", rid, kind)
 
             t = time.time()
             slots, missing, slot_trace, ctx = judge_slots(agent, question, child, cfg)
             trace.extend(slot_trace)
             # 本会话前面几轮说过的信息：只作上下文，不回写档案。
             # 它比档案新——同一会话里家长刚说过的话，要压过档案里的旧值。
-            sess_ctx = data.get("session_slots") or {}
             for k, v in sess_ctx.items():
                 # _ 开头是问诊内部状态（决策树），不是家长说过的信息，不进槽位
                 if not (k and v) or k.startswith("_"):
@@ -262,22 +300,33 @@ class Handler(BaseHTTPRequestHandler):
                      rid, len(slots), json.dumps(slots, ensure_ascii=False) if slots else "-",
                      len(missing), ",".join(s["key"] for s in missing) or "-", time.time() - t)
 
-            extra = data.get("extra_slots") or {}
-            ask_round = max(0, int(data.get("ask_round") or 0))
-            # 重试回答：已经答完的追问不再问一遍，强行进入作答
-            force_answer = bool(data.get("force_answer"))
-            # 本会话已答过的（含上一轮追问），不再问第二遍
-            answered = set(extra) | set(k for k, v in sess_ctx.items() if v)
-            ask_cfg = (cfg.get("intent") or {}).get("ask_rounds") or {}
-            max_rounds = max(0, int(ask_cfg.get("max") if ask_cfg.get("max") is not None else 2))
-            # 第一轮用判定阶段一起算好的追问（不额外调用）；第二轮起重新问一次模型，
+            # 追问参数已在检索前置段算好（extra / ask_round / answered / max_rounds）。
+            # 第一轮把类型与追问合并成一次模型调用；第二轮起重新问一次模型，
+            t_par = time.time()
+            got_out = {}
+
+            def _detect(*args, **kwargs):
+                # 旧并行版在 future.result() 上兜异常；改串行后要在这里接住，
+                # 否则一次判定异常会把整次 prepare 打成 500。
+                try:
+                    return detect_intent(*args, **kwargs)
+                except Exception as exc:
+                    LOG.warning("[%s] T-00 判定异常：%s", rid, exc)
+                    return None, "判定异常（%s）" % type(exc).__name__
+
             # 把轮次、已问槽位、本轮回答一起带过去，否则模型会把第一轮的问句再弹一遍。
             ack, tree = "", []
             if force_answer or ask_round >= max_rounds:
-                # 重试回答 / 已到轮次上限：不再规划新一轮，省掉一次 8—17s 的判定调用
+                # 重试回答 / 已到轮次上限：只取类型、不再规划新一轮
+                intent, intent_why = _detect(question, cfg, child, agent)
                 llm_ask = []
             elif ask_round <= 0:
-                llm_ask, ack, tree = cached_ask(question), cached_ack(question), cached_tree(question)
+                intent, intent_why = _detect(question, cfg, child, agent,
+                                                  evidence=evidence_for_ask, got_out=got_out)
+                llm_ask = got_out.get("ask") or []
+                ack = got_out.get("ack") or ""
+                tree = got_out.get("tree") or []
+                intent, intent_why = _detect(question, cfg, child, agent)
             else:
                 llm_ask, ack, tree = ask_next(question, cfg, child, agent, ctx={
                     "round": ask_round + 1,
@@ -285,7 +334,12 @@ class Handler(BaseHTTPRequestHandler):
                     "known": sess_ctx,
                     "answer": extra,
                     "tree": sess_ctx.get("_tree") or [],
-                })
+                }, evidence=evidence_for_ask)
+            trace.append({"code": "T-00", "text": "问题类型：%s（%s）" % (
+                intent["name"] if intent else "未启用", intent_why)})
+            LOG.info("[%s] T-00 类型 | %s | %s | %.2fs", rid, (intent or {}).get("name", "未启用"),
+                     intent_why, time.time() - t_par)
+
             ask_fields = plan_clarify(intent, question, child, answered=answered,
                                       llm_ask=llm_ask, ask_round=ask_round, tree=tree)
             # 树是问诊的状态机：这一轮算出的树要带回下一轮，否则每轮都从零建树，
@@ -318,40 +372,7 @@ class Handler(BaseHTTPRequestHandler):
                          rid, filled, json.dumps(extra, ensure_ascii=False),
                          ask_round, max_rounds, len(ask_fields))
 
-            t = time.time()
-            try:
-                evidence, ev_src = fut_rag.result()
-            except Exception as exc:
-                LOG.warning("[%s] E-04 检索异常：%s", rid, exc)
-                evidence, ev_src = [], "retrieval-failed"
-            finally:
-                pool.shutdown(wait=False)
-            trace.append({"code": "E-04", "text": "检索命中 %d 段（%s）" % (len(evidence), "本地 RAG" if ev_src == "rag" else "模拟知识库")})
-            LOG.info("[%s] E-04 检索 | 来源=%s | 命中=%d 段 | 耗时=%.2fs", rid, ev_src, len(evidence), time.time() - t)
-            for e in evidence:
-                LOG.info("[%s]   #%d %s | 年份=%s | %d字 | %s | %s",
-                         rid, e.get("id"), qclog.brief(e.get("title"), 40),
-                         e.get("year") or "未标注", len(e.get("content") or ""),
-                         qclog.brief(e.get("source"), 30) or "-",
-                         qclog.brief(e.get("content"), 50))
-
-            gate = validity_gate(question, evidence)
-            gate_text = {
-                "blocked": "目标年份 %s 晚于资料最新年份 %s → 触发降级" % (gate.get("target"), gate.get("newest")),
-                "partial": "目标 %s 年，资料最新 %s 年 → 部分覆盖" % (gate.get("target"), gate.get("newest")),
-                "pass": "目标年份命中资料年份 → 通过",
-                "unknown": "资料未标注年份 → 无法校验",
-                "no-target": "问题未指定目标年份 → 以最新资料作答",
-                "skip": "非政策类问题 → 不启用时效校验",
-            }.get(gate.get("status"), "")
-            trace.append({"code": "V-03", "text": "时效校验：%s" % gate_text})
-            LOG.info("[%s] V-03 时效 | 状态=%s | 目标年份=%s | 资料年份=%s | %s",
-                     rid, gate.get("status"), gate.get("target") or "-",
-                     gate.get("years") or "-", gate_text)
-
-            kind = disclaimer_for(question, agent)
-            trace.append({"code": "D-05", "text": "免责分级：%s" % {"MEDICAL": "健康类（转介 + 观察阈值）", "POLICY": "政策类（来源 + 启用年份）", "GENERAL": "一般建议"}[kind]})
-            LOG.info("[%s] D-05 免责分级=%s", rid, kind)
+            # 检索、时效闸门与免责分级已在判定之前完成（检索先行）。
 
             form = None
             if ask_fields:
@@ -430,7 +451,8 @@ class Handler(BaseHTTPRequestHandler):
             intent, intent_why = detect_intent(question, cfg, child, agent)
             LOG.info("[%s] T-00 类型（生成侧）| %s | %s", rid,
                      (intent or {}).get("name", "未启用"), intent_why)
-            if llm_ready(cfg):
+            if llm_ready(cfg):  # 生成侧沿用 prepare 写入的类型缓存，不重发判定模型
+
                 messages = build_messages(question, agent, child, slots, evidence, gate, kind, intent)
                 sys_len = sum(len(m.get("content") or "") for m in messages)
                 ev_len = sum(len(e.get("content") or "") for e in evidence)

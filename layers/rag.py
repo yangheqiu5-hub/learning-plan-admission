@@ -1,22 +1,53 @@
 # -*- coding: utf-8 -*-
 """检索与依据链：RAG 桥接调用、离线模拟语料、时效闸门、免责分级。
 
-这一层对上层只暴露三个函数：
+这一层对上层暴露：
     rag_search(question, cfg, rid) -> (evidence, source)
+    put_evidence(qid, evidence, src) / cached_evidence(qid)
     validity_gate(question, evidence) -> gate
     disclaimer_for(question, agent) -> "POLICY" | "MEDICAL" | "GENERAL"
 """
 import json
 import os
 import re
+import threading
 import time
 import urllib.error
 import urllib.request
+from collections import OrderedDict
 from functools import wraps
 
 import qclog
 
 LOG = qclog.get("app")
+
+# 同一问的多轮追问共用 qid（前端把 qid 挂在消息对象上）：检索只跑一次，
+# 后续轮次直接复用，保证两轮追问看到的是同一份资料。只存内存，
+# 不进会话上下文、不进槽位、不写档案；服务重启或多实例丢失时回退重跑。
+_EVIDENCE_CACHE = OrderedDict()
+_EVIDENCE_LOCK = threading.Lock()
+_EVIDENCE_CACHE_MAX = 200
+
+
+def put_evidence(qid, evidence, src):
+    """检索完成后按 qid 存一份，供后续追问轮次复用。"""
+    if not qid:
+        return
+    with _EVIDENCE_LOCK:
+        _EVIDENCE_CACHE[str(qid)] = (list(evidence or []), src)
+        while len(_EVIDENCE_CACHE) > _EVIDENCE_CACHE_MAX:
+            _EVIDENCE_CACHE.popitem(last=False)
+
+
+def cached_evidence(qid):
+    """取同一问上一轮的检索结果；没取到返回 (None, None)，由调用方重跑检索。"""
+    if not qid:
+        return None, None
+    with _EVIDENCE_LOCK:
+        hit = _EVIDENCE_CACHE.get(str(qid))
+    if not hit:
+        return None, None
+    return list(hit[0]), hit[1]
 
 def fill_tpl(obj, q):
     if isinstance(obj, str):

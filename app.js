@@ -49,11 +49,12 @@ function toast(msg) {
   toastTimer = setTimeout(() => t.classList.remove('on'), 2200);
 }
 
-async function api(path, body) {
+async function api(path, body, signal) {
   const res = await fetch(path, {
     method: body ? 'POST' : 'GET',
     headers: { 'Content-Type': 'application/json' },
     body: body ? JSON.stringify(body) : undefined,
+    signal: signal || undefined,
   });
   let data = null;
   try { data = await res.json(); } catch (e) { data = {}; }
@@ -658,9 +659,9 @@ async function runTurn(m, question, extra, keepText, skipForm, touched, retry) {
       qid: qid, question: question, profile: S.profile,
       extra_slots: extra || {}, session_slots: (curConv() || {}).ctx || {},
       ask_round: askRound, force_answer: !!retry,
-    });
+    }, ctrl.signal);
   } catch (err) {
-    if (m._turn !== turn) return;
+    if (m._turn !== turn || err.name === 'AbortError') return;
     m.thinking = false; m.streaming = false; m.done = true;
     m.text = '**没能开始这次咨询**：' + err.message;
     patchAi(m); S.streaming = false; setBusy(false);

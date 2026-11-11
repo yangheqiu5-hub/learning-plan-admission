@@ -1,8 +1,8 @@
 # -*- coding: utf-8 -*-
 """问诊 · 意图判定与回答骨架。
 
-四层判定：切分 → 模型 → 词根 → 默认。模型判定与检索并行发出，
-词根只在模型不可用时兜底，并作为对照写日志。
+四层判定：切分 → 模型 → 词根 → 默认。检索先行，判定模型拿裁剪后的
+检索资料一次产出类型 + 追问 + 决策树；词根只在模型不可用时兜底。
 回答骨架（sections / rules / 字数配额）也在这里拼成提示词片段。
 """
 import json
@@ -69,8 +69,9 @@ INTENT_SYS = (
     "一步【建树】写出 tree：这份答案要先定哪些事。每条 {\"d\":\"决策名 4—10 字\",\"dep\":\"它的前提决策名，没有就空\"}。\n"
     "  根决策是「不先定就没法给答案」的事：给谁办、办到哪一步、卡在哪个硬条件上。\n"
     "  子决策只有父决策定了才有意义（例：「跨到哪个区」依赖「要不要跨区」）。\n"
-    "  树只放「只有家长能定」的决策。要我们去查的（政策条文、学费、名额、报名窗口）、"
-    "要我们算的（时间轴、分数线、录取概率）不进树——那是我们的活，不是家长的决策。\n"
+    "  树只放「只有家长能定」的决策；要我们算的（时间轴、分数线、录取概率）不进树。\n"
+    "  检索资料里查到的条件、分档、年份是建树与定推荐答案的依据，据此把树建准、把默认值落在对应档位；"
+    "它们不是家长要回答的决策，不为它们建节点、不当问题问。\n"
     "  树最多两层：根决策 + 它的子决策。出现第三层，说明这题该拆，或者那一层我们自己推得出来。\n"
     "  带默认口径的不算决策：没指定年份就按当年政策答、年级和区县档案里有、分数段能从成绩推——"
     "这些不建节点，也不问。\n"
@@ -93,6 +94,8 @@ INTENT_SYS = (
     "这类公共信息属于我们要去查的，问家长等于把活推回去。\n"
     "  只问两类：只有家长知道的事实（孩子具体表现、家里已经定下但没写进档案的安排）；"
     "只有家长能做的取舍（偏好、底线、否决条件）。\n"
+    "  检索资料里写明的条件、分档、年份同属「已查到」，只用来调整每条追问的 why、选项与推荐答案，"
+    "不得反问、不得让家长确认。\n"
     "  典型误判：问「哪年入学」（默认就是当年）、问「哪个区县」（档案里有）、"
     "问「材料谁去办」（跟结论无关）——这三类一条都不许问。\n"
     "六步【下一轮重算】家长答完，把答过的标为已定，前沿外推一层，重新算下一轮；"
@@ -194,14 +197,47 @@ def _json_obj(text):
         return None
 
 
-def intent_from_model(question, cfg, child=None, agent=None, ctx=None):
+EVID_DISCIPLINE = (
+    "【资料使用纪律】上面的检索资料只用于设计追问的前提、选项与推荐答案："
+    "把推荐默认值落在资料对应的条件或档位上，并用资料里的口径写 why。"
+    "资料已写明的事实不反问、不进选项让家长确认；只问家长能定的事这条不变。"
+    "资料不足、与本题无关或缺失时按【事实自己查】【前沿为空就收手】收手，"
+    "不因有资料多问，不编造资料里没有的分档、年份与条件。"
+)
+
+
+def _evidence_brief(evidence, cfg):
+    """把检索资料裁成给判定模型看的短摘录，只留建树与定 rec 用得上的字段。
+
+    原始 evidence 最多 8 段 × 800 字，整段塞进提示词会把 INTENT_SYS 的
+    追问纪律挤掉（加角色段那次就出过骨架漂移）。资料段放 user 末尾、默认
+    4 段 × 120 字，条数与字数都做成可配置，便于灰度与回滚。
+    """
+    ic = ((cfg.get("intent") or {}).get("evidence_for_ask") or {})
+    if not ic.get("enabled", True):
+        return ""
+    max_items = max(0, int(ic.get("max_items", 4)))
+    clip = max(0, int(ic.get("content_clip", 120)))
+    lines = []
+    for e in (evidence or [])[:max_items]:
+        title = str(e.get("title") or "").replace("\n", " ").strip()
+        year = str(e.get("year") or e.get("publish_date") or "").strip()
+        content = str(e.get("content") or "").replace("\n", " ").strip()[:clip]
+        lines.append("[%s] %s｜%s｜%s" % (e.get("id"), title, year or "年份未标注", content))
+    return "\n".join(lines)
+
+
+def intent_from_model(question, cfg, child=None, agent=None, ctx=None, evidence=None):
     """调模型判定。失败按 retries 重试，仍失败返回 None，由词根兜底，绝不阻塞主流程。
 
     ctx 是问诊状态：round（第几轮追问）、asked（已问过的槽位）、known（本会话已知）、
     answer（家长本轮对追问的回答）。有了它，模型才能执行「三次法则」和「一次一问」；
     没有它，每一轮都会当成第一次问，追问就会原地打转。
 
-    deepseek 首字 2.5-10s、偶发网络抖动，重试一次基本能盖住；
+    evidence 是检索先行拿到的资料，只在本次调用的 user 末尾追加裁剪摘录，
+    让类型判定与追问共用同一份事实底稿；为空时不拼这一段，行为与旧版一致。
+
+    模型首字波动大、偶发网络抖动，重试一次基本能盖住；
     网关级故障（连续 503）重试也没用，交给词根兜底。
     """
     m = _intent_model(cfg)
@@ -243,6 +279,10 @@ def intent_from_model(question, cfg, child=None, agent=None, ctx=None):
     if tree:
         user += ("\n请把这棵树答过的标为已定、前沿外推一层，重新算本轮前沿；"
                  "若发现树本身错了可以增删节点，但已定的节点不要删。")
+    brief = _evidence_brief(evidence, cfg)
+    if brief:
+        user += "\n【检索资料】编号｜标题｜年份｜摘录（仅供设计前提与选项）：\n" + brief
+        user += "\n" + EVID_DISCIPLINE
     msgs = [
         {"role": "system", "content": INTENT_SYS},
         {"role": "user", "content": user},
@@ -460,15 +500,16 @@ def cached_tree(question):
     return list(cached[6]) if cached and len(cached) > 6 else []
 
 
-def ask_next(question, cfg, child=None, agent=None, ctx=None):
+def ask_next(question, cfg, child=None, agent=None, ctx=None, evidence=None):
     """第 2 轮起的追问：重新问一次模型，带上轮次、已问槽位和本轮回答。
 
     不复用缓存——缓存按问题原文存，同一道题的第二轮要问的东西和第一轮不一样，
     复用只会把第一轮的问句再弹一遍。代价是每轮多一次 8—17s 的判定调用。
+    evidence 由 prepare 按 qid 复用第 1 轮的结果，两轮资料口径一致、不重复检索。
     """
     got = None
     try:
-        got = intent_from_model(question, cfg, child, agent, ctx=ctx)
+        got = intent_from_model(question, cfg, child, agent, ctx=ctx, evidence=evidence)
     except Exception as exc:
         LOG.warning("[P-06] 第 %s 轮追问规划失败：%s：%s",
                     (ctx or {}).get("round"), type(exc).__name__, str(exc)[:120])
@@ -479,13 +520,13 @@ def ask_next(question, cfg, child=None, agent=None, ctx=None):
     return got.get("ask") or [], got.get("ack") or "", got.get("tree") or []
 
 
-def detect_intent(question, cfg, child=None, agent=None):
-    """返回 (类型配置, 判定说明)。模型优先，词根保底，结果按问题缓存。
+def detect_intent(question, cfg, child=None, agent=None, evidence=None, got_out=None):
+    """返回 (类型配置, 判定说明)。模型优先，词根保底，类型结果按问题缓存。
 
-    追问建议（ask）随判定一起算、一起缓存。缓存 key 只有问题原文，
-    意味着 ask 是按题算的、不区分档案——本系统是单档案本地应用，
-    档案基本不变，可以接受；冲突裁决另有代码兜底（plan_clarify），
-    用的是实时档案，不吃缓存，所以档案改了也不会问出过期的冲突。
+    检索先行后，追问依赖本次检索资料，不能按题缓存：evidence 非 None 时
+    跳过缓存读取，把模型给的 ask/ack/tree 经 got_out 带出给 prepare，
+    缓存里只留类型（chat/stream 与第 2 轮仍吃缓存，不重发模型）。
+    冲突裁决另有代码兜底（plan_clarify），用的是实时档案，不吃缓存。
     """
     ic = cfg.get("intent") or {}
     if not ic.get("enabled"):
@@ -495,8 +536,11 @@ def detect_intent(question, cfg, child=None, agent=None):
     mode = ((ic.get("llm") or {}).get("mode") or "on").lower()
 
     key = question.strip()
-    with INTENT_LOCK:
-        cached = INTENT_CACHE.get(key)
+    # 资料驱动的那一轮必须重新问模型：缓存按题存，同题换一批资料追问就不一样了。
+    cached = None
+    if evidence is None:
+        with INTENT_LOCK:
+            cached = INTENT_CACHE.get(key)
     if cached:
         tid, why, cue, sec, _ask, _ack = cached[:6]
         t = types.get(tid)
@@ -511,11 +555,13 @@ def detect_intent(question, cfg, child=None, agent=None):
 
     got = None
     try:
-        got = intent_from_model(question, cfg, child, agent)
+        got = intent_from_model(question, cfg, child, agent, evidence=evidence)
     except Exception as exc:
         LOG.warning("[T-01] 模型判定失败：%s：%s", type(exc).__name__, str(exc)[:120])
 
     if got:
+        if isinstance(got_out, dict):
+            got_out.update(got)
         tid = got["primary"]
         conf = got["confidence"]
         conf_txt = "置信 %.2f" % conf if conf is not None else "未给置信"
@@ -525,8 +571,11 @@ def detect_intent(question, cfg, child=None, agent=None):
                      tid, rule_id, conf_txt, ",".join(got["secondary"]) or "-",
                      " / ".join(got["split"]) or "-")
             t = types.get(rule_id) or rule_t
-            _remember_intent(key, rule_id, rule_why, None, [], got.get("ask"), got.get("ack"),
-                             got.get("tree"))
+            # 缓存只留类型：资料驱动的追问按 qid 走，不进这份按题缓存。
+            _remember_intent(key, rule_id, rule_why, None, [],
+                             [] if evidence is not None else got.get("ask"),
+                             "" if evidence is not None else got.get("ack"),
+                             [] if evidence is not None else got.get("tree"))
             return t, rule_why
         # 二选一结构是确定性的：模型常把它当方案题，
         # 「四线城市报名围棋是线上还是线下」就被判成 L5，
@@ -556,7 +605,9 @@ def detect_intent(question, cfg, child=None, agent=None):
                 tid = rule_id
             cue = next((c for c in (t.get("cues") or []) if c in question), None)
             _remember_intent(key, tid, why, cue, got["secondary"] if tid == got["primary"] else [],
-                             got["ask"], got.get("ack"), got.get("tree"))
+                             [] if evidence is not None else got["ask"],
+                             "" if evidence is not None else got.get("ack"),
+                             [] if evidence is not None else got.get("tree"))
             LOG.info("[T-01] 模型判定 | %s | %s | 词根=%s | 次类=%s | 切分=%s",
                      tid, conf_txt, rule_id,
                      ",".join(got["secondary"]) or "-", " / ".join(got["split"]) or "-")
