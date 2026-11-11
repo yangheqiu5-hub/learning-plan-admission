@@ -21,7 +21,6 @@ def profile_facts(child):
     filled = any([
         (child or {}).get("grade"),
         loc_of(child),
-        any(v for v in ((child or {}).get("scores") or {}).values()),
         any(v for v in ((child or {}).get("intention") or {}).values()),
         (child or {}).get("potential"),
     ])
@@ -29,7 +28,7 @@ def profile_facts(child):
         return "（未填写：年级、区县、预算、目标方向一概没有，禁止假定任何一项）"
     lines = [child_brief(child)]
     extra = {}
-    for k in ("scores", "intention", "potential"):
+    for k in ("intention", "potential"):
         v = child.get(k)
         if isinstance(v, dict) and any(v.values()):
             extra[k] = {kk: vv for kk, vv in v.items() if vv}

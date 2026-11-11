@@ -213,9 +213,8 @@ class Handler(BaseHTTPRequestHandler):
             if not child:
                 LOG.warning("[%s] 拦截：未建立孩子档案", rid)
                 return self._json({"error": "no_child", "message": "请先在「档案」中建立孩子信息，再来咨询。"}, 400)
-            LOG.info("[%s] 档案：%s | 区县级=%s | 成绩=%s",
-                     rid, child_brief(child), loc_of(child) or "缺失",
-                     ",".join("%s=%s" % (k, v) for k, v in (child.get("scores") or {}).items() if v) or "未填")
+            LOG.info("[%s] 档案：%s | 区县级=%s",
+                     rid, child_brief(child), loc_of(child) or "缺失")
 
             t = time.time()
             agent, how, why = route_agent(question, cfg)
@@ -302,6 +301,7 @@ class Handler(BaseHTTPRequestHandler):
 
             # 追问参数已在检索前置段算好（extra / ask_round / answered / max_rounds）。
             # 第一轮把类型与追问合并成一次模型调用；第二轮起重新问一次模型，
+            # 把轮次、已问槽位、本轮回答一起带过去，否则模型会把第一轮的问句再弹一遍。
             t_par = time.time()
             got_out = {}
 
@@ -314,7 +314,6 @@ class Handler(BaseHTTPRequestHandler):
                     LOG.warning("[%s] T-00 判定异常：%s", rid, exc)
                     return None, "判定异常（%s）" % type(exc).__name__
 
-            # 把轮次、已问槽位、本轮回答一起带过去，否则模型会把第一轮的问句再弹一遍。
             ack, tree = "", []
             if force_answer or ask_round >= max_rounds:
                 # 重试回答 / 已到轮次上限：只取类型、不再规划新一轮
@@ -326,8 +325,8 @@ class Handler(BaseHTTPRequestHandler):
                 llm_ask = got_out.get("ask") or []
                 ack = got_out.get("ack") or ""
                 tree = got_out.get("tree") or []
-                intent, intent_why = _detect(question, cfg, child, agent)
             else:
+                intent, intent_why = _detect(question, cfg, child, agent)
                 llm_ask, ack, tree = ask_next(question, cfg, child, agent, ctx={
                     "round": ask_round + 1,
                     "asked": sorted(answered),

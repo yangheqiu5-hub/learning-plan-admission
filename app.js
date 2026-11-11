@@ -86,10 +86,10 @@ async function boot() {
     // 不再自动造「示例孩子（三年级 / 海淀）」。一份假档案会被当成真实事实注入回答，
     // 曾导致「问高一插班，答案通篇香港新加坡」。空着让家长自己填，比填假的好。
     const kid = {
-      id: 'k' + Date.now().toString(36), name: '', gender: '', role: '家长',
+      id: 'k' + Date.now().toString(36), name: '', gender: '', role: '',
       grade: '', province: '', city: '', district: '',
-      scores: { chinese: '', math: '', english: '' },
-      intention: { schoolType: '', school: '', interest: '', invest: '', major: '', job: '', country: '' },
+      intention: { schoolType: '', school: '', interest: '', goal: '', goalOther: '',
+                   awards: '', invest: '', country: '' },
       potential: '', demo: false, learned: {},
     };
     S.profile = { activeId: kid.id, children: [kid] };
@@ -861,7 +861,15 @@ function closeSheet(skip) {
 $('#sheetMask').onclick = (e) => { if (e.target.id === 'sheetMask') closeSheet(true); };
 
 /* ---------------- 档案 ---------------- */
-const GRADES = ['一年级', '二年级', '三年级', '四年级', '五年级', '六年级', '初一', '初二', '初三', '高一', '高二', '高三'];
+/* 幼儿园三档必须和 core/child.py 的 GRADE_SEQ 一致，否则算不出小升初 / 高考年份 */
+const GRADES = ['幼儿园小班', '幼儿园中班', '幼儿园大班',
+                '一年级', '二年级', '三年级', '四年级', '五年级', '六年级',
+                '初一', '初二', '初三', '高一', '高二', '高三'];
+const ROLES = ['爸爸', '妈妈', '爷爷', '奶奶', '姥姥', '姥爷', '其他'];
+const INTEREST_OPTS = ['体育类', '艺术类', '科技类', '数理类', '人文类', '暂时没有方向'];
+const GOAL_OPTS = ['丰富课外生活，培养孩子爱好', '为特长升学做准备', '缓解课内的学业压力，调节情绪',
+                   '综合能力培养', '身边其他孩子都在学，不想孩子落后', '其他'];
+const INVEST_OPTS = ['1 万以内', '1—3 万', '3—6 万', '6—10 万', '10 万以上'];
 
 /* ---------------- 成长档案 ---------------- */
 let profSec = 'basic';
@@ -869,14 +877,12 @@ const profEdit = {};
 
 const PF_ICON = {
   basic: '<svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><circle cx="12" cy="8" r="3.6"/><path d="M5 20c0-3.7 3.1-6.2 7-6.2s7 2.5 7 6.2"/></svg>',
-  score: '<svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M4 20V10M10 20V4M16 20v-7M2.5 20h19"/></svg>',
   intent: '<svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M4 11.2 12 4.5l8 6.7V19a1.4 1.4 0 0 1-1.4 1.4H5.4A1.4 1.4 0 0 1 4 19z"/><path d="M9.6 20.4v-6h4.8v6"/></svg>',
   potential: '<svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><circle cx="12" cy="12" r="3.4"/><path d="M12 2.6v3M12 18.4v3M2.6 12h3M18.4 12h3"/></svg>',
 };
 
 const PF_SEGS = [
   { key: 'basic', name: '基本信息' },
-  { key: 'score', name: '学业成绩' },
   { key: 'intent', name: '家庭意向' },
   { key: 'potential', name: '兴趣潜能' },
 ];
@@ -906,7 +912,6 @@ function renderProfile() {
   if (!c) { box.innerHTML = '<div class="blank">还没有孩子档案</div>'; return; }
 
   if (!PF_SEGS.some(x => x.key === profSec)) profSec = 'basic';
-  const sc = c.scores || {};
   const it = c.intention || {};
 
   const seg = '<div class="pf-seg">' + PF_SEGS.map(x =>
@@ -929,8 +934,8 @@ function renderProfile() {
 
   if (profSec === 'basic') {
     let basicRead = '<div class="pf-grid">'
-      + pfItem('姓名', c.name) + pfItem('性别', c.gender) + pfItem('您的身份', c.role || '家长')
-      + pfItem('就读年级', c.grade) + pfItem('省份', c.province) + pfItem('城市', c.city)
+      + pfItem('姓名 / 昵称', c.name) + pfItem('性别', c.gender) + pfItem('您的身份', roleVal(c))
+      + pfItem('就读年级', c.grade) + pfItem('省份', c.province) + pfItem('市区', c.city)
       + pfItem('区 / 县', c.district)
       + '</div>';
     const learned = c.learned || {};
@@ -943,42 +948,35 @@ function renderProfile() {
         + '</div>';
     }
     body = pfCard('basic', '基本信息', basicRead,
-      field('姓名', '<input data-f="name" value="' + esc(c.name) + '">')
+      field('姓名', '<input data-f="name" value="' + esc(c.name) + '" placeholder="可以是昵称">')
       + field('性别', select('gender', ['男', '女'], c.gender))
-      + field('您的身份', select('role', ['家长', '其他监护人'], c.role || '家长'))
+      + field('您的身份', select('role', ROLES, roleVal(c)))
       + field('就读年级', select('grade', GRADES, c.grade))
       + field('省份', '<input data-f="province" value="' + esc(c.province) + '">')
-      + field('城市', '<input data-f="city" value="' + esc(c.city) + '">')
+      + field('市区', '<input data-f="city" value="' + esc(c.city) + '">')
       + field('区 / 县', '<input data-f="district" value="' + esc(c.district) + '" placeholder="政策按区县执行，建议填写">')
     );
   }
 
-  if (profSec === 'score') {
-    body = pfCard('score', '学业成绩',
-      '<div class="pf-grid">'
-      + pfItem('语文', sc.chinese) + pfItem('数学', sc.math) + pfItem('英语', sc.english)
-      + '</div>'
-      + '<p class="pf-note">最近一次期末原始分。只用于判断学科强弱，不会展示给他人。</p>',
-      field('语文', '<input data-s="chinese" type="number" value="' + esc(sc.chinese) + '" placeholder="分数">')
-      + field('数学', '<input data-s="math" type="number" value="' + esc(sc.math) + '" placeholder="分数">')
-      + field('英语', '<input data-s="english" type="number" value="' + esc(sc.english) + '" placeholder="分数">')
-      + '<p class="hintline">只用于判断学科强弱，不会展示给他人。</p>'
-    );
-  }
-
   if (profSec === 'intent') {
+    /* 「其他」是唯一带自由文本的选项：选它才展开输入框，读档时显示填的文字而不是「其他」两个字 */
+    const goalTxt = it.goal === '其他' ? (it.goalOther || '其他') : it.goal;
     body = pfCard('intent', '家庭意向',
-      '<div class="pf-grid two">'
-      + pfItem('目标学校类型', it.schoolType) + pfItem('目标学校', it.school)
-      + pfItem('兴趣方向', it.interest) + pfItem('教育投入', it.invest)
-      + pfItem('目标专业', it.major)
+      '<div class="pf-grid">'
+      + pfItem('升学目标', it.schoolType) + pfItem('目标学校', it.school)
+      + pfItem('兴趣方向', it.interest) + pfItem('主要目标', goalTxt)
+      + pfItem('赛事奖项', it.awards) + pfItem('资金投入', it.invest)
       + '</div>'
       + '<p class="pf-note">这部分决定回答的取向，没想好可以留空，之后随时补。</p>',
-      field('学校类型', select('i.schoolType', ['公办', '民办', '国际学校', '还没定'], it.schoolType))
-      + field('目标学校', '<input data-i="school" value="' + esc(it.school) + '">')
-      + field('兴趣方向', '<input data-i="interest" value="' + esc(it.interest) + '" placeholder="例如：机器人、篮球">')
-      + field('教育投入', select('i.invest', ['每年 2 万以内', '2—5 万', '5—10 万', '10 万以上', '还没考虑'], it.invest))
-      + field('目标专业', '<input data-i="major" value="' + esc(it.major) + '">')
+      field('升学目标', select('i.schoolType', ['公办', '民办', '国际学校'], it.schoolType))
+      + field('目标学校', '<input data-i="school" value="' + esc(it.school) + '" placeholder="下一阶段准备冲刺的学校">')
+      + field('兴趣方向', interestChips(it.interest), true)
+      + field('主要目标', select('i.goal', GOAL_OPTS, it.goal))
+      + (it.goal === '其他'
+          ? field('其他目标', '<input data-i="goalOther" value="' + esc(it.goalOther) + '" placeholder="请填写您的目标">')
+          : '')
+      + field('赛事奖项', '<input data-i="awards" value="' + esc(it.awards) + '" placeholder="省级以上，多项用顿号隔开">')
+      + field('资金投入', select('i.invest', INVEST_OPTS, it.invest))
     );
   }
 
@@ -1012,9 +1010,9 @@ function renderProfile() {
 
   $('#addKid').onclick = () => {
     const kid = {
-      id: 'k' + Date.now().toString(36), name: '孩子' + (S.profile.children.length + 1), gender: '男', role: '家长',
+      id: 'k' + Date.now().toString(36), name: '孩子' + (S.profile.children.length + 1), gender: '男', role: '',
       grade: '三年级', province: '', city: '', district: '',
-      scores: {}, intention: {}, potential: '',
+      intention: {}, potential: '',
     };
     S.profile.children.push(kid);
     S.profile.activeId = kid.id;
@@ -1046,12 +1044,43 @@ function renderProfile() {
     toast('已回填到档案');
   };
 
-  /* 输入即时落内存，避免切段丢改动 */
-  $$('#view-profile input, #view-profile select').forEach(el => el.onchange = collectProfile);
+  /* 兴趣方向是多选标签：选「暂时没有方向」清掉其他，选了别的反过来清掉它 */
+  $$('#pfInterest .opt').forEach(b => b.onclick = () => {
+    const on = !b.classList.contains('on');
+    if (b.dataset.iv === '暂时没有方向') {
+      $$('#pfInterest .opt').forEach(x => x.classList.remove('on'));
+      if (on) b.classList.add('on');
+    } else {
+      b.classList.toggle('on', on);
+      if (on) {
+        const none = $('#pfInterest .opt[data-iv="暂时没有方向"]');
+        if (none) none.classList.remove('on');
+      }
+    }
+    collectProfile();
+  });
+
+  /* 输入即时落内存，避免切段丢改动；改「主要目标」要重渲染，才能展开/收起「其他」输入框 */
+  $$('#view-profile input, #view-profile select').forEach(el => el.onchange = () => {
+    collectProfile();
+    if (el.dataset.i === 'goal') renderProfile();
+  });
 }
 
-function field(label, inner) {
-  return '<div class="field"><label>' + esc(label) + '</label>' + inner + '</div>';
+function field(label, inner, wide) {
+  return '<div class="field' + (wide ? ' wide' : '') + '"><label>' + esc(label) + '</label>' + inner + '</div>';
+}
+/* 兴趣方向多选：存成「体育类、科技类」一个字符串，与槽位映射、提示词注入的既有格式一致 */
+function interestChips(val) {
+  const on = String(val || '').split(/[、,，]/).map(s => s.trim()).filter(Boolean);
+  return '<div class="pf-opts" id="pfInterest">' + INTEREST_OPTS.map(o =>
+    '<button type="button" class="opt' + (on.indexOf(o) >= 0 ? ' on' : '') + '" data-iv="' + esc(o) + '">' + esc(o) + '</button>'
+  ).join('') + '</div>';
+}
+/* 老档案里的「家长 / 其他监护人」已不在选项里，渲染时当未填，免得下拉与读档显示打架 */
+function roleVal(c) {
+  const r = (c && c.role) || '';
+  return ROLES.indexOf(r) >= 0 ? r : '';
 }
 function select(key, opts, val) {
   return '<select data-' + (key.startsWith('i.') ? 'i' : 'f') + '="' + key.replace('i.', '') + '">'
@@ -1064,10 +1093,13 @@ function collectProfile() {
   const c = activeChild();
   if (!c) return;
   $$('#view-profile input[data-f],#view-profile select[data-f]').forEach(el => { c[el.dataset.f] = el.value.trim(); });
-  $$('#view-profile input[data-s]').forEach(el => { c.scores = c.scores || {}; c.scores[el.dataset.s] = el.value.trim(); });
   $$('#view-profile input[data-i],#view-profile select[data-i]').forEach(el => {
     c.intention = c.intention || {}; c.intention[el.dataset.i] = el.value.trim();
   });
+  if ($('#pfInterest')) {
+    c.intention = c.intention || {};
+    c.intention.interest = $$('#pfInterest .opt.on').map(b => b.dataset.iv).join('、');
+  }
   if (c.demo && c.name !== '示例孩子') c.demo = false;
   save(LS.profile, S.profile);
 }

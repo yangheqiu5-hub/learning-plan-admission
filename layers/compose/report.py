@@ -12,7 +12,7 @@ from core.child import child_brief
 from core.llm import llm_complete, llm_ready
 
 def build_report(question, agent, child, slots, evidence, gate, kind, cfg):
-    brief = {k: v for k, v in child.items() if k not in ("id", "scores")}
+    brief = {k: v for k, v in child.items() if k not in ("id", "learned")}
     if llm_ready(cfg):
         try:
             out = llm_complete(
