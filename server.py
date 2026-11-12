@@ -37,8 +37,8 @@ from layers.compose.report import build_report
 from layers.dispatch import route_agent
 from layers.intake.intent import ask_next, detect_intent, intent_postcheck
 from layers.intake.slots import _apply_conflict, judge_slots, plan_clarify
-from layers.rag import (DISCLAIMER_TEXT, cached_evidence, disclaimer_for, put_evidence,
-                        rag_search, validity_gate)
+from layers.rag import (DISCLAIMER_TEXT, answer_hint, cached_evidence, disclaimer_for,
+                        put_evidence, rag_search, rerank, validity_gate)
 
 LOG = qclog.get("app")
 
@@ -179,7 +179,7 @@ class Handler(BaseHTTPRequestHandler):
             q = (body.get("query") or "北京市义务教育入学政策").strip()
             rid = qclog.bind(body.get("qid"), "RAG 自检：" + q)
             LOG.info("[%s] RAG 自检 | 查询=%s", rid, q)
-            ev, src, cov = rag_search(q, cfg, rid)
+            ev, src, cov, _ = rag_search(q, cfg, rid)
             LOG.info("[%s] RAG 自检结果 | 来源=%s | 命中=%d | 覆盖=%s | %.2fs", rid, src, len(ev), cov.get("status"), time.time() - t)
             return self._json({"ok": True, "source": src, "count": len(ev), "coverage": cov, "evidence": ev})
 
@@ -233,20 +233,58 @@ class Handler(BaseHTTPRequestHandler):
             qid = (data.get("qid") or "").strip()
 
             t = time.time()
+            rag_cfg = cfg.get("rag") or {}
+            use_pool = bool(rag_cfg.get("rerank", True))
+            final_k = max(1, int(rag_cfg.get("final_k") or 6))
+            per_doc_cap = max(1, int(rag_cfg.get("per_doc_cap") or 3))
+            final_per_doc_cap = max(1, int(rag_cfg.get("final_per_doc_cap") or 2))
+            pool_top_k = int(rag_cfg.get("candidates") or 20) if use_pool else None
             if ask_round > 0:
-                evidence, ev_src, coverage = cached_evidence(qid)
+                evidence, ev_src, coverage, pool = cached_evidence(qid)
                 if evidence is None:
                     LOG.warning("[%s] E-04 按 qid 复用检索结果未命中（服务重启或多实例），重新检索", rid)
-                    evidence, ev_src, coverage = rag_search(question, cfg, rid)
-                    put_evidence(qid, evidence, ev_src, coverage)
+                    evidence, ev_src, coverage, pool = rag_search(
+                        question, cfg, rid, top_k=pool_top_k, per_doc_cap=per_doc_cap)
+                    put_evidence(qid, evidence, ev_src, coverage, pool)
                 else:
-                    LOG.info("[%s] E-04 检索结果按 qid 复用（第 %d 轮，不重复检索）", rid, ask_round + 1)
+                    LOG.info("[%s] E-04 检索结果按 qid 复用（第 %d 轮）| 候选池=%d 段",
+                             rid, ask_round + 1, len(pool))
+                    hint = answer_hint(extra, sess_ctx) if (use_pool and ev_src == "rag") else ""
+                    if hint:
+                        ranked, _, _, _ = rag_search(
+                            question, cfg, rid, hint=hint, skip_coverage=True,
+                            top_k=pool_top_k, per_doc_cap=per_doc_cap)
+                        merge_pool = pool
+                        if coverage.get("status") in ("partial", "none"):
+                            # 第一轮判过跑题的段，追问后也不能靠补位混进来
+                            merge_pool = [it for it in pool if it.get("subject_match") is not False]
+                        evidence = rerank(merge_pool, ranked, final_k=final_k,
+                                          per_doc_cap=final_per_doc_cap)
+                        if evidence and coverage.get("status") == "none":
+                            coverage = dict(coverage)
+                            coverage["status"] = "skipped"
+                            LOG.info("[%s] E-04 追问后带条件重查命中 %d 段，撤销「无资料」判定", rid, len(evidence))
+                        if not evidence:
+                            evidence = list(merge_pool[:final_k])
+                            LOG.warning("[%s] E-04 追问后重排无可合并证据，回退原候选池 %d 段",
+                                        rid, len(evidence))
+                        LOG.info("[%s] E-04 追问后重排 | 条件=%s | 新命中=%d 段 | 原池=%d 段 | 合并=%d 段",
+                                 rid, hint, len(ranked), len(pool), len(evidence))
             else:
-                evidence, ev_src, coverage = rag_search(question, cfg, rid)
-                put_evidence(qid, evidence, ev_src, coverage)
+                evidence, ev_src, coverage, pool = rag_search(
+                    question, cfg, rid, top_k=pool_top_k, per_doc_cap=per_doc_cap)
+                put_evidence(qid, evidence, ev_src, coverage, pool)
+                LOG.info("[%s] E-04 候选池 %d 段（单文档≤%d 段）", rid, len(pool), per_doc_cap)
             trace.append({"code": "E-04", "text": "检索命中 %d 段（%s）" % (len(evidence), "本地 RAG" if ev_src == "rag" else "模拟知识库")})
             LOG.info("[%s] E-04 检索 | 来源=%s | 命中=%d 段 | 覆盖=%s | 耗时=%.2fs",
                      rid, ev_src, len(evidence), coverage.get("status"), time.time() - t)
+            ret = coverage.get("retrieval") or {}
+            LOG.info("[%s] E-06 账本 | 宽召回=%s 配额=%s 文件=%s | 限流删=%s 覆盖删=%s | 最终=%d | 池=%d",
+                     rid, ret.get("raw", "-"), ret.get("quota", "-"), ret.get("files", "-"),
+                     ret.get("dropped_cap", "-"), coverage.get("dropped_by_coverage", 0),
+                     len(evidence), len(pool or []))
+            if coverage.get("status") == "none" and pool:
+                LOG.info("[%s] E-06 候选池 %d 段仍在（未删除），可按 chunk_id 回捞", rid, len(pool))
             cov_note = {
                 "none": "资料与本题不匹配，按无资料作答（缺失：%s）" % "、".join(
                     m.get("value") or "" for m in (coverage.get("missing") or [])) ,
@@ -424,6 +462,18 @@ class Handler(BaseHTTPRequestHandler):
                      rid, ("下发表单 %d 项" % len(ask_fields)) if ask_fields else "不追问",
                      time.time() - t_req)
 
+            # 候选池与账本：只给接口，不进界面。界面说「资料里没有」时，
+            # 这份明细能分清是库里真没有，还是被限流/覆盖判定筛掉了。
+            evidence_pool = [{
+                "id": it.get("id"),
+                "title": it.get("title"),
+                "source": it.get("source"),
+                "score": it.get("score"),
+                "section_title": it.get("section_title") or "",
+                "chunk_id": it.get("chunk_id") or "",
+                "content": str(it.get("content") or "")[:200],
+            } for it in (pool or [])]
+
             return self._json({
                 "agent": {"id": agent["id"], "name": agent["name"], "persona": agent["persona"]},
                 "trace": trace,
@@ -432,6 +482,8 @@ class Handler(BaseHTTPRequestHandler):
                 "form": form,
                 "evidence": evidence,
                 "coverage": coverage,
+                "retrieval": coverage.get("retrieval") or {},
+                "evidence_pool": evidence_pool,
                 "gate": gate,
                 "kind": kind,
                 "child_brief": child_brief(child),

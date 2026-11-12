@@ -2,8 +2,9 @@
 """检索与依据链：RAG 桥接调用、离线模拟语料、时效闸门、免责分级。
 
 这一层对上层暴露：
-    rag_search(question, cfg, rid) -> (evidence, source, coverage)
-    put_evidence(qid, evidence, src, coverage) / cached_evidence(qid)
+    rag_search(question, cfg, rid, hint=None) -> (evidence, source, coverage, pool)
+    put_evidence(qid, evidence, src, coverage, pool) / cached_evidence(qid)
+    rerank(pool, ranked, final_k, per_doc_cap) -> evidence
     validity_gate(question, evidence) -> gate
     disclaimer_for(question, agent) -> "POLICY" | "MEDICAL" | "GENERAL"
 """
@@ -29,25 +30,29 @@ _EVIDENCE_LOCK = threading.Lock()
 _EVIDENCE_CACHE_MAX = 200
 
 
-def put_evidence(qid, evidence, src, coverage=None):
-    """检索完成后按 qid 存一份，供后续追问轮次复用。"""
+def put_evidence(qid, evidence, src, coverage=None, pool=None):
+    """检索完成后按 qid 存一份，供后续追问轮次复用。
+
+    pool 是未按覆盖过滤的候选池：追问拿到新条件后，用它给新检索结果补位。
+    """
     if not qid:
         return
     with _EVIDENCE_LOCK:
-        _EVIDENCE_CACHE[str(qid)] = (list(evidence or []), src, dict(coverage or {}))
+        _EVIDENCE_CACHE[str(qid)] = (list(evidence or []), src, dict(coverage or {}),
+                                     list(pool or []))
         while len(_EVIDENCE_CACHE) > _EVIDENCE_CACHE_MAX:
             _EVIDENCE_CACHE.popitem(last=False)
 
 
 def cached_evidence(qid):
-    """取同一问上一轮的检索结果；没取到返回 (None, None, None)，由调用方重跑检索。"""
+    """取同一问上一轮的检索结果；没取到返回 (None, None, None, None)，由调用方重跑检索。"""
     if not qid:
-        return None, None, None
+        return None, None, None, None
     with _EVIDENCE_LOCK:
         hit = _EVIDENCE_CACHE.get(str(qid))
     if not hit:
-        return None, None, None
-    return list(hit[0]), hit[1], dict(hit[2])
+        return None, None, None, None
+    return list(hit[0]), hit[1], dict(hit[2]), list(hit[3]) if len(hit) > 3 else []
 
 def fill_tpl(obj, q):
     if isinstance(obj, str):
@@ -87,9 +92,24 @@ def first_list(obj, depth=0):
     return None
 
 
-def normalize_items(items, field_map):
+_SENT_ENDS = "。！？；!?;\n"
+
+
+def clip_sentence(text, limit=1200):
+    """按句子边界截断：资源名、机构名常在段尾，硬切会把名字劈成两半。"""
+    s = str(text or "")
+    if len(s) <= limit:
+        return s
+    head = s[:limit]
+    cut = max(head.rfind(ch) for ch in _SENT_ENDS)
+    if cut >= int(limit * 0.6):
+        return head[:cut + 1]
+    return head
+
+
+def normalize_items(items, field_map, limit=8):
     out = []
-    for i, it in enumerate(items[:8]):
+    for i, it in enumerate(items[:limit]):
         if isinstance(it, dict):
             def g(k):
                 v = it.get(field_map.get(k) or k)
@@ -103,7 +123,7 @@ def normalize_items(items, field_map):
             out.append({
                 "id": i + 1,
                 "title": str(g("title") or g("name") or "片段 %d" % (i + 1)),
-                "content": str(content)[:800],
+                "content": clip_sentence(content, 1200),
                 "source": str(g("source") or g("url") or g("file") or ""),
                 "year": str(g("year") or "")[:4],
                 "publish_date": str(g("publish_date") or g("date") or ""),
@@ -111,9 +131,15 @@ def normalize_items(items, field_map):
                 "doc_no": str(g("doc_no") or g("code") or ""),
                 "score": score,
                 "subject_match": it.get("subject_match") if isinstance(it.get("subject_match"), bool) else None,
+                # 追问后重排要靠这两个字段去重和限量：同一篇文档的同一段只能出现一次
+                "chunk_id": str(it.get(field_map.get("chunk_id") or "chunk_id") or ""),
+                "file_name": str(it.get(field_map.get("file_name") or "file_name")
+                                 or g("source") or ""),
+                "section_title": str(it.get(field_map.get("section_title") or "section_title") or ""),
+                "is_section": bool(it.get("is_section")),
             })
         else:
-            out.append({"id": i + 1, "title": "片段 %d" % (i + 1), "content": str(it)[:900], "source": "", "year": "", "publish_date": "", "org": "", "doc_no": "", "score": None, "subject_match": None})
+            out.append({"id": i + 1, "title": "片段 %d" % (i + 1), "content": clip_sentence(it, 1200), "source": "", "year": "", "publish_date": "", "org": "", "doc_no": "", "score": None, "subject_match": None, "chunk_id": "", "file_name": "", "section_title": "", "is_section": False})
     return out
 
 
@@ -126,20 +152,111 @@ def filter_by_coverage(items, coverage):
       full    —— 已有证据覆盖全部要素 → 保留 top-k（逐条主体头匹配会误杀长句）；
       skipped —— 判定不可用（语料无主体槽位/桥接旧版本）→ 原样保留，不猜。
     主体未命中一律算跑题，避免「拿教育金规划回答围棋段位」。
+    剔除数写回 coverage，供上层记账：被筛掉多少、剩下多少都要能查。
     """
     status = (coverage or {}).get("status")
     if status not in ("full", "partial", "none"):
         return items, 0
     if status == "none":
+        if isinstance(coverage, dict):
+            coverage["dropped_by_coverage"] = len(items)
         return [], len(items)
     if status == "full":
         # 判定为 full 说明要素已被覆盖；主体头匹配对长句容易误杀（如「北京中考…」），
         # 这时不做逐条剔除，保留 top-k。
+        if isinstance(coverage, dict):
+            coverage["dropped_by_coverage"] = 0
         return items, 0
     kept = [it for it in items if it.get("subject_match") is not False]
     for i, it in enumerate(kept, start=1):
         it["id"] = i
+    if isinstance(coverage, dict):
+        coverage["dropped_by_coverage"] = len(items) - len(kept)
     return kept, len(items) - len(kept)
+
+
+def _pick_diverse(items, final_k=6, per_doc_cap=2):
+    """最终进提示词的那几段：每文件最多 per_doc_cap 段。
+
+    不控文件数时 6 段可能全来自两篇，一篇讲偏就等于整份证据讲偏。
+    先按每文件 cap 段挑，凑不满再把 cap 放宽到 3，避免文件太少时证据变太少。
+    """
+    items = list(items or [])
+    want = max(1, int(final_k or 6))
+    span = min(3, len(items))
+    for cap in (per_doc_cap or 2, 3):
+        out, per_doc = [], {}
+        for it in items:
+            name = str(it.get("file_name") or it.get("source") or "")
+            if cap and per_doc.get(name, 0) >= cap:
+                continue
+            per_doc[name] = per_doc.get(name, 0) + 1
+            out.append(dict(it))
+            if len(out) >= want:
+                break
+        if len(out) >= span:
+            for i, it in enumerate(out, start=1):
+                it["id"] = i
+            return out
+    for i, it in enumerate(out, start=1):
+        it["id"] = i
+    return out
+
+
+def _ev_key(it):
+    """去重键：有 chunk_id 用 chunk_id，没有就退回「文件 + 正文前 60 字」。"""
+    cid = str(it.get("chunk_id") or "").strip()
+    if cid:
+        return "c:" + cid
+    return "t:%s|%s" % (it.get("file_name") or it.get("source") or "",
+                        str(it.get("content") or "")[:60])
+
+
+def rerank(pool, ranked, final_k=6, per_doc_cap=3):
+    """追问后重排：两路检索按名次融合，原候选池兜底。
+
+    追问回答的是「具体条件」（学段、目标、预算），原问题负责把主体召回上来。
+    只拿新条件再查一遍容易丢掉主体，只用原池又拿不到条件相关的新片段，
+    所以按名次做倒数融合（RRF）：两路都靠前的排前面，只在一路出现的也能留下。
+    """
+    info, fused = {}, {}
+    for lst in (ranked, pool):
+        for i, it in enumerate(lst or []):
+            if not isinstance(it, dict):
+                continue
+            key = _ev_key(it)
+            fused[key] = fused.get(key, 0.0) + 1.0 / (60 + i + 1)
+            info.setdefault(key, it)
+    out, per_doc = [], {}
+    for key, _ in sorted(fused.items(), key=lambda kv: -kv[1]):
+        it = info[key]
+        name = str(it.get("file_name") or it.get("source") or "")
+        if per_doc_cap and per_doc.get(name, 0) >= per_doc_cap:
+            continue
+        per_doc[name] = per_doc.get(name, 0) + 1
+        out.append(dict(it))
+        if len(out) >= max(1, int(final_k or 6)):
+            break
+    for i, it in enumerate(out, start=1):
+        it["id"] = i
+    return out
+
+
+def answer_hint(extra, session_slots):
+    """把家长补充的答案拼成一句可检索的补充条件。
+
+    问句本身往往不含学段/目标（「高中语文推荐什么资源」里的「高中」来自追问），
+    只拿原句重查会和第一轮完全一样，加了答案才把召回面推向具体条件。
+    """
+    vals = []
+    for src in (extra, session_slots):
+        for k, v in (src or {}).items():
+            if not v or str(k).startswith("_"):
+                continue
+            v = str(v).strip()
+            if v and v not in vals:
+                vals.append(v)
+    return "；".join(vals)[:120]
 
 
 def mock_evidence(question):
@@ -260,15 +377,33 @@ def thread_bound(rid, fn):
     return run
 
 
-def rag_search(question, cfg, rid=None):
+def rag_search(question, cfg, rid=None, hint=None, skip_coverage=False,
+               top_k=None, per_doc_cap=None):
+    """检索一次，返回 (证据, 来源, 覆盖判定, 候选池)。
+
+    证据是按覆盖判定清理过、并截到 final_k 的那几段；候选池是未过滤的全量召回，
+    留给追问后重排补位。skip_coverage 用于追问后的二次检索：那一轮只负责补资料，
+    不再重复跑一次覆盖判定（判定要抽槽位，花钱且慢）。
+    """
     # 检索跑在线程池里，线程换了但 rid 是同一个：绑一下，日志才会落进同一问的文件
     if rid:
         qclog.bind(rid)
     rag = cfg.get("rag", {})
     if not rag.get("enabled") or not rag.get("url"):
-        return mock_evidence(question), "mock", {"status": "skipped"}
+        return mock_evidence(question), "mock", {"status": "skipped"}, []
+    query = question if not hint else "%s（已知条件：%s）" % (question, hint)
+    final_k = max(1, int(rag.get("final_k") or 6))
     try:
-        body = json.dumps(fill_tpl(rag.get("request_template") or {"query": "{query}"}, question), ensure_ascii=False).encode("utf-8")
+        payload = fill_tpl(rag.get("request_template") or {"query": "{query}"}, query)
+        if isinstance(payload, dict):
+            payload["top_k"] = int(top_k or rag.get("candidates") or payload.get("top_k") or 5)
+            payload["per_doc_cap"] = int(per_doc_cap or rag.get("per_doc_cap") or 3)
+            payload["retrieve_k"] = int(rag.get("retrieve_k") or 100)
+            payload["quota"] = bool(rag.get("pool_quota", True))
+            if skip_coverage:
+                payload["skip_coverage"] = True
+        limit = int(payload.get("top_k") or 8) if isinstance(payload, dict) else 8
+        body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
         headers = {"Content-Type": "application/json"}
         headers.update(rag.get("headers") or {})
         req = urllib.request.Request(rag["url"], data=body, headers=headers, method=rag.get("method", "POST"))
@@ -280,7 +415,11 @@ def rag_search(question, cfg, rid=None):
         coverage = raw.get("coverage") if isinstance(raw, dict) else None
         if not isinstance(coverage, dict):
             coverage = {"status": "skipped"}
-        items = normalize_items(arr, rag.get("field_map") or {})
+        stats = raw.get("stats") if isinstance(raw, dict) else None
+        if isinstance(stats, dict):
+            # 桥接侧的检索账本（宽召回/配额/文件数/限流删除数）原样带回，供上层记账
+            coverage["retrieval"] = stats
+        items = normalize_items(arr, rag.get("field_map") or {}, limit=limit)
         kept, dropped = filter_by_coverage(items, coverage)
         if dropped:
             LOG.info("[%s] [rag] 覆盖判定=%s，剔除 %d 段未覆盖问题主体的证据（主体=%s，缺失=%s）",
@@ -293,10 +432,11 @@ def rag_search(question, cfg, rid=None):
             coverage = dict(coverage)
             coverage["status"] = "none"
             LOG.warning("[%s] [rag] 检索到的 %d 段都与问题无关，按「无资料」作答", rid or "-", len(items))
-        return kept, "rag", coverage
+        final_per_doc = max(1, int(rag.get("final_per_doc_cap") or 2))
+        return _pick_diverse(kept, final_k, final_per_doc), "rag", coverage, items
     except Exception as exc:
         LOG.warning("[%s] [rag] 调用失败：%s: %s | 已降级为内置示例资料", rid or "-", type(exc).__name__, exc)
-        return mock_evidence(question), "mock-fallback", {"status": "skipped"}
+        return mock_evidence(question), "mock-fallback", {"status": "skipped"}, []
 
 
 POLICY_WORDS = ["入学", "升学", "政策", "派位", "学区", "划片", "招生", "报名", "录取", "摇号", "中考", "小升初", "选科", "志愿"]
