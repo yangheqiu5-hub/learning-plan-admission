@@ -383,6 +383,7 @@ docs/adr/              架构决策记录
   0011-档案字段重构.md             ← 移除学业成绩；家庭意向改结构化选项；年级加幼儿园
   0012-检索对齐与向量故障降级.md   ← vector 默认、canary、degraded、主体匹配剥学段前缀
   0013-L5资源推荐变体放宽到700字.md ← 资源题 3—5 个推荐；cue 扫描扩 rec_cues
+  0014-下一步可以问定为家长提问.md ← 问题 chips 点击即发；要信息只走追问表单
 qc_length_check.py     字数回归脚本（跑完整 prepare→stream，统计字数与追问）
 qc_ask_check.py        追问回归脚本（只跑 prepare，查追问质量/冲突/档案零写入）
 qc_profile_check.js    档案页冒烟（node，零依赖，最小 DOM 桩跑 renderProfile/collectProfile，

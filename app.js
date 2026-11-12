@@ -456,6 +456,28 @@ function md2html(src) {
   return out.join('');
 }
 
+/* 「下一步可以问」章转成可点击的问题 chips（ADR-0014）。
+   语义是「家长接着问我们」：点一下即作为新问题发送，同一会话里答得更具体。
+   只收句尾带问号的行，其余内容原样保留；流式期间不转，生成完成重渲染时再转。 */
+function nextQChips(html) {
+  const m = html.match(/<h3>([^<]*下一步可以问[^<]*)<\/h3>([\s\S]*?)(?=<h3>|$)/i);
+  if (!m) return html;
+  const qs = [];
+  const keep = [];
+  m[2].replace(/<(li|p)>([\s\S]*?)<\/\1>/g, (_, tag, inner) => {
+    const txt = inner.replace(/<[^>]+>/g, '').trim();
+    if (txt && /[？?]\s*$/.test(txt)) qs.push(txt);
+    else if (txt) keep.push('<p>' + inner + '</p>');
+    return '';
+  });
+  if (!qs.length) return html;
+  const chips = '<div class="next-qs">' + qs.map(q =>
+    '<button class="chip next-q" data-q="' + esc(q) + '">' + esc(q) + '</button>').join('') + '</div>';
+  return html.slice(0, m.index) + '<h3>' + m[1] + '</h3>'
+    + (keep.length ? keep.join('') : '') + chips
+    + html.slice(m.index + m[0].length);
+}
+
 /* ---------------- 消息渲染 ---------------- */
 function renderMsgs() {
   const box = $('#msgs');
@@ -538,7 +560,7 @@ function aiEl(m) {
   const waiting = m.awaitingForm && !m.done;
   const ack = (m.form && m.form.ack) ? '<p class="wait-note">' + esc(m.form.ack) + '</p>' : '';
   const body = '<div class="md">'
-    + (bodyText ? md2html(bodyText)
+    + (bodyText ? ((m.done && !m.streaming) ? nextQChips(md2html(bodyText)) : md2html(bodyText))
       : waiting
         ? ack + '<p class="wait-note">写回答之前，想先跟您确认几项信息，这样结论会更贴合您家孩子。<br>'
           + '不想填也没关系，直接跳过，我按通用情况来答。</p>'
@@ -567,6 +589,8 @@ function aiEl(m) {
     if (b.dataset.act === 'form' && m.form) openSheet(m);
     if (b.dataset.act === 'retry') { runTurn(m, m.question, m.extra || {}, false, false, null, true); }
   });
+  // 「下一步可以问」的问题 chips：点一下即作为新问题发送（同会话上下文会带过去）
+  $$('.next-q', d).forEach(b => b.onclick = () => send(b.dataset.q));
   return d;
 }
 

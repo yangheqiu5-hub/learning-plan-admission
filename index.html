@@ -254,6 +254,10 @@ main::-webkit-scrollbar,.msgs::-webkit-scrollbar{width:0}
 }
 .chip.on{background:var(--brand);color:#fff;border-color:var(--brand)}
 .chip.add{border-style:dashed;color:var(--hint)}
+/* 「下一步可以问」的问题 chips：可换行、点击即发送（ADR-0014） */
+.next-qs{display:flex;flex-wrap:wrap;gap:8px;margin:8px 0 2px}
+.chip.next-q{white-space:normal;text-align:left;line-height:1.55;font-size:13px;padding:8px 14px;max-width:100%}
+.chip.next-q:hover{border-color:var(--brand);color:var(--ink)}
 /* ---------- 成长档案：分段 + 阅读态网格 ---------- */
 .pf-seg{display:flex;gap:3px;background:#ecebf6;border-radius:13px;padding:4px;margin:12px 14px 0}
 .pf-seg button{
