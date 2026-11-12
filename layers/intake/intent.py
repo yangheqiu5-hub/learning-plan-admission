@@ -149,6 +149,16 @@ INTENT_SYS = (
 )
 
 
+# 收紧模式下只做分类：砍掉追问协议与决策树那几段，避免模型在不需要追问时
+# 仍然按「前沿」思路编问题，也省掉一大截提示词。
+INTENT_SYS_CLASSIFY = (
+    INTENT_SYS.split("【追问协议】")[0]
+    + "下面示例只示意输出格式，一个字都不许抄进输出：\n"
+    '{"split":["<诉求一>"],"primary":"L4","secondary":[],"confidence":0.0,"ack":"","tree":[],"ask":[]}\n'
+    "本轮只做分类与切分：tree 与 ask 一律给空数组，不要规划追问。"
+)
+
+
 def is_ab_choice(question):
     """「A 还是 B」「X 和 Y 怎么选」这类二选一。
 
@@ -230,7 +240,8 @@ def _evidence_brief(evidence, cfg):
     return "\n".join(lines)
 
 
-def intent_from_model(question, cfg, child=None, agent=None, ctx=None, evidence=None):
+def intent_from_model(question, cfg, child=None, agent=None, ctx=None, evidence=None,
+                      want_ask=True):
     """调模型判定。失败按 retries 重试，仍失败返回 None，由词根兜底，绝不阻塞主流程。
 
     ctx 是问诊状态：round（第几轮追问）、asked（已问过的槽位）、known（本会话已知）、
@@ -239,6 +250,8 @@ def intent_from_model(question, cfg, child=None, agent=None, ctx=None, evidence=
 
     evidence 是检索先行拿到的资料，只在本次调用的 user 末尾追加裁剪摘录，
     让类型判定与追问共用同一份事实底稿；为空时不拼这一段，行为与旧版一致。
+
+    want_ask=False 时只判类型：提示词换成分类版，tree / ask 一律返回空数组。
 
     模型首字波动大、偶发网络抖动，重试一次基本能盖住；
     网关级故障（连续 503）重试也没用，交给词根兜底。
@@ -287,7 +300,7 @@ def intent_from_model(question, cfg, child=None, agent=None, ctx=None, evidence=
         user += "\n【检索资料】编号｜标题｜年份｜摘录（仅供设计前提与选项）：\n" + brief
         user += "\n" + EVID_DISCIPLINE
     msgs = [
-        {"role": "system", "content": INTENT_SYS},
+        {"role": "system", "content": INTENT_SYS if want_ask else INTENT_SYS_CLASSIFY},
         {"role": "user", "content": user},
     ]
     # 重试的判据是「拿到合法 JSON」，不只是「拿到非空回复」。
@@ -331,12 +344,12 @@ def intent_from_model(question, cfg, child=None, agent=None, ctx=None, evidence=
     if conf is not None and (conf <= 0 or conf > 1):
         conf = None
     split = [str(x).strip() for x in (obj.get("split") or []) if str(x).strip()]
-    asks = _parse_ask(obj, question)
+    asks = _parse_ask(obj, question) if want_ask else []
     # 原始条数必须留痕：追问 0 条时才分得出「模型没给」还是「结构不合格被丢了」
     raw_n = len(obj.get("ask") or [])
-    if raw_n != len(asks):
+    if want_ask and raw_n != len(asks):
         LOG.info("[T-01] 模型追问原始 %d 条，结构校验后保留 %d 条", raw_n, len(asks))
-    tree = _parse_tree(obj)
+    tree = _parse_tree(obj) if want_ask else []
     return {"primary": primary, "secondary": _filter_secondary([x for x in sec if x != primary], question),
             "confidence": conf, "split": split, "ask": asks, "tree": tree,
             "ack": str(obj.get("ack") or "").strip()[:80]}
@@ -531,7 +544,8 @@ def ask_next(question, cfg, child=None, agent=None, ctx=None, evidence=None):
     return got.get("ask") or [], got.get("ack") or "", got.get("tree") or []
 
 
-def detect_intent(question, cfg, child=None, agent=None, evidence=None, got_out=None):
+def detect_intent(question, cfg, child=None, agent=None, evidence=None, got_out=None,
+                  want_ask=True):
     """返回 (类型配置, 判定说明)。模型优先，词根保底，类型结果按问题缓存。
 
     检索先行后，追问依赖本次检索资料，不能按题缓存：evidence 非 None 时
@@ -566,7 +580,8 @@ def detect_intent(question, cfg, child=None, agent=None, evidence=None, got_out=
 
     got = None
     try:
-        got = intent_from_model(question, cfg, child, agent, evidence=evidence)
+        got = intent_from_model(question, cfg, child, agent, evidence=evidence,
+                                want_ask=want_ask)
     except Exception as exc:
         LOG.warning("[T-01] 模型判定失败：%s：%s", type(exc).__name__, str(exc)[:120])
 
@@ -700,13 +715,40 @@ def intent_block(intent):
     )
 
 
-def intent_postcheck(rid, intent, text):
+def intent_postcheck(rid, intent, text, mode=None):
     """G-12 后验：章节完整性 + 字数达标。纯日志记录，不阻断流式、不提示用户。
 
     同时报出最长的一节：超字数往往是某一节写成了小作文，
     只看总数看不出该削哪一章。
+    criteria 模式的骨架与类型骨架不同，单独按四章 / 400—700 字核对。
     """
     if not intent:
+        return
+    if mode == "criteria":
+        heads = len(re.findall(r"(?m)^## ", text))
+        n = len(text.strip())
+        if heads != 4:
+            verdict = "章节不符"
+        elif n > 700:
+            verdict = "超 %d 字" % (n - 700)
+        elif n < 400:
+            verdict = "少 %d 字" % (400 - n)
+        else:
+            verdict = "达标"
+        (LOG.info if verdict == "达标" else LOG.warning)(
+            "[%s] G-12 后验（criteria）| 章节 %d/4 | 字数 %d（要求 400—700）| %s",
+            rid, heads, n, verdict)
+        return
+    if mode == "gap":
+        n = len(text.strip())
+        if n > 600:
+            verdict = "超 %d 字" % (n - 600)
+        elif n < 300:
+            verdict = "少 %d 字" % (300 - n)
+        else:
+            verdict = "达标"
+        (LOG.info if verdict == "达标" else LOG.warning)(
+            "[%s] G-12 后验（gap）| 字数 %d（要求 300—600）| %s", rid, n, verdict)
         return
     secs = intent.get("sections") or []
     # 期望章节 = 正文章节 +（先做一件事）+ 给您的提醒 + 下一步可以问

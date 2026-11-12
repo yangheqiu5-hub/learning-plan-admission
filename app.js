@@ -651,7 +651,7 @@ async function runTurn(m, question, extra, keepText, skipForm, touched, retry) {
   // 作答、跳过、重试都沿用同一个轮次，只有全新提问才归零。
   const hasExtra = !!(extra && Object.keys(extra).length);
   const askRound = (hasExtra || skipForm || retry) ? (m.askRound || 0) : 0;
-  if (!hasExtra && !skipForm && !retry) m.askRound = 0;
+  if (!hasExtra && !skipForm && !retry) { m.askRound = 0; m._postShown = false; }
 
   let prep;
   try {
@@ -678,8 +678,13 @@ async function runTurn(m, question, extra, keepText, skipForm, touched, retry) {
   m.kind = prep.kind || 'GENERAL';
   m.childBrief = prep.child_brief;
   m.form = prep.form;
+  // 条件类问题：先作答，答完再弹核对表，所以后端的表单走 post_form 这条通道
+  m.postForm = prep.post_form || null;
+  m.profileMask = prep.profile_mask || [];
+  m.answerMode = prep.answer_mode || null;
   // 记住这一轮问的是第几轮：作答后原样回传，后端据此决定还问不问
   if (prep.form && prep.form.round) m.askRound = prep.form.round;
+  if (prep.post_form && prep.post_form.round) m.askRound = prep.post_form.round;
   m.question = question;
   m.extra = extra || {};
   // 对话里说的信息只留在本会话上下文，不回写档案——档案只能在档案页改
@@ -718,6 +723,7 @@ async function runTurn(m, question, extra, keepText, skipForm, touched, retry) {
         question: question, agent_id: prep.agent.id, slots: prep.slots,
         evidence: prep.evidence, coverage: prep.coverage,
         gate: prep.gate, kind: prep.kind, profile: S.profile,
+        profile_mask: m.profileMask || [], answer_mode: m.answerMode || null,
       }),
     });
     if (!res.ok || !res.body) throw new Error('生成失败（' + res.status + '）');
@@ -757,6 +763,12 @@ async function runTurn(m, question, extra, keepText, skipForm, touched, retry) {
   setBusy(false);
   patchAi(m);
   persistSession();
+  // 条件类问题：标准已经答完，接着弹核对表；核对完提交后进缺口分析
+  if (m.postForm && !m._postShown) {
+    m._postShown = true;
+    await openChecklist(m);
+    return;
+  }
   if (S.autoReport && !m._reported && m.agent) { m._reported = true; makeReport(m); }
 }
 
@@ -849,6 +861,34 @@ function openSheet(m) {
     await runTurn(target, target.question, picked, false, false, touched);
   };
 }
+/* 条件类问题的第二轮：拿本轮资料抽核对项，抽不到就不弹表 */
+async function openChecklist(m) {
+  const ev = (m.evidence || []).slice(0, 4).map(e => ({
+    id: e.id, title: e.title, content: String(e.content || '').slice(0, 300),
+  }));
+  let items = [];
+  try {
+    const r = await api('/api/checklist', { qid: m.qid, question: m.question, evidence: ev });
+    items = (r && r.items) || [];
+  } catch (e) { items = []; }
+  if (!items.length) return;   // 资料里抽不到就不问，不生成通用清单
+  m.form = {
+    title: '对照一下您现在的情况',
+    hint: '逐条点一下，缺的我来给补齐办法',
+    round: 2,
+    fields: items.map(it => ({
+      key: '条件：' + it.key,
+      label: it.label,
+      type: 'select',
+      options: ['已有', '没有', '不确定'],
+      rec: '已有',
+      layer: 'judge',
+    })),
+  };
+  m.awaitingForm = true;
+  openSheet(m);
+}
+
 function closeSheet(skip) {
   $('#sheetMask').classList.add('hidden');
   const target = sheetState && sheetState.m;

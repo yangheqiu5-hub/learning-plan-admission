@@ -65,7 +65,8 @@ def coverage_rule(coverage):
     ) % (subject_text, subject_text)
 
 
-def build_messages(question, agent, child, slots, evidence, gate, kind, intent=None, coverage=None):
+def build_messages(question, agent, child, slots, evidence, gate, kind, intent=None, coverage=None,
+                   mode=None, note=None):
     # 槽位用中文标签给模型看：传 country/grade 这种英文 key，模型会当变量名而不是事实
     label_of = {s["key"]: (s.get("label") or s["key"]) for s in (agent.get("slots") or [])}
     label_of.setdefault("grade", "孩子现在的年级")
@@ -98,6 +99,49 @@ def build_messages(question, agent, child, slots, evidence, gate, kind, intent=N
     if cover_rule:
         cover_rule = "\n" + cover_rule
 
+    # 条件类问答分两轮：先按标准骨架答全（criteria），家长核对完现状再给缺口（gap）。
+    # criteria 模式不注入类型骨架，避免两套章节结构打架。
+    mode_block = ""
+    status_block = ""
+    if mode == "criteria":
+        mode_block = (
+            "\n【本轮任务：先把标准讲全，正文不反问】\n"
+            "家长问的是条件/资格/材料，这一轮只给完整标准；核对他的现状是下一轮的事。\n"
+            "骨架固定四章，用 Markdown 二级标题，顺序不变：\n"
+            "## 适用对象与资格\n"
+            "## 所需材料\n"
+            "## 办理流程\n"
+            "## 常见卡点\n"
+            "「所需材料」必须用表格，四列：材料 / 要求 / 依据 / 时间节点；依据只写资料里出现过的文件名或部门，没有就写「以当年简章为准」。\n"
+            "全文严格 400—700 字，超过就删细节，不许靠加章节凑内容；除这四章外不另开章节。\n"
+            "正文不出现反问句，不出现「您可以告诉我」「您方便的话」这类索要信息的句子，也不写「下一步可以问」。\n"
+            "档案里的年份是按孩子年级推算的升学节点，不是本题学段的前提：问题问哪个学段就按哪个学段的口径答，"
+            "不要把推算年份写成「该年政策未发布」这类免责开头。\n"
+            "全文最后一句固定写：「您核对一下自己现在的情况，我再帮您看缺哪几项、怎么补」。\n"
+        )
+    elif mode == "gap":
+        mode_block = (
+            "\n【本轮任务：对照家长现状给缺口，不重复列标准】\n"
+            "家长已经逐项核对过自己的情况，见下方【家长现状核对】。\n"
+            "骨架固定三块：\n"
+            "## 逐项核对\n"
+            "每条一行：条目 + 结论（已具备 ✅ / 缺少 ❌ / 需确认）+ 一句依据。条目是材料或手续，不要改写成资格判定。\n"
+            "## 缺口与补齐动作\n"
+            "表格四列：缺什么 / 找谁办 / 带什么 / 多久。只列结论为缺少或需确认的条目。\n"
+            "## 最优先动作\n"
+            "只给一条，写清这一步先做什么、什么时候做完。确实补不了的，在这一块下面用一句给替代路径。\n"
+            "不重复列标准清单，不再问新问题，不写「下一步可以问」。全文 300—600 字。\n"
+            "档案年份是按孩子年级推算的升学节点，不是本题学段的前提，不要拿它当缺口或时限。\n"
+        )
+        lines = ["- %s：%s" % (k[len("条件："):], v)
+                 for k, v in slots.items() if k.startswith("条件：") and v]
+        status_block = "\n【家长现状核对】\n%s\n" % ("\n".join(lines) or "（未提供核对结果）")
+
+    # 冲突裁决后档案字段可能被剔除或按档案保留，模型看不到裁决过程，需要显式告知口径
+    note_block = ""
+    if note:
+        note_block = "\n【本次口径】%s\n" % note
+
     # 插件自带的判断标准：prompt.md 写了正文才拼进来，纯注释视为没写。
     # 放在统一要求之后、档案之前——它约束的是「怎么判断」，不是「看到什么」。
     expert_rule = ""
@@ -124,19 +168,22 @@ def build_messages(question, agent, child, slots, evidence, gate, kind, intent=N
 13. 学段换算只引用【孩子档案】里「时间轴」给出的年份和年数，禁止自己拿年级去折算年份。档案没给时间轴时，只写「小学阶段」「初中阶段」这类学段说法，不写具体还有几年。
 14. 不解释自己的取舍，也不引用规则原话：正文里不出现「仅当……时适用」「按规范只写 2 个」「受字数限制」这类句子，只写结论本身。
 15. 首段结论必须落在家长问的那个对象上，不许换成一个相邻概念：问某所境外高校就答那所高校，问插班就答插班，不许答成内地统招、内地单列计划、别的国家或地区、或泛泛的「出国留学」。
-{intent_block}{gate_rule}{cover_rule}{medical_rule}{expert_rule}
+{intent_block}{mode_block}{note_block}{gate_rule}{cover_rule}{medical_rule}{expert_rule}
 【孩子档案】
 {brief}
 
 【本次已知信息】
 {slots}
-
+{status_block}
 【参考资料】
 {evidence}
 """.format(
         name=agent["name"],
         persona=agent["persona"],
-        intent_block=intent_block(intent),
+        intent_block=intent_block(None if mode in ("criteria", "gap") else intent),
+        mode_block=mode_block,
+        note_block=note_block,
+        status_block=status_block,
         gate_rule=gate_rule,
         cover_rule=cover_rule,
         medical_rule=medical_rule,

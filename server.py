@@ -35,8 +35,9 @@ from layers.compose.mock import mock_answer
 from layers.compose.prompt import build_messages
 from layers.compose.report import build_report
 from layers.dispatch import route_agent
+from layers.intake.conditions import checklist_from_model, condition_mode
 from layers.intake.intent import ask_next, detect_intent, intent_postcheck
-from layers.intake.slots import _apply_conflict, judge_slots, plan_clarify
+from layers.intake.slots import _apply_conflict, ask_conflict, judge_slots, plan_clarify
 from layers.rag import (DISCLAIMER_TEXT, answer_hint, cached_evidence, disclaimer_for,
                         put_evidence, rag_search, rerank, validity_gate)
 
@@ -231,6 +232,11 @@ class Handler(BaseHTTPRequestHandler):
             ask_cfg = (cfg.get("intent") or {}).get("ask_rounds") or {}
             max_rounds = max(0, int(ask_cfg.get("max") if ask_cfg.get("max") is not None else 2))
             qid = (data.get("qid") or "").strip()
+            # 追问总闸。restricted：只问「档案冲突」和「条件核对」两类，其余一律不问；
+            # legacy：完全回到模型自由追问（plan_clarify + ask_next），用于回退比对。
+            policy = (cfg.get("intent") or {}).get("ask_policy") or {}
+            restricted = str(policy.get("mode") or "restricted").lower() != "legacy"
+            gap_keys = [k for k in extra if k.startswith("条件：") and extra[k]]
 
             t = time.time()
             rag_cfg = cfg.get("rag") or {}
@@ -342,6 +348,8 @@ class Handler(BaseHTTPRequestHandler):
                 slots[k] = "%s（本会话已知）" % v
                 ctx[k] = v
             for u in detect_updates(question, child):
+                if ("冲突：" + u["key"]) in answered:
+                    continue  # 这一轮已经裁决过，不再重复报告
                 # 只报告，不写档：档案只能家长在档案页改
                 trace.append({"code": "S-04", "text": "档案冲突：%s 档案为「%s」，本次说「%s」→ 已列入追问，档案不改" % (
                     u["label"], u["old"] or "未填", u["value"])})
@@ -367,9 +375,13 @@ class Handler(BaseHTTPRequestHandler):
                     return None, "判定异常（%s）" % type(exc).__name__
 
             ack, tree = "", []
-            if force_answer or ask_round >= max_rounds:
+            if restricted:
+                # 收紧模式：类型照判，但不规划追问——省掉一次 8—17s 的调用。
+                intent, intent_why = _detect(question, cfg, child, agent, want_ask=False)
+                llm_ask = []
+            elif force_answer or ask_round >= max_rounds:
                 # 重试回答 / 已到轮次上限：只取类型、不再规划新一轮
-                intent, intent_why = _detect(question, cfg, child, agent)
+                intent, intent_why = _detect(question, cfg, child, agent, want_ask=False)
                 llm_ask = []
             elif ask_round <= 0:
                 intent, intent_why = _detect(question, cfg, child, agent,
@@ -391,28 +403,36 @@ class Handler(BaseHTTPRequestHandler):
             LOG.info("[%s] T-00 类型 | %s | %s | %.2fs", rid, (intent or {}).get("name", "未启用"),
                      intent_why, time.time() - t_par)
 
-            ask_fields = plan_clarify(intent, question, child, answered=answered,
-                                      llm_ask=llm_ask, ask_round=ask_round, tree=tree)
-            # 树是问诊的状态机：这一轮算出的树要带回下一轮，否则每轮都从零建树，
-            # 「先问根、再问子」的依赖顺序会丢。
-            if tree:
-                ctx["_tree"] = tree
-            if max_rounds <= 0:
-                ask_fields = []
+            ask_fields, post_form, trigger, mask = [], None, "无", []
+            if not restricted:
+                ask_fields = plan_clarify(intent, question, child, answered=answered,
+                                          llm_ask=llm_ask, ask_round=ask_round, tree=tree)
+                # 树是问诊的状态机：这一轮算出的树要带回下一轮，否则每轮都从零建树，
+                # 「先问根、再问子」的依赖顺序会丢。
+                if tree:
+                    ctx["_tree"] = tree
+                if max_rounds <= 0:
+                    ask_fields = []
             if extra:
                 filled = 0
                 for k, v in extra.items():
                     if not v:
                         continue
                     if k.startswith("冲突："):
-                        _apply_conflict(k[len("冲突："):], v, question, child, slots, ctx, trace)
+                        field = k[len("冲突："):]
+                        _apply_conflict(field, v, question, child, slots, ctx, trace)
+                        # 以问题为准的字段不能再进档案上下文，否则模型仍会被旧值带偏
+                        if str(v).startswith("按我刚说的"):
+                            mask.append(field)
                         filled += 1
                         continue
                     slots[k] = v
                     ctx[k] = v
                     filled += 1
                 missing = [s for s in missing if not extra.get(s["key"])]
-                if ask_round >= max_rounds or not ask_fields:
+                if restricted:
+                    trace.append({"code": "S-03", "text": "家长补充 %d 项（本会话上下文，不写档案）" % filled})
+                elif ask_round >= max_rounds or not ask_fields:
                     # 到轮次上限或模型认为信息够用：出方案，不再打断
                     ask_fields = []
                     trace.append({"code": "S-03", "text": "家长补充 %d 项（本会话上下文，不写档案），追问结束" % filled})
@@ -422,6 +442,35 @@ class Handler(BaseHTTPRequestHandler):
                 LOG.info("[%s] S-03 家长补充 %d 项：%s | 追问轮次=%d/%d | 本轮追问=%d 条",
                          rid, filled, json.dumps(extra, ensure_ascii=False),
                          ask_round, max_rounds, len(ask_fields))
+
+            if restricted:
+                # 三段判定：冲突（只问一题）→ 条件核对（先答后问）→ 其余一律不问
+                cond = bool(policy.get("condition", True)) and condition_mode(question, agent, cfg)
+                conf_fields = []
+                if force_answer or ask_round >= max_rounds:
+                    ask_fields, post_form, trigger = [], None, "无"
+                elif mask:
+                    # 本轮刚裁决完冲突，按新口径答；条件核对留到下一轮
+                    ask_fields, post_form, trigger = [], None, "冲突"
+                elif gap_keys:
+                    # 已经核完现状：这一轮只给缺口与补齐动作，不再问
+                    ask_fields, post_form, trigger = [], None, "条件"
+                else:
+                    if policy.get("conflict", True):
+                        conf_fields = ask_conflict(question, child, answered)
+                    if conf_fields:
+                        ask_fields, trigger = conf_fields[:1], "冲突"
+                    elif cond:
+                        post_form, trigger = {"type": "condition_check", "round": 1}, "条件"
+                LOG.info("[%s] P-06 追问触发=%s（policy=restricted）| 冲突=%d 条 | 条件命中=%s | 已核对=%d 项",
+                         rid, trigger, len(conf_fields), "是" if cond else "否", len(gap_keys))
+
+            answer_mode = None
+            if restricted and not force_answer:
+                if gap_keys:
+                    answer_mode = "gap"
+                elif post_form:
+                    answer_mode = "criteria"
 
             # 检索、时效闸门与免责分级已在判定之前完成（检索先行）。
 
@@ -458,9 +507,10 @@ class Handler(BaseHTTPRequestHandler):
             if ctx:
                 LOG.info("[%s] S-06 会话上下文 %d 项（不写档案）：%s", rid, len(ctx),
                          json.dumps(ctx, ensure_ascii=False))
-            LOG.info("[%s] P-05 澄清表单=%s | 准备完成 %.2fs",
-                     rid, ("下发表单 %d 项" % len(ask_fields)) if ask_fields else "不追问",
-                     time.time() - t_req)
+            LOG.info("[%s] P-05 澄清表单=%s | 回答模式=%s | 准备完成 %.2fs",
+                     rid, ("下发表单 %d 项" % len(ask_fields)) if ask_fields
+                     else ("作答后核对" if post_form else "不追问"),
+                     answer_mode or "-", time.time() - t_req)
 
             # 候选池与账本：只给接口，不进界面。界面说「资料里没有」时，
             # 这份明细能分清是库里真没有，还是被限流/覆盖判定筛掉了。
@@ -480,6 +530,9 @@ class Handler(BaseHTTPRequestHandler):
                 "slots": slots,
                 "missing": [s["key"] for s in missing],
                 "form": form,
+                "post_form": post_form,
+                "answer_mode": answer_mode,
+                "profile_mask": mask,
                 "evidence": evidence,
                 "coverage": coverage,
                 "retrieval": coverage.get("retrieval") or {},
@@ -494,6 +547,19 @@ class Handler(BaseHTTPRequestHandler):
                 "suggestion": "跳过" if missing else "",
             })
 
+        if path == "/api/checklist":
+            data = self._body()
+            question = (data.get("question") or "").strip()
+            rid = qclog.bind(data.get("qid"), question)
+            evidence = data.get("evidence") or []
+            items = checklist_from_model(question, evidence, cfg)
+            if items:
+                LOG.info("[%s] P-08 条件清单 %d 项：%s", rid, len(items),
+                         "、".join(i["label"] for i in items))
+            else:
+                LOG.info("[%s] P-08 条件清单为空：不追问", rid)
+            return self._json({"items": items})
+
         if path == "/api/chat/stream":
             t_gen = time.time()
             data = self._body()
@@ -507,27 +573,52 @@ class Handler(BaseHTTPRequestHandler):
             kind = data.get("kind") or "GENERAL"
             profile = data.get("profile") or read_json(PROFILE_PATH, {})
             child = active_child(profile)
+            # 冲突裁决选「按我刚说的」时，对应字段不再进档案上下文；
+            # 只剔除冲突字段，区县、时间轴这些前提保留，否则政策题会答空。
+            mask = [k for k in (data.get("profile_mask") or []) if k]
+            child_for_prompt = {k: v for k, v in (child or {}).items() if k not in mask}
+            # 冲突裁决后模型看不到裁决过程（字段被剔除或按档案保留），用一句话告知本次口径
+            note = ""
+            if mask:
+                vals = [str(slots.get(k) or "").replace("（本会话）", "").strip() for k in mask]
+                vals = [v for v in vals if v]
+                if vals:
+                    v = "、".join(vals)
+                    note = ("家长刚才说的与档案不一致，本次按「%s」算，档案里的旧值不再使用；"
+                            "第一句必须写明「按您说的 %s 算」。" % (v, v))
+            else:
+                kept = [str(v).replace("（以档案为准）", "").strip() for v in slots.values()
+                        if str(v).endswith("（以档案为准）")]
+                kept = [v for v in kept if v]
+                if kept:
+                    v = "、".join(kept)
+                    note = ("家长已确认按档案算（%s），问题里提到的不同值不采用；"
+                            "第一句必须写明「按档案的 %s 算」。" % (v, v))
+            answer_mode = (data.get("answer_mode") or "").strip() or None
             agents = load_experts(cfg=cfg)
             agent = next((a for a in agents if a["id"] == agent_id), agents[-1])
             first_at = [None]
             out_chars = [0]
             out_text = []
 
-            LOG.info("[%s] ─────── 生成请求 | 专家=%s | 片段=%d 条 | 网关=%s | 免责=%s",
-                     rid, agent["name"], len(evidence), gate.get("status"), kind)
+            LOG.info("[%s] ─────── 生成请求 | 专家=%s | 片段=%d 条 | 网关=%s | 免责=%s | 模式=%s | 屏蔽档案=%s",
+                     rid, agent["name"], len(evidence), gate.get("status"), kind,
+                     answer_mode or "-", ",".join(mask) or "-")
             intent, intent_why = detect_intent(question, cfg, child, agent)
             LOG.info("[%s] T-00 类型（生成侧）| %s | %s", rid,
                      (intent or {}).get("name", "未启用"), intent_why)
             if llm_ready(cfg):  # 生成侧沿用 prepare 写入的类型缓存，不重发判定模型
 
-                messages = build_messages(question, agent, child, slots, evidence, gate, kind, intent, coverage)
+                messages = build_messages(question, agent, child_for_prompt, slots, evidence,
+                                          gate, kind, intent, coverage, mode=answer_mode,
+                                          note=note)
                 sys_len = sum(len(m.get("content") or "") for m in messages)
                 ev_len = sum(len(e.get("content") or "") for e in evidence)
                 _cands = llm_candidates(cfg)
                 _name, _llm = _cands[0] if _cands else ("main", {})
-                LOG.info("[%s] P-07 提示词 | 总 %d 字 | 其中参考片段 %d 字 | 模型=%s（%s）",
+                LOG.info("[%s] P-07 提示词 | 总 %d 字 | 其中参考片段 %d 字 | 模型=%s（%s）| mode=%s",
                          rid, sys_len, ev_len, _llm.get("model"),
-                         "主" if _name == "main" else "备用")
+                         "主" if _name == "main" else "备用", answer_mode or "None")
 
             self._sse_start()
             try:
@@ -563,7 +654,7 @@ class Handler(BaseHTTPRequestHandler):
                 LOG.info("[%s] G-10 生成完成 | 首字=%s | 总耗时=%.1fs | 输出=%d字",
                          rid, ("%.1fs" % first_at[0]) if first_at[0] else "-",
                          time.time() - t_gen, out_chars[0])
-                intent_postcheck(rid, intent, "".join(out_text))
+                intent_postcheck(rid, intent, "".join(out_text), mode=answer_mode)
             except (BrokenPipeError, ConnectionResetError):
                 LOG.warning("[%s] G-11 客户端断开，生成中断 | 已输出=%d字 | %.1fs",
                             rid, out_chars[0], time.time() - t_gen)
