@@ -56,6 +56,10 @@ def bridge_status(cfg):
         with urllib.request.urlopen(health, timeout=2) as r:
             data = json.loads(r.read().decode("utf-8", "ignore"))
         if data.get("ok"):
+            # vector_ok 是桥接启动 canary 的结果：False = 向量支路空手，
+            # 检索只剩字面匹配，问答会拿不到真资料。None = text 模式未测。
+            if data.get("vector_ok") is False:
+                return "就绪（%d 个文件），但向量检索异常——检索将只剩字面匹配，请重建索引" % (data.get("docs") or 0)
             return "就绪（%d 个文件）" % (data.get("docs") or 0)
         return "加载中（稍等 20—80 秒）"
     except Exception:
@@ -281,7 +285,9 @@ class Handler(BaseHTTPRequestHandler):
                     question, cfg, rid, top_k=pool_top_k, per_doc_cap=per_doc_cap)
                 put_evidence(qid, evidence, ev_src, coverage, pool)
                 LOG.info("[%s] E-04 候选池 %d 段（单文档≤%d 段）", rid, len(pool), per_doc_cap)
-            trace.append({"code": "E-04", "text": "检索命中 %d 段（%s）" % (len(evidence), "本地 RAG" if ev_src == "rag" else "模拟知识库")})
+            ev_label = {"rag": "本地 RAG", "rag-degraded": "检索服务异常（向量库不可用，本次按无资料作答）"}.get(
+                ev_src, "模拟知识库")
+            trace.append({"code": "E-04", "text": "检索命中 %d 段（%s）" % (len(evidence), ev_label)})
             LOG.info("[%s] E-04 检索 | 来源=%s | 命中=%d 段 | 覆盖=%s | 耗时=%.2fs",
                      rid, ev_src, len(evidence), coverage.get("status"), time.time() - t)
             ret = coverage.get("retrieval") or {}
@@ -298,8 +304,9 @@ class Handler(BaseHTTPRequestHandler):
                     m.get("value") or "" for m in (coverage.get("missing") or [])),
                 "full": "资料覆盖问题要素",
                 "skipped": "未做覆盖判定",
+                "degraded": "向量检索服务异常（分数全 -1），不使用字面匹配段，按无资料作答",
             }.get(coverage.get("status"), "")
-            if coverage.get("status") in ("none", "partial"):
+            if coverage.get("status") in ("none", "partial", "degraded"):
                 trace.append({"code": "E-05", "text": "证据覆盖：%s" % cov_note})
                 LOG.info("[%s] E-05 覆盖 | %s | 可用范围=%s", rid, cov_note,
                          "、".join(coverage.get("usable_scope") or []) or "-")

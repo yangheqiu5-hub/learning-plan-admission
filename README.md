@@ -69,6 +69,15 @@
 问 2026/2027 的政策时，闸门仍会因「目标年份 > 资料最新年份」强制降级——这是预期行为，
 说明该补当年政策原文。桥接没启动时 `E-04 来源=mock-fallback`，资料驱动追问会自动关闭。
 
+**检索参数（`docs/adr/0012`）**：桥接默认 `retrieval_mode=vector`，与 kotaemon 界面同一口径
+（环境变量 `RAG_RETRIEVAL_MODE` 或请求体 `mode` 可切 hybrid/text）；宽召回 `retrieve_k=100`
+→ 按文件配额（每文件保底 1 段、上限 `per_doc_cap`，带 0.7 分数门槛）收敛到 `candidates=30`
+→ 最终 `final_k=8` 段进提示词、每文件 ≤ `final_per_doc_cap`。`E-06` 账本记录
+宽召回/配额/限流删/覆盖删全程，`/api/prepare` 返回 `evidence_pool` 可按 `chunk_id` 回捞。
+**向量故障是显式的**：桥接启动跑 canary（`/health` 的 `vector_ok`），检索时分数全 -1
+即 `degraded`——不返回字面匹配段、`E-04` 标「检索服务异常」、生成侧按「无资料」作答
+（`coverage_rule` 的 degraded 分支），不再拿数学段答语文题。
+
 ---
 
 ## 三、问题类型与回答骨架

@@ -31,6 +31,20 @@ def pick_variant(t, cue):
     return t
 
 
+def cue_hit(t, question):
+    """在 cues 和 rec_cues 里找命中词，返回第一个命中的（没有则 None）。
+
+    变体触发词（rec_cues）必须参与这次扫描：模型把「推荐什么资源」判成
+    L5 时，主 cues（怎么/如何/规划…）一个都不命中，若只扫 cues，L5 的
+    资源推荐变体永远不会生效——cue 拿不到，pick_variant 就没机会看到
+    「推荐什么」。词根兜底同样要扫，否则模型不可用时变体也跟着失效。
+    """
+    for c in (t.get("cues") or []) + (t.get("rec_cues") or []):
+        if c in question:
+            return c
+    return None
+
+
 INTENT_CACHE = {}
 
 
@@ -477,14 +491,14 @@ def intent_from_rules(question, cfg):
         t = types.get(tid)
         if not t:
             continue
-        hit = next((c for c in (t.get("cues") or []) if c in question), None)
+        hit = cue_hit(t, question)
         if hit:
             return pick_variant(t, hit), "词根命中「%s」" % hit
     # 方案类词根要先于「句尾吗」规则：「有好的建议吗」含"建议"，不是在求证。
     # 这类词不参与上面的循环（方案类是默认类型），单独查一次。
     d0 = types.get(default_id)
     if d0:
-        hit5 = next((c for c in (d0.get("cues") or []) if c in question), None)
+        hit5 = cue_hit(d0, question)
         if hit5:
             return pick_variant(d0, hit5), "词根命中「%s」" % hit5
     if re.search(r"[吗么]\s*[？?!！]?\s*$", question) and not any(w in question for w in WH_WORDS):
@@ -629,7 +643,7 @@ def detect_intent(question, cfg, child=None, agent=None, evidence=None, got_out=
                 why += "；置信偏低，已并入词根结论"
                 t = types.get(rule_id) or t
                 tid = rule_id
-            cue = next((c for c in (t.get("cues") or []) if c in question), None)
+            cue = cue_hit(t, question)
             _remember_intent(key, tid, why, cue, got["secondary"] if tid == got["primary"] else [],
                              [] if evidence is not None else got["ask"],
                              "" if evidence is not None else got.get("ack"),

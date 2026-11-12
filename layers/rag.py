@@ -180,8 +180,13 @@ def _pick_diverse(items, final_k=6, per_doc_cap=2):
 
     不控文件数时 6 段可能全来自两篇，一篇讲偏就等于整份证据讲偏。
     先按每文件 cap 段挑，凑不满再把 cap 放宽到 3，避免文件太少时证据变太少。
+    0 分段（整节补全带出来的同节内容）排到有向量分的段后面补位：
+    它们的排序位置不代表相关性——实测 0.49 的资源段被 0 分段顶出
+    最终名单，而那个 0 分段对本题并没有向量依据。
     """
     items = list(items or [])
+    _pos = lambda it: (it.get("score") is not None and it["score"] > 0)
+    items = [it for it in items if _pos(it)] + [it for it in items if not _pos(it)]
     want = max(1, int(final_k or 6))
     span = min(3, len(items))
     for cap in (per_doc_cap or 2, 3):
@@ -422,6 +427,21 @@ def rag_search(question, cfg, rid=None, hint=None, skip_coverage=False,
             # 桥接侧的检索账本（宽召回/配额/文件数/限流删除数）原样带回，供上层记账
             coverage["retrieval"] = stats
         items = normalize_items(arr, rag.get("field_map") or {}, limit=limit)
+        # 向量支路空手时的降级，两层保险：
+        # ① 新桥接会显式打 degraded 标志并置空 items；② 旧桥接没有标志，
+        #    这里按「分数全 -1 且模式非 text」自查——那是向量检索空转、
+        #    只剩字面匹配段的症状（11-12 10:38 实测这些段是数学/英语口语转录），
+        #    照常返回会让生成侧拿错资料一本正经地答。两种都按「无资料」作答。
+        mode_used = str((payload.get("mode") if isinstance(payload, dict) else "") or "vector").lower()
+        all_fts = bool(items) and mode_used != "text" and all(
+            it.get("score") is not None and it["score"] < 0 for it in items)
+        if (isinstance(raw, dict) and raw.get("degraded")) or all_fts:
+            LOG.warning("[%s] [rag] 向量检索故障（degraded），不使用字面匹配段，按「无资料」作答", rid or "-")
+            deg_cov = {"status": "degraded", "subjects": [], "attributes": [],
+                       "missing": [], "usable_scope": [], "subject_match": {}}
+            if isinstance(stats, dict):
+                deg_cov["retrieval"] = stats
+            return [], "rag-degraded", deg_cov, []
         kept, dropped = filter_by_coverage(items, coverage)
         if dropped:
             LOG.info("[%s] [rag] 覆盖判定=%s，剔除 %d 段未覆盖问题主体的证据（主体=%s，缺失=%s）",
