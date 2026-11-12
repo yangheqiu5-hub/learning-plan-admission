@@ -428,9 +428,11 @@ class Handler(BaseHTTPRequestHandler):
                     if k.startswith("冲突："):
                         field = k[len("冲突："):]
                         _apply_conflict(field, v, question, child, slots, ctx, trace)
-                        # 以问题为准的字段不能再进档案上下文，否则模型仍会被旧值带偏
-                        if str(v).startswith("按我刚说的"):
-                            mask.append(field)
+                        # 按我刚说的/还不确定 = 举例或别人家的孩子：整档案不进上下文
+                        #（ADR-0015，用户口径：不按档案走就完全不结合档案），
+                        # 生成侧看到 "*" 时把档案整块拿掉。
+                        if str(v).startswith(("按我刚说的", "还不确定")):
+                            mask.append("*")
                         filled += 1
                         continue
                     slots[k] = v
@@ -471,6 +473,33 @@ class Handler(BaseHTTPRequestHandler):
                         post_form, trigger = {"type": "condition_check", "round": 1}, "条件"
                 LOG.info("[%s] P-06 追问触发=%s（policy=restricted）| 冲突=%d 条 | 条件命中=%s | 已核对=%d 项",
                          rid, trigger, len(conf_fields), "是" if cond else "否", len(gap_keys))
+
+            # 冲突裁决的口径说明（ADR-0015）：裁决发生在 prepare，生成侧只执行这份 note。
+            # mask 里的 "*" 表示整档案不进上下文（举例/别家孩子）。
+            answer_note = ""
+            cmode = (ctx or {}).get("_conflict")
+            if cmode in ("mine", "unsure", "both"):
+                pairs = [(str(ctx.get(f) or "").strip(), str(child.get(f) or "未填"))
+                         for f in ("grade", "district") if str(ctx.get(f) or "").strip()]
+                if pairs:
+                    nv = "、".join(p[0] for p in pairs)
+                    ov = "、".join(p[1] for p in pairs)
+                    if cmode == "mine":
+                        answer_note = (
+                            "家长确认：问题里的孩子不是档案里的这个孩子（在举例或说别家孩子）。"
+                            "本次完全不使用档案——不得引用档案里的年级、区县、时间轴等任何信息，"
+                            "按问题原样作答；第一句写明「按您说的 %s 算」。" % nv)
+                    elif cmode == "unsure":
+                        answer_note = (
+                            "家长还没确认按哪个口径：先按问题里说的「%s」作答，同样不使用档案；"
+                            "第一句写明「先按您说的 %s 算——档案里记的是「%s」，"
+                            "若档案过时请到「档案」页更新（对话里不会改档案）」。" % (nv, nv, ov))
+                    else:
+                        answer_note = (
+                            "家长要求两种口径都答：先按「%s」写完整一版，标题行注明「按 %s 算」；"
+                            "再按档案「%s」写完整一版，标题行注明「按 %s 算」。"
+                            "两版结论都要完整可执行，不许只写「视情况而定」；"
+                            "两版合计字数可放宽到常规上限的一倍。" % (nv, nv, ov, ov))
 
             answer_mode = None
             if restricted and not force_answer:
@@ -540,6 +569,7 @@ class Handler(BaseHTTPRequestHandler):
                 "post_form": post_form,
                 "answer_mode": answer_mode,
                 "profile_mask": mask,
+                "answer_note": answer_note,
                 "evidence": evidence,
                 "coverage": coverage,
                 "retrieval": coverage.get("retrieval") or {},
@@ -580,20 +610,24 @@ class Handler(BaseHTTPRequestHandler):
             kind = data.get("kind") or "GENERAL"
             profile = data.get("profile") or read_json(PROFILE_PATH, {})
             child = active_child(profile)
-            # 冲突裁决选「按我刚说的」时，对应字段不再进档案上下文；
-            # 只剔除冲突字段，区县、时间轴这些前提保留，否则政策题会答空。
+            # 冲突裁决的执行端：mask 里的 "*" = 整档案不进上下文（举例/别家孩子，ADR-0015）；
+            # 字段级 mask 是旧口径（只剔除冲突字段），保留兼容。
             mask = [k for k in (data.get("profile_mask") or []) if k]
-            child_for_prompt = {k: v for k, v in (child or {}).items() if k not in mask}
-            # 冲突裁决后模型看不到裁决过程（字段被剔除或按档案保留），用一句话告知本次口径
-            note = ""
-            if mask:
-                vals = [str(slots.get(k) or "").replace("（本会话）", "").strip() for k in mask]
+            if "*" in mask:
+                child_for_prompt = {}
+            else:
+                child_for_prompt = {k: v for k, v in (child or {}).items() if k not in mask}
+            # 口径以 prepare 组好的 answer_note 为准（四分支的完整指令在那一侧）；
+            # 没带 note 时退回旧版兜底（老会话、直发）
+            note = (data.get("answer_note") or "").strip()
+            if not note and mask:
+                vals = [str(slots.get(k) or "").replace("（本会话）", "").strip() for k in mask if k != "*"]
                 vals = [v for v in vals if v]
                 if vals:
                     v = "、".join(vals)
                     note = ("家长刚才说的与档案不一致，本次按「%s」算，档案里的旧值不再使用；"
                             "第一句必须写明「按您说的 %s 算」。" % (v, v))
-            else:
+            if not note:
                 kept = [str(v).replace("（以档案为准）", "").strip() for v in slots.values()
                         if str(v).endswith("（以档案为准）")]
                 kept = [v for v in kept if v]

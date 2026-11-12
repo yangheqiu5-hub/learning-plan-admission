@@ -111,7 +111,9 @@ def ask_conflict(question, child, answered=()):
     """档案与本次提问不一致 → 先问按哪个算，不许静默改档案。
 
     这是「档案被一句话改掉」的唯一正确处置：把冲突摊到家长面前，
-    而不是替家长决定谁对。答案会决定本轮用哪个值，以及要不要写回档案。
+    而不是替家长决定谁对。四个选项各自的理由要写对位置：
+    「举例/别人家孩子」是「按我刚说的」的理由（问的不是档案里这个孩子，
+    所以答案完全不结合档案）；「问题里说错了」是「按档案」的理由。
     """
     out = []
     for u in detect_updates(question, child):
@@ -123,11 +125,12 @@ def ask_conflict(question, child, answered=()):
             "label": "档案里记的是「%s」，您刚提到「%s」，按哪个算？" % (old, u["value"]),
             "why": "这两个值对应的路线和时间窗口完全不同，按错了整篇都白写",
             "options": [
-                "按我刚说的：%s" % u["value"],
-                "按档案：%s（刚才是在举例或说别人家孩子）" % old,
-                "先不改，两种都按",
+                "按我刚说的（%s，我是在举例或说别人家的孩子）" % u["value"],
+                "按照档案（%s，我问题里面的信息写错了）" % old,
+                "两种都给出答案",
+                "还不确定",
             ],
-            "rec": "按我刚说的：%s" % u["value"],
+            "rec": "按我刚说的（%s，我是在举例或说别人家的孩子）" % u["value"],
             "_field": u["key"],
             "_value": u["value"],
         })
@@ -135,7 +138,15 @@ def ask_conflict(question, child, answered=()):
 
 
 def _apply_conflict(field, answer, question, child, slots, ctx, trace):
-    """裁决「档案 vs 本次提问」。裁决结果只进本会话上下文，档案保持原样。"""
+    """裁决「档案 vs 本次提问」。裁决结果只进本会话上下文，档案保持原样。
+
+    四个分支（ADR-0015）：
+      mine    按我刚说的——问的是举例/别人家孩子，答案完全不结合档案（整档案屏蔽）；
+      profile 按档案——问题里的值是笔误，照档案答；
+      both    两种都给——双版本，每版开头标注口径；
+      unsure  还不确定——先按问题原样答，档案不参与，提示档案页可改。
+    裁决模式写进 ctx["_conflict"]，由 prepare 据此组 mask 与 answer_note。
+    """
     old = child.get(field) or ""
     if field == "grade":
         new_val, label = guess_grade(question) or "", "就读年级"
@@ -144,15 +155,25 @@ def _apply_conflict(field, answer, question, child, slots, ctx, trace):
     if answer.startswith("按我刚说的"):
         slots[field] = new_val + "（本会话）"
         ctx[field] = new_val
-        trace.append({"code": "S-05", "text": "冲突裁决：本会话按「%s」作答，档案仍为「%s」，未修改" % (
+        ctx["_conflict"] = "mine"
+        trace.append({"code": "S-05", "text": "冲突裁决：按「%s」算（举例/别家孩子），本答案不使用档案；档案仍为「%s」，未修改" % (
             new_val, old or "未填")})
-    elif answer.startswith("按档案"):
+    elif answer.startswith("还不确定"):
+        slots[field] = new_val + "（本会话，口径未确认）"
+        ctx[field] = new_val
+        ctx["_conflict"] = "unsure"
+        trace.append({"code": "S-05", "text": "冲突未定：先按「%s」答且不使用档案（档案仍为「%s」），提示家长可在档案页更新" % (
+            new_val, old or "未填")})
+    elif answer.startswith("按档案") or answer.startswith("按照档案"):
         slots[field] = old + "（以档案为准）"
+        ctx["_conflict"] = "profile"
         trace.append({"code": "S-05", "text": "冲突裁决：%s 按档案「%s」，本次提到的值不采用" % (
             label, old or "未填")})
     else:
         slots[field] = "%s（本次）/ %s（档案）" % (new_val, old or "未填")
-        trace.append({"code": "S-05", "text": "冲突未裁决：%s 两种取值都保留，回答需分别说明" % label})
+        ctx["_conflict"] = "both"
+        trace.append({"code": "S-05", "text": "冲突裁决：两种口径都答，每版需分别标注（%s / %s）" % (
+            new_val, old or "未填")})
 
 
 ASK_TOTAL_MAX = 6  # 每轮追问条数硬上限：一轮问完整个前沿，提示词建议 2—4 条

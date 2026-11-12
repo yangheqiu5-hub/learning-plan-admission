@@ -706,6 +706,7 @@ async function runTurn(m, question, extra, keepText, skipForm, touched, retry) {
   m.postForm = prep.post_form || null;
   m.profileMask = prep.profile_mask || [];
   m.answerMode = prep.answer_mode || null;
+  m.answerNote = prep.answer_note || '';
   // 记住这一轮问的是第几轮：作答后原样回传，后端据此决定还问不问
   if (prep.form && prep.form.round) m.askRound = prep.form.round;
   if (prep.post_form && prep.post_form.round) m.askRound = prep.post_form.round;
@@ -748,6 +749,7 @@ async function runTurn(m, question, extra, keepText, skipForm, touched, retry) {
         evidence: prep.evidence, coverage: prep.coverage,
         gate: prep.gate, kind: prep.kind, profile: S.profile,
         profile_mask: m.profileMask || [], answer_mode: m.answerMode || null,
+        answer_note: m.answerNote || '',
       }),
     });
     if (!res.ok || !res.body) throw new Error('生成失败（' + res.status + '）');

@@ -365,6 +365,13 @@
   配了 variants.rec 也永远不生效。现在统一走 cue_hit（扫 cues + rec_cues），
   cues 优先，主 cue 命中仍是主骨架。
 
+· 冲突裁决的选项理由要安对位置，屏蔽要挡就挡整档案（2026-11-12，ADR-0015）。
+  「举例/别人家孩子」是「按我刚说的」的理由，旧版却挂在「按档案」选项上；
+  且只把冲突字段从档案剔除不够——问的是别家孩子，答案里照样出现张小乙的
+  2029 中考时间轴。现在 mask 用 "*" 表示整档案不进上下文（child_for_prompt={}），
+  档案一个字不改，四种裁决（mine/unsure/both/profile）各自的口径指令
+  由 prepare 组成 answer_note 下发，生成端只执行。
+
 
 ====================================================================
 六、文档索引
@@ -384,6 +391,7 @@ docs/adr/              架构决策记录
   0012-检索对齐与向量故障降级.md   ← vector 默认、canary、degraded、主体匹配剥学段前缀
   0013-L5资源推荐变体放宽到700字.md ← 资源题 3—5 个推荐；cue 扫描扩 rec_cues
   0014-下一步可以问定为家长提问.md ← 问题 chips 点击即发；要信息只走追问表单
+  0015-档案冲突裁决四选一.md       ← 按我刚说的=整档案不进上下文；理由注解归位
 qc_length_check.py     字数回归脚本（跑完整 prepare→stream，统计字数与追问）
 qc_ask_check.py        追问回归脚本（只跑 prepare，查追问质量/冲突/档案零写入）
 qc_profile_check.js    档案页冒烟（node，零依赖，最小 DOM 桩跑 renderProfile/collectProfile，
