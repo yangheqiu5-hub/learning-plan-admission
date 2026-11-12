@@ -673,6 +673,7 @@ async function runTurn(m, question, extra, keepText, skipForm, touched, retry) {
   m.trace = prep.trace || [];
   m.gate = prep.gate || {};
   m.evidence = prep.evidence || [];
+  m.coverage = prep.coverage || {};
   m.slots = prep.slots || {};
   m.kind = prep.kind || 'GENERAL';
   m.childBrief = prep.child_brief;
@@ -715,7 +716,8 @@ async function runTurn(m, question, extra, keepText, skipForm, touched, retry) {
       body: JSON.stringify({
         qid: qid,
         question: question, agent_id: prep.agent.id, slots: prep.slots,
-        evidence: prep.evidence, gate: prep.gate, kind: prep.kind, profile: S.profile,
+        evidence: prep.evidence, coverage: prep.coverage,
+        gate: prep.gate, kind: prep.kind, profile: S.profile,
       }),
     });
     if (!res.ok || !res.body) throw new Error('生成失败（' + res.status + '）');
@@ -906,6 +908,27 @@ function pfCard(key, title, readHtml, editHtml) {
     + '</div>';
 }
 
+/* 删除一个孩子档案：不可恢复。至少保留一个；删的是当前孩子时自动切到相邻那个。
+   档案整份 POST 回服务端，与「编辑→完成」走同一条写盘路径。 */
+async function delKid(id) {
+  const kids = S.profile.children || [];
+  const k = kids.find(x => x.id === id);
+  if (!k) return;
+  if (kids.length <= 1) { toast('至少保留一个孩子档案'); return; }
+  const info = [k.grade, [k.province, k.city, k.district].filter(Boolean).join('')].filter(Boolean).join('｜');
+  if (!confirm('删除「' + (k.name || '孩子') + '」的档案？' + (info ? '\n' + info : '') + '\n删除后无法恢复。')) return;
+  const idx = kids.findIndex(x => x.id === id);
+  S.profile.children = kids.filter(x => x.id !== id);
+  if (S.profile.activeId === id) {
+    S.profile.activeId = S.profile.children[Math.max(0, idx - 1)].id;
+  }
+  Object.keys(profEdit).forEach(key => delete profEdit[key]);
+  save(LS.profile, S.profile);
+  if (S.online) { try { await api('/api/profile', S.profile); } catch (e) {} }
+  renderKidChip(); renderProfile();
+  toast('已删除');
+}
+
 function renderProfile() {
   const c = activeChild();
   const box = $('#view-profile');
@@ -920,7 +943,12 @@ function renderProfile() {
 
   const kids = '<div class="pf-kids">'
     + S.profile.children.map(k =>
-        '<button class="chip' + (k.id === c.id ? ' on' : '') + '" data-kid="' + k.id + '">' + esc(k.name || '孩子') + '</button>'
+        '<span class="kid-wrap">'
+        + '<button class="chip' + (k.id === c.id ? ' on' : '') + '" data-kid="' + k.id + '">' + esc(k.name || '孩子') + '</button>'
+        + (S.profile.children.length > 1
+            ? '<button class="kid-del" data-delkid="' + k.id + '" title="删除这个孩子" aria-label="删除这个孩子">×</button>'
+            : '')
+        + '</span>'
       ).join('')
     + '<button class="chip-circle" id="addKid" title="添加孩子">+</button></div>';
 
@@ -1018,6 +1046,11 @@ function renderProfile() {
     S.profile.activeId = kid.id;
     save(LS.profile, S.profile); renderKidChip(); renderProfile();
   };
+
+  $$('#view-profile [data-delkid]').forEach(b => b.onclick = (e) => {
+    e.stopPropagation();
+    delKid(b.dataset.delkid);
+  });
 
   /* 编辑 / 完成：点完成才写盘并同步服务端 */
   $$('#view-profile [data-pfedit]').forEach(b => b.onclick = async () => {

@@ -39,7 +39,33 @@ def profile_facts(child):
     return "\n".join(lines)
 
 
-def build_messages(question, agent, child, slots, evidence, gate, kind, intent=None):
+def coverage_rule(coverage):
+    """只在一段可用证据都没有时，明确告诉模型「没有资料」。
+
+    部分覆盖时不写覆盖说明：LLM 抽的主体有时是「围棋」、有时是「围棋段位」，
+    据此断言「资料覆盖了A、没覆盖B」并不可靠，宁可不说；部分覆盖交给
+    「无支撑判断要标没有可靠依据」的通用规则处理。
+    """
+    cov = coverage or {}
+    if cov.get("status") != "none":
+        return ""
+    missing = cov.get("missing") or []
+    subjects = [m.get("value") for m in missing if m.get("slot") == "subject" and m.get("value")]
+    if not subjects:
+        subjects = [s for s in (cov.get("subjects") or []) if s]
+    subject_text = "、".join("「%s」" % s for s in subjects[:2]) or "这个问题"
+    return (
+        "【证据硬约束】本次检索到的资料没有覆盖%s，与本题不匹配。\n"
+        "你必须：\n"
+        "①第一句就说明：资料中没有专门针对%s的内容；\n"
+        "②不得引用这些资料，正文不得出现 [1][2] 之类的引用编号；\n"
+        "③段位、费用、时长这类具体数据一律写「这一项我没有可靠来源」，"
+        "禁止给出数值、区间或「大约」；\n"
+        "④可以给通用判断方法，以及家长需要向机构核实的问题清单。\n"
+    ) % (subject_text, subject_text)
+
+
+def build_messages(question, agent, child, slots, evidence, gate, kind, intent=None, coverage=None):
     # 槽位用中文标签给模型看：传 country/grade 这种英文 key，模型会当变量名而不是事实
     label_of = {s["key"]: (s.get("label") or s["key"]) for s in (agent.get("slots") or [])}
     label_of.setdefault("grade", "孩子现在的年级")
@@ -68,6 +94,10 @@ def build_messages(question, agent, child, slots, evidence, gate, kind, intent=N
             "必须包含原句「这个评估必须由医生做，我不能替您判断」。\n"
         )
 
+    cover_rule = coverage_rule(coverage)
+    if cover_rule:
+        cover_rule = "\n" + cover_rule
+
     # 插件自带的判断标准：prompt.md 写了正文才拼进来，纯注释视为没写。
     # 放在统一要求之后、档案之前——它约束的是「怎么判断」，不是「看到什么」。
     expert_rule = ""
@@ -83,7 +113,7 @@ def build_messages(question, agent, child, slots, evidence, gate, kind, intent=N
 2. 明确站队：能推荐就写「建议直接选 X」「优先 X」。不要用「各有千秋」「因人而异」「取决于」来代替结论。信息不足时基于已知部分给出倾向，并说明这是倾向而非定论。
 3. 每条建议必须落到可执行动作：做什么、多久做一次、怎么判断有没有效。禁止「多鼓励」「要耐心」「循序渐进」这类空话。
 4. 参数要具体：年龄、周期、频率、金额给区间或量级。没有资料支撑的数字，写「这一项我没有可靠来源，以机构当期简章为准」，禁止编造人数、比例、文号、排名。
-5. 引用资料时在句末标 [1][2]，编号必须对应下方参考资料；没有支撑的判断写「这部分我没有可靠依据」。
+5. 引用资料时在句末标 [1][2]，编号必须对应下方参考资料；没有支撑的判断写「这部分我没有可靠依据」。若【参考资料】整体与问题无关（答不上本题），不要引用、不要标号，直接说明没有可靠来源。
 6. 只用 Markdown 二级标题，禁止三级标题；章内用「- 」列表和 **加粗** 组织；需要并列比较参数时用表格。
 7. 只允许使用 ✅ 和 ❌ 两个语义标记（用于正反对照的章节标题与列表项），其余任何 emoji、数字锚点（1️⃣ 之类）和装饰性符号一律不用。
 8. 不承诺提分或见效时间；不做诊断、不给用药建议；政策类结论以官方当年发布为准。
@@ -94,7 +124,7 @@ def build_messages(question, agent, child, slots, evidence, gate, kind, intent=N
 13. 学段换算只引用【孩子档案】里「时间轴」给出的年份和年数，禁止自己拿年级去折算年份。档案没给时间轴时，只写「小学阶段」「初中阶段」这类学段说法，不写具体还有几年。
 14. 不解释自己的取舍，也不引用规则原话：正文里不出现「仅当……时适用」「按规范只写 2 个」「受字数限制」这类句子，只写结论本身。
 15. 首段结论必须落在家长问的那个对象上，不许换成一个相邻概念：问某所境外高校就答那所高校，问插班就答插班，不许答成内地统招、内地单列计划、别的国家或地区、或泛泛的「出国留学」。
-{intent_block}{gate_rule}{medical_rule}{expert_rule}
+{intent_block}{gate_rule}{cover_rule}{medical_rule}{expert_rule}
 【孩子档案】
 {brief}
 
@@ -108,6 +138,7 @@ def build_messages(question, agent, child, slots, evidence, gate, kind, intent=N
         persona=agent["persona"],
         intent_block=intent_block(intent),
         gate_rule=gate_rule,
+        cover_rule=cover_rule,
         medical_rule=medical_rule,
         expert_rule=expert_rule,
         brief=profile_facts(child),

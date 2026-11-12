@@ -179,9 +179,9 @@ class Handler(BaseHTTPRequestHandler):
             q = (body.get("query") or "北京市义务教育入学政策").strip()
             rid = qclog.bind(body.get("qid"), "RAG 自检：" + q)
             LOG.info("[%s] RAG 自检 | 查询=%s", rid, q)
-            ev, src = rag_search(q, cfg, rid)
-            LOG.info("[%s] RAG 自检结果 | 来源=%s | 命中=%d | %.2fs", rid, src, len(ev), time.time() - t)
-            return self._json({"ok": True, "source": src, "count": len(ev), "evidence": ev})
+            ev, src, cov = rag_search(q, cfg, rid)
+            LOG.info("[%s] RAG 自检结果 | 来源=%s | 命中=%d | 覆盖=%s | %.2fs", rid, src, len(ev), cov.get("status"), time.time() - t)
+            return self._json({"ok": True, "source": src, "count": len(ev), "coverage": cov, "evidence": ev})
 
         if path == "/api/llm/test":
             cfg2 = load_config()
@@ -234,22 +234,36 @@ class Handler(BaseHTTPRequestHandler):
 
             t = time.time()
             if ask_round > 0:
-                evidence, ev_src = cached_evidence(qid)
+                evidence, ev_src, coverage = cached_evidence(qid)
                 if evidence is None:
                     LOG.warning("[%s] E-04 按 qid 复用检索结果未命中（服务重启或多实例），重新检索", rid)
-                    evidence, ev_src = rag_search(question, cfg, rid)
-                    put_evidence(qid, evidence, ev_src)
+                    evidence, ev_src, coverage = rag_search(question, cfg, rid)
+                    put_evidence(qid, evidence, ev_src, coverage)
                 else:
                     LOG.info("[%s] E-04 检索结果按 qid 复用（第 %d 轮，不重复检索）", rid, ask_round + 1)
             else:
-                evidence, ev_src = rag_search(question, cfg, rid)
-                put_evidence(qid, evidence, ev_src)
+                evidence, ev_src, coverage = rag_search(question, cfg, rid)
+                put_evidence(qid, evidence, ev_src, coverage)
             trace.append({"code": "E-04", "text": "检索命中 %d 段（%s）" % (len(evidence), "本地 RAG" if ev_src == "rag" else "模拟知识库")})
-            LOG.info("[%s] E-04 检索 | 来源=%s | 命中=%d 段 | 耗时=%.2fs", rid, ev_src, len(evidence), time.time() - t)
+            LOG.info("[%s] E-04 检索 | 来源=%s | 命中=%d 段 | 覆盖=%s | 耗时=%.2fs",
+                     rid, ev_src, len(evidence), coverage.get("status"), time.time() - t)
+            cov_note = {
+                "none": "资料与本题不匹配，按无资料作答（缺失：%s）" % "、".join(
+                    m.get("value") or "" for m in (coverage.get("missing") or [])) ,
+                "partial": "资料只部分覆盖（缺失：%s）" % "、".join(
+                    m.get("value") or "" for m in (coverage.get("missing") or [])),
+                "full": "资料覆盖问题要素",
+                "skipped": "未做覆盖判定",
+            }.get(coverage.get("status"), "")
+            if coverage.get("status") in ("none", "partial"):
+                trace.append({"code": "E-05", "text": "证据覆盖：%s" % cov_note})
+                LOG.info("[%s] E-05 覆盖 | %s | 可用范围=%s", rid, cov_note,
+                         "、".join(coverage.get("usable_scope") or []) or "-")
             for e in evidence:
-                LOG.info("[%s]   #%d %s | 年份=%s | %d字 | %s | %s",
+                LOG.info("[%s]   #%d %s | 年份=%s | %d字 | 分数=%s | %s | %s",
                          rid, e.get("id"), qclog.brief(e.get("title"), 40),
                          e.get("year") or "未标注", len(e.get("content") or ""),
+                         ("%.4f" % e["score"]) if e.get("score") is not None else "-",
                          qclog.brief(e.get("source"), 30) or "-",
                          qclog.brief(e.get("content"), 50))
 
@@ -417,6 +431,7 @@ class Handler(BaseHTTPRequestHandler):
                 "missing": [s["key"] for s in missing],
                 "form": form,
                 "evidence": evidence,
+                "coverage": coverage,
                 "gate": gate,
                 "kind": kind,
                 "child_brief": child_brief(child),
@@ -435,6 +450,7 @@ class Handler(BaseHTTPRequestHandler):
             agent_id = data.get("agent_id") or "general"
             slots = data.get("slots") or {}
             evidence = data.get("evidence") or []
+            coverage = data.get("coverage") or {}
             gate = data.get("gate") or {}
             kind = data.get("kind") or "GENERAL"
             profile = data.get("profile") or read_json(PROFILE_PATH, {})
@@ -452,7 +468,7 @@ class Handler(BaseHTTPRequestHandler):
                      (intent or {}).get("name", "未启用"), intent_why)
             if llm_ready(cfg):  # 生成侧沿用 prepare 写入的类型缓存，不重发判定模型
 
-                messages = build_messages(question, agent, child, slots, evidence, gate, kind, intent)
+                messages = build_messages(question, agent, child, slots, evidence, gate, kind, intent, coverage)
                 sys_len = sum(len(m.get("content") or "") for m in messages)
                 ev_len = sum(len(e.get("content") or "") for e in evidence)
                 _cands = llm_candidates(cfg)

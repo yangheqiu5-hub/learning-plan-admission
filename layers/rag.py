@@ -2,8 +2,8 @@
 """检索与依据链：RAG 桥接调用、离线模拟语料、时效闸门、免责分级。
 
 这一层对上层暴露：
-    rag_search(question, cfg, rid) -> (evidence, source)
-    put_evidence(qid, evidence, src) / cached_evidence(qid)
+    rag_search(question, cfg, rid) -> (evidence, source, coverage)
+    put_evidence(qid, evidence, src, coverage) / cached_evidence(qid)
     validity_gate(question, evidence) -> gate
     disclaimer_for(question, agent) -> "POLICY" | "MEDICAL" | "GENERAL"
 """
@@ -29,25 +29,25 @@ _EVIDENCE_LOCK = threading.Lock()
 _EVIDENCE_CACHE_MAX = 200
 
 
-def put_evidence(qid, evidence, src):
+def put_evidence(qid, evidence, src, coverage=None):
     """检索完成后按 qid 存一份，供后续追问轮次复用。"""
     if not qid:
         return
     with _EVIDENCE_LOCK:
-        _EVIDENCE_CACHE[str(qid)] = (list(evidence or []), src)
+        _EVIDENCE_CACHE[str(qid)] = (list(evidence or []), src, dict(coverage or {}))
         while len(_EVIDENCE_CACHE) > _EVIDENCE_CACHE_MAX:
             _EVIDENCE_CACHE.popitem(last=False)
 
 
 def cached_evidence(qid):
-    """取同一问上一轮的检索结果；没取到返回 (None, None)，由调用方重跑检索。"""
+    """取同一问上一轮的检索结果；没取到返回 (None, None, None)，由调用方重跑检索。"""
     if not qid:
-        return None, None
+        return None, None, None
     with _EVIDENCE_LOCK:
         hit = _EVIDENCE_CACHE.get(str(qid))
     if not hit:
-        return None, None
-    return list(hit[0]), hit[1]
+        return None, None, None
+    return list(hit[0]), hit[1], dict(hit[2])
 
 def fill_tpl(obj, q):
     if isinstance(obj, str):
@@ -96,6 +96,10 @@ def normalize_items(items, field_map):
                 return v
 
             content = g("content") or g("text") or g("chunk") or ""
+            try:
+                score = float(g("score"))
+            except (TypeError, ValueError):
+                score = None
             out.append({
                 "id": i + 1,
                 "title": str(g("title") or g("name") or "片段 %d" % (i + 1)),
@@ -105,10 +109,37 @@ def normalize_items(items, field_map):
                 "publish_date": str(g("publish_date") or g("date") or ""),
                 "org": str(g("org") or g("publisher") or ""),
                 "doc_no": str(g("doc_no") or g("code") or ""),
+                "score": score,
+                "subject_match": it.get("subject_match") if isinstance(it.get("subject_match"), bool) else None,
             })
         else:
-            out.append({"id": i + 1, "title": "片段 %d" % (i + 1), "content": str(it)[:900], "source": "", "year": "", "publish_date": "", "org": "", "doc_no": ""})
+            out.append({"id": i + 1, "title": "片段 %d" % (i + 1), "content": str(it)[:900], "source": "", "year": "", "publish_date": "", "org": "", "doc_no": "", "score": None, "subject_match": None})
     return out
+
+
+def filter_by_coverage(items, coverage):
+    """按桥接返回的覆盖判定清理证据，返回 (保留, 剔除数)。
+
+    判定语义（见 rag/kotaemon .../coverage.py）：
+      none    —— 没有任何一条证据同时覆盖问题主体 → 全部剔除，按无资料作答；
+      partial —— 只有部分证据覆盖主体，其余是相邻主题 → 只保留主体命中的；
+      full    —— 已有证据覆盖全部要素 → 保留 top-k（逐条主体头匹配会误杀长句）；
+      skipped —— 判定不可用（语料无主体槽位/桥接旧版本）→ 原样保留，不猜。
+    主体未命中一律算跑题，避免「拿教育金规划回答围棋段位」。
+    """
+    status = (coverage or {}).get("status")
+    if status not in ("full", "partial", "none"):
+        return items, 0
+    if status == "none":
+        return [], len(items)
+    if status == "full":
+        # 判定为 full 说明要素已被覆盖；主体头匹配对长句容易误杀（如「北京中考…」），
+        # 这时不做逐条剔除，保留 top-k。
+        return items, 0
+    kept = [it for it in items if it.get("subject_match") is not False]
+    for i, it in enumerate(kept, start=1):
+        it["id"] = i
+    return kept, len(items) - len(kept)
 
 
 def mock_evidence(question):
@@ -235,7 +266,7 @@ def rag_search(question, cfg, rid=None):
         qclog.bind(rid)
     rag = cfg.get("rag", {})
     if not rag.get("enabled") or not rag.get("url"):
-        return mock_evidence(question), "mock"
+        return mock_evidence(question), "mock", {"status": "skipped"}
     try:
         body = json.dumps(fill_tpl(rag.get("request_template") or {"query": "{query}"}, question), ensure_ascii=False).encode("utf-8")
         headers = {"Content-Type": "application/json"}
@@ -246,10 +277,26 @@ def rag_search(question, cfg, rid=None):
         arr = get_path(raw, rag.get("response_path")) if rag.get("response_path") else None
         if not isinstance(arr, list):
             arr = first_list(raw) or []
-        return normalize_items(arr, rag.get("field_map") or {}), "rag"
+        coverage = raw.get("coverage") if isinstance(raw, dict) else None
+        if not isinstance(coverage, dict):
+            coverage = {"status": "skipped"}
+        items = normalize_items(arr, rag.get("field_map") or {})
+        kept, dropped = filter_by_coverage(items, coverage)
+        if dropped:
+            LOG.info("[%s] [rag] 覆盖判定=%s，剔除 %d 段未覆盖问题主体的证据（主体=%s，缺失=%s）",
+                     rid or "-", coverage.get("status"), dropped,
+                     coverage.get("subjects") or "-",
+                     [m.get("value") for m in (coverage.get("missing") or [])] or "-")
+        if items and not kept:
+            # 判定为 partial 但没有任何证据覆盖主体：对生成侧等价于「无资料」，
+            # 否则提示词会按「只覆盖相邻主题」写，实际却没有任何可用片段。
+            coverage = dict(coverage)
+            coverage["status"] = "none"
+            LOG.warning("[%s] [rag] 检索到的 %d 段都与问题无关，按「无资料」作答", rid or "-", len(items))
+        return kept, "rag", coverage
     except Exception as exc:
         LOG.warning("[%s] [rag] 调用失败：%s: %s | 已降级为内置示例资料", rid or "-", type(exc).__name__, exc)
-        return mock_evidence(question), "mock-fallback"
+        return mock_evidence(question), "mock-fallback", {"status": "skipped"}
 
 
 POLICY_WORDS = ["入学", "升学", "政策", "派位", "学区", "划片", "招生", "报名", "录取", "摇号", "中考", "小升初", "选科", "志愿"]

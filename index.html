@@ -263,6 +263,20 @@ main::-webkit-scrollbar,.msgs::-webkit-scrollbar{width:0}
 .pf-seg button.on{background:#fff;color:var(--ink);font-weight:500;box-shadow:0 1px 3px rgba(34,38,58,.13)}
 .pf-kids{display:flex;align-items:center;gap:8px;padding:12px 14px 2px}
 .pf-kids .chip{font-size:13px;padding:6px 15px}
+.kid-wrap{position:relative;flex:none;display:flex}
+.kid-wrap .chip{padding-right:29px}
+.kid-del{
+  position:absolute;right:5px;top:50%;transform:translateY(-50%);
+  width:17px;height:17px;padding:0;display:grid;place-items:center;
+  border:none;border-radius:50%;background:none;color:var(--hint);
+  font-size:13px;line-height:1;cursor:pointer;opacity:.38;
+  transition:opacity .15s,background .15s,color .15s;
+}
+.kid-wrap:hover .kid-del,.kid-wrap:focus-within .kid-del{opacity:1}
+.kid-wrap .chip.on ~ .kid-del{color:rgba(255,255,255,.75)}
+.kid-del:hover{background:var(--red-soft);color:var(--red);opacity:1}
+.kid-wrap .chip.on ~ .kid-del:hover{background:rgba(255,255,255,.22);color:#fff}
+@media (hover:none){.kid-del{opacity:1}}
 .chip-circle{
   flex:none;width:32px;height:32px;border-radius:50%;border:1px solid var(--line);background:#fff;
   color:var(--sub);font-size:18px;line-height:1;cursor:pointer;display:grid;place-items:center;padding:0 0 1px;

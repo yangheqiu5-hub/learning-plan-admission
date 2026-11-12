@@ -111,6 +111,9 @@ INTENT_SYS = (
     "不依赖家长的具体处境 → 前沿默认为空，直接出答案。只有问题里明确带了「我家 / 我们 / 我孩子」"
     "这类具体处境、而这个处境会改变标准的适用口径时，才问 1 条，且只问处境，不问口径。\n"
     "  L5 方案、L2 决策这两类才需要建完整的树——因为不同选择会导出不同方案。\n"
+    "  L2 二选一（「A 还是 B」「A 和 B 怎么选」）例外：家长是把拍板权交给你，A/B 本身就是答案，"
+    "不是要家长回答的前提。树从判据出发（更看重哪方面、预算、时间、接送条件），"
+    "第 1 轮只问判据，问完直接给结论；不许把 A/B 或「选哪个」做成节点，更不许把原题问回家长。\n"
     "\n"
     "【两个例子，照这个判断，不要照抄文字】\n"
     "例一（该收手）：家长问「北京小学怎么入学，需要什么条件和资格」，档案里是海淀区五年级。\n"
@@ -328,7 +331,7 @@ def intent_from_model(question, cfg, child=None, agent=None, ctx=None, evidence=
     if conf is not None and (conf <= 0 or conf > 1):
         conf = None
     split = [str(x).strip() for x in (obj.get("split") or []) if str(x).strip()]
-    asks = _parse_ask(obj)
+    asks = _parse_ask(obj, question)
     # 原始条数必须留痕：追问 0 条时才分得出「模型没给」还是「结构不合格被丢了」
     raw_n = len(obj.get("ask") or [])
     if raw_n != len(asks):
@@ -372,7 +375,7 @@ def _parse_tree(obj):
     return nodes
 
 
-def _parse_ask(obj):
+def _parse_ask(obj, question=""):
     """只做结构校验，不判断追问的内容好坏。
 
     「追问完全用提示词」的边界就在这里：问什么、问几个、要不要给推荐答案，
@@ -383,8 +386,13 @@ def _parse_ask(obj):
     是否把升学前提套到非升学题）已全部删除。它们曾经把好追问一起拦掉
     （deepseek 给的「线下（沉浸感强）/线上（时间灵活）」被判成复述），
     而模型的追问质量本来就取决于提示词，不取决于代码兜多少道闸。
+
+    唯一的例外是「二选一题把原题问回家长」：家长问「线上还是线下」，
+    模型又问「报线上班还是线下班」——这不是质量判断，而是把这道题的结论
+    当成了前提，答案必然原地打转。判据只看问句是否仍是二选一句式。
     """
     out = []
+    echo_choice = bool(question) and is_ab_choice(question)
     for a in (obj.get("ask") or []):
         if len(out) >= ASK_MAX:
             break
@@ -395,6 +403,9 @@ def _parse_ask(obj):
         opts = [str(x).strip() for x in (a.get("options") or []) if str(x).strip()][:4]
         if not key or not label or len(opts) < 2:
             LOG.info("[P-06] 丢弃结构不全的追问 | key=%r label=%r 选项=%d", key, label[:30], len(opts))
+            continue
+        if echo_choice and re.search(r"(还是|抑或|选哪|哪个好|怎么选)", label):
+            LOG.info("[P-06] 二选一题把原题问回家长，已丢弃 | %s", label[:30])
             continue
         # 只为防 UI 撑破，不是内容判断
         if len(key) > 16 or len(label) > 80:
