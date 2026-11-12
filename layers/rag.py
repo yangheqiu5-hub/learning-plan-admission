@@ -400,6 +400,8 @@ def rag_search(question, cfg, rid=None, hint=None, skip_coverage=False,
             payload["per_doc_cap"] = int(per_doc_cap or rag.get("per_doc_cap") or 3)
             payload["retrieve_k"] = int(rag.get("retrieve_k") or 100)
             payload["quota"] = bool(rag.get("pool_quota", True))
+            if rag.get("retrieval_mode"):
+                payload["mode"] = str(rag["retrieval_mode"])
             if skip_coverage:
                 payload["skip_coverage"] = True
         limit = int(payload.get("top_k") or 8) if isinstance(payload, dict) else 8
