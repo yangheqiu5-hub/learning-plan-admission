@@ -27,6 +27,10 @@ def pick_variant(t, cue):
             if k in v:
                 merged[k] = v[k]
         merged["_variant"] = "rec"
+        # 变体是模板模式（推荐清单骨架固定），不吃主骨架的策略模式与放开字数
+        # 开关（ADR-0018）——变体有自己的区间（ADR-0013：400—700）
+        merged.pop("strategy", None)
+        merged.pop("no_length_cap", None)
         return merged
     return t
 
@@ -681,11 +685,17 @@ def intent_block(intent):
     lines.append("## 给您的提醒")
     lines.append("## 下一步可以问")
     # 配额单独成段、按节编号，绝不能写进标题行：写进去模型会把括号原样抄成标题
+    # 策略模式（ADR-0018）下正文小节不定，节配额无从挂靠，同 no_length_cap 处理
+    no_cap = bool(intent.get("no_length_cap")) or bool(intent.get("strategy"))
     quota_lines = "；".join("%s 不少于 50 字、不超过 %d 字" % ((CN_NUM[i] if i < len(CN_NUM) else str(i + 1)), per)
                             for i in range(len(secs)))
     if intent.get("action"):
         quota_lines += "；先做一件事 ≤25 字"
     quota_lines += "；给您的提醒、下一步可以问各 ≤35 字"
+    if no_cap:
+        # 实验口径（no_length_cap，ADR-0017 同批）：放弃每节配额，只保留尾章纪律
+        quota_lines = ("；先做一件事 ≤25 字" if intent.get("action") else "")
+        quota_lines += "；给您的提醒、下一步可以问各 ≤35 字"
     # 模型爱在结尾补一段「（注：参考[1]显示……）」，把 35 字的反问章写成 120 字。
     # 只靠配额压不住，必须明确「到这就结束」。
     quota_lines += ("。全文写到「下一步可以问」就结束，后面不许再有任何括注、注释、"
@@ -709,25 +719,56 @@ def intent_block(intent):
         # 主类型是方案，不等于可以不回答同一句里问的价格。
         sec_rule = ("本问题另含 %s 类诉求：骨架不变，在正文对应章节内补一小节正面回答它，"
                     "不要另起一级标题，也不要只答主诉求。\n" % "、".join(sec))
+
+    strategy = intent.get("strategy") or []
+    if strategy:
+        # 策略模式（ADR-0018，用户口径「没模板、有策略」）：思路降级成指引，
+        # 正文小节由模型按材料组织、标题自拟；尾章是产品签名，仍固定。
+        # sections 键留作回退：删掉 strategy 即回到模板模式。
+        tail = (["## 先做一件事"] if intent.get("action") else []) \
+            + ["## 给您的提醒", "## 下一步可以问"]
+        steps = "\n".join("%d. %s" % (i + 1, s) for i, s in enumerate(strategy))
+        struct_block = (
+            "回答思路（不是章节结构——正文小节标题按内容自拟、按讲得清的方式组织，不许套固定句式）：\n"
+            "%s\n"
+            "无论怎么组织，上面各步的信息一个都不能丢。\n"
+            "正文之后固定尾章（产品签名，必须出现）：\n%s\n"
+            % (steps, "\n".join(tail))
+        )
+    else:
+        struct_block = ("骨架固定：按下面顺序写，标题文字可按内容微调，但不得增删章节、不得改顺序。\n%s\n"
+                        % "\n".join(lines))
+
+    if no_cap:
+        # 实验口径：不设每节/全文字数与要点数上限，按材料写全。
+        # 尾章配额必须保留：先做一件事是签名动作章（≤25 字），不是小作文（实测被写过 296 字）
+        tail_quota = (("先做一件事 ≤25 字；" if intent.get("action") else "")
+                      + "给您的提醒、下一步可以问各 ≤35 字")
+        hard_rule = ("篇幅宁全勿缺：按材料把要点写完整，不设全文与每节字数上限、每节要点数不限；"
+                     "标题行必须是纯文字，不得出现任何字数说明、表情符号或括号注解。"
+                     "（放开只管正文）尾章配额（硬要求）：%s。\n" % tail_quota)
+        tail_rule = "篇幅按材料需要写全，不设全文上限；写到「下一步可以问」就收尾。\n"
+    else:
+        hard_rule = ("字数配额（硬要求）：%s。每节最多 3 条要点、每条不超过 25 字；"
+                     "标题行必须是纯文字，不得出现任何字数说明、表情符号或括号注解；写完一节先数字数，超了就删解释句，只留结论和动作。\n"
+                     % quota_lines)
+        tail_rule = "全文硬上限 %d 字，目标 %d—%d 字。宁可少讲一个细节，也不许超。\n" % (hi_all, lo_all, hi_all)
     return (
         "\n【本题类型】%s（%s）\n"
         "%s"
         "%s（首段不超过 60 字，一句话说完，不讲背景）\n"
         "%s\n"
         "%s"
-        "骨架固定：按下面顺序写，标题文字可按内容微调，但不得增删章节、不得改顺序。\n"
-        "%s\n"
-        "字数配额（硬要求）：%s。每节最多 3 条要点、每条不超过 25 字；"
-        "标题行必须是纯文字，不得出现任何字数说明、表情符号或括号注解；写完一节先数字数，超了就删解释句，只留结论和动作。\n"
+        "%s"
+        "%s"
         "「下一步可以问」只写 1—2 个建议家长接着问我们的问题：写成家长能直接发送的原句"
         "（如「初一文言实词量要到多少才够中考？」），问出来要能推进这道题的下一步决策；"
         "禁止向家长索取信息的口吻（如「您孩子实词量是多少」——要信息走追问表单，不写进正文）；"
         "禁止「还有什么想问的吗」，也不许重复【本次已知信息】里家长已经确认过的内容。\n"
-        "全文硬上限 %d 字，目标 %d—%d 字。宁可少讲一个细节，也不许超。\n"
+        "%s"
         % (intent.get("name"), intent.get("id"), role_txt,
            intent.get("lead", ""),
-           rule_txt, sec_rule, "\n".join(lines), quota_lines,
-           hi_all, lo_all, hi_all)
+           rule_txt, sec_rule, struct_block, hard_rule, tail_rule)
     )
 
 
@@ -767,8 +808,6 @@ def intent_postcheck(rid, intent, text, mode=None):
             "[%s] G-12 后验（gap）| 字数 %d（要求 300—600）| %s", rid, n, verdict)
         return
     secs = intent.get("sections") or []
-    # 期望章节 = 正文章节 +（先做一件事）+ 给您的提醒 + 下一步可以问
-    expect = len(secs) + (1 if intent.get("action") else 0) + 2
     heads = len(re.findall(r"(?m)^## ", text))
     n = len(text.strip())
     lo, hi = intent.get("min_chars", 300), intent.get("max_chars", 520)
@@ -779,6 +818,16 @@ def intent_postcheck(rid, intent, text, mode=None):
         if len(body) > best:
             best = len(body)
             longest = "[%s]%d字" % (title.strip()[:8], len(body))
+    if intent.get("strategy"):
+        # 策略模式（ADR-0018）：正文小节数不定，只核对尾章齐全；字数纯记录
+        tail_expect = (1 if intent.get("action") else 0) + 2
+        verdict = "尾章齐全" if heads >= tail_expect else "尾章缺失"
+        (LOG.info if heads >= tail_expect else LOG.warning)(
+            "[%s] G-12 后验（strategy）| 章节 %d（尾章应 ≥%d）| 字数 %d | 最长节 %s | %s",
+            rid, heads, tail_expect, n, longest, verdict)
+        return
+    # 期望章节 = 正文章节 +（先做一件事）+ 给您的提醒 + 下一步可以问
+    expect = len(secs) + (1 if intent.get("action") else 0) + 2
     if heads != expect:
         verdict = "章节不符"
     elif n > hi:

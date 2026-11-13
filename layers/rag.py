@@ -129,6 +129,8 @@ def normalize_items(items, field_map, limit=8):
                 "publish_date": str(g("publish_date") or g("date") or ""),
                 "org": str(g("org") or g("publisher") or ""),
                 "doc_no": str(g("doc_no") or g("code") or ""),
+                # 来源可信度（官方规则/官方口径/经验判断，带精度标注），选科 kb 专用
+                "credibility": str(g("credibility") or ""),
                 "score": score,
                 "subject_match": it.get("subject_match") if isinstance(it.get("subject_match"), bool) else None,
                 # 追问后重排要靠这两个字段去重和限量：同一篇文档的同一段只能出现一次
@@ -139,7 +141,7 @@ def normalize_items(items, field_map, limit=8):
                 "is_section": bool(it.get("is_section")),
             })
         else:
-            out.append({"id": i + 1, "title": "片段 %d" % (i + 1), "content": clip_sentence(it, 1200), "source": "", "year": "", "publish_date": "", "org": "", "doc_no": "", "score": None, "subject_match": None, "chunk_id": "", "file_name": "", "section_title": "", "is_section": False})
+            out.append({"id": i + 1, "title": "片段 %d" % (i + 1), "content": clip_sentence(it, 1200), "source": "", "year": "", "publish_date": "", "org": "", "doc_no": "", "credibility": "", "score": None, "subject_match": None, "chunk_id": "", "file_name": "", "section_title": "", "is_section": False})
     return out
 
 
@@ -189,7 +191,11 @@ def _pick_diverse(items, final_k=6, per_doc_cap=2):
     items = [it for it in items if _pos(it)] + [it for it in items if not _pos(it)]
     want = max(1, int(final_k or 6))
     span = min(3, len(items))
-    for cap in (per_doc_cap or 2, 3):
+    # 单文档语料：每文件配额退化成自残——库里只有一本书时 final_k=8
+    # 也最多放 3 段。只有 1 个文件时跳过配额，按序取满 final_k。
+    names = {str(it.get("file_name") or it.get("source") or "") for it in items}
+    caps = (None,) if len(names) <= 1 else (per_doc_cap or 2, 3)
+    for cap in caps:
         out, per_doc = [], {}
         for it in items:
             name = str(it.get("file_name") or it.get("source") or "")
@@ -233,10 +239,13 @@ def rerank(pool, ranked, final_k=6, per_doc_cap=3):
             fused[key] = fused.get(key, 0.0) + 1.0 / (60 + i + 1)
             info.setdefault(key, it)
     out, per_doc = [], {}
+    # 单文档语料跳过每文件配额（同 _pick_diverse：一本书时配额只剩自残）
+    cap_on = len({str(it.get("file_name") or it.get("source") or "")
+                  for it in info.values()}) > 1
     for key, _ in sorted(fused.items(), key=lambda kv: -kv[1]):
         it = info[key]
         name = str(it.get("file_name") or it.get("source") or "")
-        if per_doc_cap and per_doc.get(name, 0) >= per_doc_cap:
+        if cap_on and per_doc_cap and per_doc.get(name, 0) >= per_doc_cap:
             continue
         per_doc[name] = per_doc.get(name, 0) + 1
         out.append(dict(it))
