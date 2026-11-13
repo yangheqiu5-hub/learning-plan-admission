@@ -379,6 +379,13 @@
   档案一个字不改，四种裁决（mine/unsure/both/profile）各自的口径指令
   由 prepare 组成 answer_note 下发，生成端只执行。
 
+· 两套「条件核对」机制不能并存：关键词触发器会抢题型骨架（2026-11-13，ADR-0016）。
+  restricted 追问的 condition_mode 原来带 PATH_WORDS（规划/路线/路径/升学/怎么走），
+  与 L5 cues 高度重叠——方案题全被 criteria/gap 两轮表单截走，L5 新骨架（读文
+  自查版）根本没机会出场。改骨架前先查有没有别的机制在同一道题上挂了钩，
+  关键词触发词与题型 cue 重叠就是信号。现在 PATH_WORDS 删除，表单只接
+  「条件/资格/材料」类（COND_WORDS），方案题归 L5 骨架。
+
 
 ====================================================================
 六、文档索引
@@ -399,6 +406,7 @@ docs/adr/              架构决策记录
   0013-L5资源推荐变体放宽到700字.md ← 资源题 3—5 个推荐；cue 扫描扩 rec_cues
   0014-下一步可以问定为家长提问.md ← 问题 chips 点击即发；要信息只走追问表单
   0015-档案冲突裁决四选一.md       ← 按我刚说的=整档案不进上下文；理由注解归位
+  0016-L5主骨架改为条件自查与补齐策略.md ← 条件→获取→自查→补齐；PATH_WORDS 退出条件核对；550—800 字
 qc_length_check.py     字数回归脚本（跑完整 prepare→stream，统计字数与追问）
 qc_ask_check.py        追问回归脚本（只跑 prepare，查追问质量/冲突/档案零写入）
 qc_profile_check.js    档案页冒烟（node，零依赖，最小 DOM 桩跑 renderProfile/collectProfile，

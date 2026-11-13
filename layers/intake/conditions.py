@@ -17,8 +17,6 @@ LOG = qclog.get("app")
 COND_WORDS = ("条件", "资格", "材料", "证件", "要求", "门槛", "流程",
               "怎么入学", "入学", "报名", "需要什么", "需要哪些", "要准备")
 
-PATH_WORDS = ("升学路径", "升学", "规划", "路线", "路径", "怎么走")
-
 CHECK_SYS = (
     "你是义务教育与升学政策的核对助手。给你一条家长问题和几段政策资料，"
     "请从资料里抽出家长可以逐条对照自己情况的条目。\n"
@@ -49,7 +47,9 @@ def condition_mode(question, agent, cfg=None):
     if (agent or {}).get("id") not in agents:
         return False
     q = question or ""
-    return any(w in q for w in COND_WORDS + PATH_WORDS)
+    # ADR-0016：规划/路线/路径这类方案题交给 L5 新骨架（读文自查），不再触发
+    # 核对表单——原 PATH_WORDS 与 L5 cues 高度重叠，会把方案题从 L5 骨架里抢走。
+    return any(w in q for w in COND_WORDS)
 
 
 def _json_list(text):
