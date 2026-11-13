@@ -819,12 +819,16 @@ def intent_postcheck(rid, intent, text, mode=None):
             best = len(body)
             longest = "[%s]%d字" % (title.strip()[:8], len(body))
     if intent.get("strategy"):
-        # 策略模式（ADR-0018）：正文小节数不定，只核对尾章齐全；字数纯记录
-        tail_expect = (1 if intent.get("action") else 0) + 2
-        verdict = "尾章齐全" if heads >= tail_expect else "尾章缺失"
-        (LOG.info if heads >= tail_expect else LOG.warning)(
-            "[%s] G-12 后验（strategy）| 章节 %d（尾章应 ≥%d）| 字数 %d | 最长节 %s | %s",
-            rid, heads, tail_expect, n, longest, verdict)
+        # 策略模式（ADR-0018）：正文小节数不定，只核对尾章是否真的在场；字数纯记录。
+        # 只数章节数不够：正文小节自拟后，两个自拟小节就能把「应 ≥2」凑够，
+        # 尾章实际缺失也误报齐全（L4 冒烟抓到，L5 同代码路径一并修）。
+        titles = [x.strip() for x in re.findall(r"(?m)^##\s*(.+)$", text)]
+        need = (["先做一件事"] if intent.get("action") else []) + ["给您的提醒", "下一步可以问"]
+        missing_tail = [nm for nm in need if not any(nm in t for t in titles)]
+        verdict = "尾章齐全" if not missing_tail else "尾章缺失（%s）" % "、".join(missing_tail)
+        (LOG.info if not missing_tail else LOG.warning)(
+            "[%s] G-12 后验（strategy）| 章节 %d | 字数 %d | 最长节 %s | %s",
+            rid, heads, n, longest, verdict)
         return
     # 期望章节 = 正文章节 +（先做一件事）+ 给您的提醒 + 下一步可以问
     expect = len(secs) + (1 if intent.get("action") else 0) + 2
