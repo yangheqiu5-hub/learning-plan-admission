@@ -87,7 +87,8 @@ def build_messages(question, agent, child, slots, evidence, gate, kind, intent=N
     slot_lines = "\n".join("- %s：%s" % (label_of.get(k, k), v) for k, v in slots.items()) or "- 无额外补充信息"
     ev_lines = []
     for e in evidence:
-        meta = "；".join([x for x in [e.get("org"), e.get("doc_no"), (e.get("publish_date") or "")] if x])
+        meta = "；".join([x for x in [e.get("org"), e.get("doc_no"),
+                                      (e.get("publish_date") or ""), e.get("credibility")] if x])
         ev_lines.append("[%d] %s%s\n%s" % (e["id"], e["title"], ("（%s）" % meta) if meta else "", e["content"]))
     ev_block = "\n\n".join(ev_lines) or "（无检索结果）"
 
