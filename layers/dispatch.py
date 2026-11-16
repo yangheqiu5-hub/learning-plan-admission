@@ -9,11 +9,29 @@ import re
 import qclog
 from core.llm import _complete_with, _intent_model, llm_complete, llm_ready
 from core.plugins import load_experts
+# 制度语汇表与时效闸门共用同一张（layers/rag.py）：「这句话在问规则」的判据只有一份，
+# 两处判法不一致就会出现「路由对但闸门漏」或反过来。
+from layers.rag import POLICY_WORDS
 
 LOG = qclog.get("app")
 
-def route_agent(question, cfg):
+def route_agent(question, cfg, prev_agent=None, ask_round=0):
     agents = load_experts(cfg=cfg)
+    # 1) 制度语汇抢占：词根最长命中会把「体育类目标专业必选哪些科目」判给特长专家
+    #    （「体育」2 字先命中），而特长库是教研语料、没有官方溯源，角标链接全会落空。
+    #    只要句子里出现制度语汇，这就是选科/升学规则问题，先于一切直接归 admission。
+    hits = [w for w in POLICY_WORDS if w and w in question]
+    if hits:
+        adm = next((a for a in agents if a["id"] == "admission"), None)
+        if adm:
+            return adm, "rule", "制度语汇命中「%s」" % hits[0]
+    # 2) 追问继承：追问是对同一话题的深入（qid 没换），上一轮路由已经判对过一次，
+    #    这轮再靠表面词根重新猜，等于丢掉已知答案去赌一个新的。换新问题（ask_round=0）
+    #    不受影响；追问里真问到了规则类内容，会被上面的制度语汇抢占接走。
+    if ask_round > 0 and prev_agent:
+        prev = next((a for a in agents if a["id"] == prev_agent), None)
+        if prev:
+            return prev, "inherit", "追问沿用上一轮专家「%s」（新问题会自动重新路由）" % prev["name"]
     best_agent, best_kw, best_len = None, None, 0
     for a in agents:
         for kw in a.get("keywords", []):
@@ -30,7 +48,13 @@ def route_agent(question, cfg):
             msgs = [
                 {
                     "role": "system",
-                    "content": "你是意图分类器。只输出 JSON，不要解释。可选值见列表，无法归类输出 general。",
+                    "content": (
+                        "你是意图分类器。只输出 JSON，不要解释。可选值见列表，无法归类输出 general。\n"
+                        # 「等级考赋分怎么算」原来被判给 learning：模型看到「怎么算」就往学习方法上靠。
+                        # 判据得是「问规则还是问方法」，不是句式。
+                        "边界：问制度、规则、计分、资格、时间节点 → admission；"
+                        "问怎么学、怎么练、怎么提分、习惯与方法 → learning。"
+                    ),
                 },
                 {
                     "role": "user",

@@ -89,7 +89,17 @@ def build_messages(question, agent, child, slots, evidence, gate, kind, intent=N
     for e in evidence:
         meta = "；".join([x for x in [e.get("org"), e.get("doc_no"),
                                       (e.get("publish_date") or ""), e.get("credibility")] if x])
-        ev_lines.append("[%d] %s%s\n%s" % (e["id"], e["title"], ("（%s）" % meta) if meta else "", e["content"]))
+        head = "[%d] %s%s" % (e["id"], e["title"], ("（%s）" % meta) if meta else "")
+        # 官方原文链接带上文号，模型才能把「哪句话」和「哪份文件的原文」对上。
+        # 桥接没给链接的资料不补、不猜，head 保持原样。
+        links = [l for l in (e.get("links") or [])
+                 if isinstance(l, dict) and str(l.get("url") or "").startswith("http")]
+        if links:
+            pairs = " ；".join(
+                "【%s】%s" % (l.get("no") or l.get("title") or "来源", l["url"]) for l in links
+            )
+            head += "\n官方原文：%s" % pairs
+        ev_lines.append("%s\n%s" % (head, e["content"]))
     ev_block = "\n\n".join(ev_lines) or "（无检索结果）"
 
     gate_rule = ""
@@ -172,7 +182,7 @@ def build_messages(question, agent, child, slots, evidence, gate, kind, intent=N
 2. 明确站队：能推荐就写「建议直接选 X」「优先 X」。不要用「各有千秋」「因人而异」「取决于」来代替结论。信息不足时基于已知部分给出倾向，并说明这是倾向而非定论。
 3. 每条建议必须落到可执行动作：做什么、多久做一次、怎么判断有没有效。禁止「多鼓励」「要耐心」「循序渐进」这类空话。
 4. 参数要具体：年龄、周期、频率、金额给区间或量级。没有资料支撑的数字，写「这一项我没有可靠来源，以机构当期简章为准」，禁止编造人数、比例、文号、排名。
-5. 引用资料时在句末标 [1][2]，编号必须对应下方参考资料；没有支撑的判断写「这部分我没有可靠依据」。若【参考资料】整体与问题无关（答不上本题），不要引用、不要标号，直接说明没有可靠来源。
+5. 引用资料时在句末标 [1][2]，编号必须对应下方参考资料；没有支撑的判断写「这部分我没有可靠依据」。若【参考资料】整体与问题无关（答不上本题），不要引用、不要标号，直接说明没有可靠来源。凡陈述政策条文、文号、时间节点、条件门槛的句子必须标号；所引资料带「官方原文」链接的，在引用该条的段落末尾附上对应链接，同一条链接全文只写一次，不要每句重复。
 6. 只用 Markdown 二级标题，禁止三级标题；章内用「- 」列表和 **加粗** 组织；需要并列比较参数时用表格。
 7. 只允许使用 ✅ 和 ❌ 两个语义标记（用于正反对照的章节标题与列表项），其余任何 emoji、数字锚点（1️⃣ 之类）和装饰性符号一律不用。
 8. 不承诺提分或见效时间；不做诊断、不给用药建议；政策类结论以官方当年发布为准。

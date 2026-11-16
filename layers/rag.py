@@ -131,6 +131,9 @@ def normalize_items(items, field_map, limit=8):
                 "doc_no": str(g("doc_no") or g("code") or ""),
                 # 来源可信度（官方规则/官方口径/经验判断，带精度标注），选科 kb 专用
                 "credibility": str(g("credibility") or ""),
+                # 官方原文链接（按文号配对，最多 3 条），供回复里做可核实溯源
+                "links": [x for x in (it.get("links") or [])
+                          if isinstance(x, dict) and str(x.get("url") or "").startswith("http")][:3],
                 "score": score,
                 "subject_match": it.get("subject_match") if isinstance(it.get("subject_match"), bool) else None,
                 # 追问后重排要靠这两个字段去重和限量：同一篇文档的同一段只能出现一次
@@ -141,7 +144,7 @@ def normalize_items(items, field_map, limit=8):
                 "is_section": bool(it.get("is_section")),
             })
         else:
-            out.append({"id": i + 1, "title": "片段 %d" % (i + 1), "content": clip_sentence(it, 1200), "source": "", "year": "", "publish_date": "", "org": "", "doc_no": "", "credibility": "", "score": None, "subject_match": None, "chunk_id": "", "file_name": "", "section_title": "", "is_section": False})
+            out.append({"id": i + 1, "title": "片段 %d" % (i + 1), "content": clip_sentence(it, 1200), "source": "", "year": "", "publish_date": "", "org": "", "doc_no": "", "credibility": "", "links": [], "score": None, "subject_match": None, "chunk_id": "", "file_name": "", "section_title": "", "is_section": False})
     return out
 
 
@@ -392,12 +395,13 @@ def thread_bound(rid, fn):
 
 
 def rag_search(question, cfg, rid=None, hint=None, skip_coverage=False,
-               top_k=None, per_doc_cap=None):
+               top_k=None, per_doc_cap=None, agent=None):
     """检索一次，返回 (证据, 来源, 覆盖判定, 候选池)。
 
     证据是按覆盖判定清理过、并截到 final_k 的那几段；候选池是未过滤的全量召回，
     留给追问后重排补位。skip_coverage 用于追问后的二次检索：那一轮只负责补资料，
     不再重复跑一次覆盖判定（判定要抽槽位，花钱且慢）。
+    agent 决定检索范围（桥接按 kb_scope.json 过滤 doc_ids）；不传 = 全量。
     """
     # 检索跑在线程池里，线程换了但 rid 是同一个：绑一下，日志才会落进同一问的文件
     if rid:
@@ -416,6 +420,9 @@ def rag_search(question, cfg, rid=None, hint=None, skip_coverage=False,
             payload["quota"] = bool(rag.get("pool_quota", True))
             if rag.get("retrieval_mode"):
                 payload["mode"] = str(rag["retrieval_mode"])
+            if agent:
+                # 范围由桥接按 kb_scope.json 收敛；这里只做透传，不在应用侧猜语料归属
+                payload["agent"] = str(agent)
             if skip_coverage:
                 payload["skip_coverage"] = True
         limit = int(payload.get("top_k") or 8) if isinstance(payload, dict) else 8
@@ -470,7 +477,12 @@ def rag_search(question, cfg, rid=None, hint=None, skip_coverage=False,
         return mock_evidence(question), "mock-fallback", {"status": "skipped"}, []
 
 
-POLICY_WORDS = ["入学", "升学", "政策", "派位", "学区", "划片", "招生", "报名", "录取", "摇号", "中考", "小升初", "选科", "志愿"]
+# 制度类词根：判「这句话在问规则还是问方法」。缺一个词，时效闸门就整条失效
+# （「等级考赋分怎么算」原来被判 is_policy=false，直接跳过时效校验）。
+POLICY_WORDS = ["入学", "升学", "政策", "派位", "学区", "划片", "招生", "报名", "录取", "摇号",
+                "中考", "小升初", "选科", "志愿", "高考", "选考", "等级考", "合格考", "学考",
+                "赋分", "批次", "投档", "位次", "一分一段", "再选科目", "首选科目",
+                "必选", "科目要求"]
 
 
 def validity_gate(question, evidence):

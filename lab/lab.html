@@ -43,6 +43,24 @@
   .subj .nm { flex:1; }
   #dimhit { margin:6px 0; font-weight:600; }
   .ok { color:#1a7f37; } .bad { color:var(--warn); }
+  /* 规划报告（详版）面板 */
+  #rppanel { position:fixed; inset:0; background:rgba(15,23,42,.5); display:none; z-index:60; overflow-y:auto; }
+  #rppanel.open { display:block; }
+  .rpwrap { max-width:880px; margin:28px auto 48px; background:#fff; border-radius:12px; box-shadow:0 16px 48px rgba(0,0,0,.28); overflow:hidden; }
+  .rphead { display:flex; align-items:center; justify-content:space-between; gap:12px; padding:13px 26px; background:#f8fafc; border-bottom:1px solid var(--bd); position:sticky; top:0; z-index:2; }
+  .rptitle { font-size:16px; font-weight:700; }
+  .rpsub { font-size:12px; color:#8a9099; margin-top:2px; }
+  .rpbody { padding:6px 40px 40px; font-size:14.5px; line-height:1.8; }
+  .rpbody h2 { font-size:16.5px; margin:30px 0 10px; padding:2px 0 2px 12px; border-left:4px solid var(--me); }
+  .rpbody h3 { font-size:15px; margin:18px 0 8px; }
+  .rpbody table { border-collapse:collapse; width:100%; margin:10px 0 16px; font-size:13.5px; }
+  .rpbody th { background:#eef4fe; text-align:left; padding:7px 10px; border:1px solid #d8e2f2; }
+  .rpbody td { padding:7px 10px; border:1px solid var(--bd); vertical-align:top; }
+  .rpbody tbody tr:nth-child(even) td { background:#f8fafc; }
+  .rpbody ul, .rpbody ol { margin:6px 0 12px; padding-left:22px; }
+  .rpbody li { margin:4px 0; }
+  .rpbody p { margin:8px 0; }
+  .rpraw { white-space:pre-wrap; font-size:13px; color:#57606a; }
 </style>
 </head>
 <body>
@@ -61,6 +79,11 @@
   </section>
   <aside>
     <div class="panel">
+      <h3>智能体</h3>
+      <select id="agent"><option value="xueke">学科规划</option><option value="xuanke">高考选科</option></select>
+      <p class="hint">切换智能体 = 换剧本 + 重开新场。剧本是被试对象：在线编辑，保存即生效。</p>
+    </div>
+    <div class="panel">
       <h3>问诊剧本（系统提示词）</h3>
       <textarea id="playbook" spellcheck="false"></textarea>
       <p><button class="minor go" id="savepb">保存剧本</button> <span id="pbstate"></span></p>
@@ -73,11 +96,16 @@
       <p class="hint">本场每轮问答落双份留痕：lab/sessions/&lt;场次&gt;.jsonl + .md；每条家长消息计一轮，15 轮封顶。</p>
     </div>
     <div class="panel">
+      <h3>规划报告（详版九板块）</h3>
+      <p style="margin:0 0 6px"><button class="minor go" id="genreport">生成规划报告</button></p>
+      <p class="hint">聊天收口只出简版；九板块详版在这里单独生成，独立窗口排版展示。剧本热加载：改完剧本重新生成即可对比。</p>
+    </div>
+    <div class="panel">
       <h3>复刻对照表</h3>
       <p style="margin:0 0 6px"><button class="minor go" id="openscore">出对照表（顾问收口后点）</button></p>
       <div id="scorebox" hidden>
         <div id="autometrics"></div>
-        <h3 style="margin-top:12px">泡泡夏 13 维度（人工勾选）</h3>
+        <h3 id="dimtitle" style="margin-top:12px"></h3>
         <div id="dimhit"></div>
         <div id="dims"></div>
         <h3 style="margin-top:12px">主观打分（1—5 分）</h3>
@@ -90,12 +118,35 @@
     </div>
   </aside>
 </main>
+<div id="rppanel">
+  <div class="rpwrap">
+    <div class="rphead">
+      <div>
+        <div class="rptitle" id="rptitle">规划报告</div>
+        <div class="rpsub" id="rpsub"></div>
+      </div>
+      <div><button class="minor" id="rprev">重新生成</button> <button class="minor" id="rpclose">关闭</button></div>
+    </div>
+    <div class="rpbody" id="rpbody"></div>
+  </div>
+</div>
 <script>
 const MAXR = 15;
-const DIMS = ["年级与阶段", "早期启蒙与基础", "既往建议的执行情况", "强项学科现状（如数学）",
-  "阅读/相关弱项现状", "主诉症状的具体表现", "作业与日常时间安排", "校内表现（含老师等负面反馈）",
-  "在家/校外表现（正面反证）", "其他学科现状（如英语）", "报班与课程意向", "兴趣与优势（正面信号）", "家长心态与焦虑"];
-const S = { sid: "", msgs: [], busy: false, metrics: null };
+const DIMS = {
+  xueke: ["年级与阶段", "早期启蒙与基础", "既往建议的执行情况", "强项学科现状（如数学）",
+    "阅读/相关弱项现状", "主诉症状的具体表现", "作业与日常时间安排", "校内表现（含老师等负面反馈）",
+    "在家/校外表现（正面反证）", "其他学科现状（如英语）", "报班与课程意向", "兴趣与优势（正面信号）", "家长心态与焦虑"],
+  xuanke: ["年级与选科窗口", "六科成绩与位次", "兴趣与能力倾向", "专业/职业方向意向",
+    "学校开班与师资组合", "赋分与竞争环境", "家庭约束与升学路径", "参照案例（别人家孩子等）",
+    "既往准备与预案", "孩子自己的意愿", "老师意见（正反两面）", "改科成本与时间点", "家长心态与焦虑"]
+};
+const DIMTITLE = { xueke: "泡泡夏 13 维度（人工勾选）", xuanke: "选科 13 维度（草拟，待真实案例校准）" };
+const AGENT_LABEL = { xueke: "学科规划", xuanke: "高考选科" };
+const NOTE = {
+  xueke: "你是家长，先发主诉开场（例：孩子一年级，拼音 b 和 d 分不清，读字还漏字跳字，怎么做规划？）。顾问会先问、不先答。",
+  xuanke: "你是家长，先发主诉开场（例：孩子高一要选科了，物理还行但学得累，想学计算机，纠结物化生还是物化地，怕选错锁死专业，怎么弄？）。顾问会先问、不先答。"
+};
+const S = { agent: "xueke", sid: "", msgs: [], busy: false, metrics: null };
 const $ = id => document.getElementById(id);
 
 function rounds() { return S.msgs.filter(m => m.role === "user").length; }
@@ -130,7 +181,7 @@ async function send() {
     const res = await fetch("/api/chat/stream", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ session_id: S.sid, messages: S.msgs })
+      body: JSON.stringify({ agent: S.agent, session_id: S.sid, messages: S.msgs })
     });
     if (!res.ok) { const e = await res.json().catch(() => ({})); throw new Error(e.error || ("HTTP " + res.status)); }
     const reader = res.body.getReader(), dec = new TextDecoder();
@@ -166,15 +217,16 @@ function newSession() {
   post("/api/session/new").then(o => {
     S.sid = o.session_id; S.msgs = []; S.metrics = null;
     $("sid").textContent = S.sid;
-    $("msgs").innerHTML = '<div class="note">你是家长，先发主诉开场（例：孩子一年级，拼音 b 和 d 分不清，读字还漏字跳字，怎么做规划？）。顾问会先问、不先答。</div>';
+    $("msgs").innerHTML = '<div class="note">' + NOTE[S.agent] + '</div>';
     $("scorebox").hidden = true;
     updateRound(); $("q").focus();
   });
 }
 
 function renderDims() {
+  $("dimtitle").textContent = DIMTITLE[S.agent];
   const box = $("dims"); box.innerHTML = "";
-  DIMS.forEach((nm, i) => {
+  DIMS[S.agent].forEach((nm, i) => {
     const d = document.createElement("div"); d.className = "dim";
     d.innerHTML = '<span class="nm">' + (i + 1) + ". " + nm + "</span>";
     [["y", "问到"], ["n", "没问"], ["w", "问歪"]].forEach(([v, lb]) => {
@@ -191,9 +243,10 @@ function renderDims() {
 }
 
 function dimHit() {
-  const y = DIMS.filter((_, i) => ($("d" + i + "y") || {}).checked).length;
+  const dims = DIMS[S.agent];
+  const y = dims.filter((_, i) => ($("d" + i + "y") || {}).checked).length;
   $("dimhit").innerHTML = "问到 <b class='" + (y >= 8 ? "ok" : "bad") + "'>" + y + "</b> / 13（验收线 ≥8）"
-    + "　问歪 <b>" + DIMS.filter((_, i) => ($("d" + i + "w") || {}).checked).length + "</b>";
+    + "　问歪 <b>" + dims.filter((_, i) => ($("d" + i + "w") || {}).checked).length + "</b>";
 }
 
 async function openScore() {
@@ -216,7 +269,7 @@ async function openScore() {
 }
 
 function saveScore() {
-  const dims = DIMS.map((nm, i) => ({ dim: nm,
+  const dims = DIMS[S.agent].map((nm, i) => ({ dim: nm,
     state: ($("d" + i + "y") || {}).checked ? "问到" : (($("d" + i + "w") || {}).checked ? "问歪" : "没问") }));
   const score = { metrics: S.metrics, dims: dims,
     subjective: { timing: +$("s1").value, voice: +$("s2").value, overall: +$("s3").value },
@@ -227,17 +280,123 @@ function saveScore() {
 }
 
 function loadPlaybook() {
-  fetch("/playbook.md").then(r => r.text()).then(t => { $("playbook").value = t; });
+  fetch("/playbook?agent=" + S.agent).then(r => r.json()).then(o => {
+    if (o.ok) { $("playbook").value = o.text; $("pbstate").textContent = ""; }
+    else $("pbstate").textContent = o.error || "剧本加载失败";
+  });
+}
+
+let lastReport = "";
+
+function mdInline(s) {
+  return String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")
+    .replace(/\*\*(.+?)\*\*/g, "<b>$1</b>");
+}
+
+function mdToHtml(src) {
+  const lines = String(src || "").split(/\r?\n/), out = [];
+  let i = 0;
+  while (i < lines.length) {
+    const L = lines[i];
+    if (/^##\s+/.test(L)) { out.push("<h2>" + mdInline(L.replace(/^##\s+/, "")) + "</h2>"); i++; continue; }
+    if (/^###\s+/.test(L)) { out.push("<h3>" + mdInline(L.replace(/^###\s+/, "")) + "</h3>"); i++; continue; }
+    if (/^\|/.test(L)) {
+      const rows = [];
+      while (i < lines.length && /^\|/.test(lines[i])) { rows.push(lines[i]); i++; }
+      const cells = r => r.replace(/^\|/, "").replace(/\|\s*$/, "").split("|").map(c => c.trim());
+      if (rows.length >= 2 && /^[\s|:\-]+$/.test(rows[1])) {
+        let t = "<table><thead><tr>" + cells(rows[0]).map(c => "<th>" + mdInline(c) + "</th>").join("") + "</tr></thead><tbody>";
+        for (let j = 2; j < rows.length; j++)
+          t += "<tr>" + cells(rows[j]).map(c => "<td>" + mdInline(c) + "</td>").join("") + "</tr>";
+        out.push(t + "</tbody></table>");
+      } else rows.forEach(r => out.push("<p>" + mdInline(r) + "</p>"));
+      continue;
+    }
+    if (/^[-*]\s+/.test(L)) {
+      const it = [];
+      while (i < lines.length && /^[-*]\s+/.test(lines[i])) { it.push(lines[i].replace(/^[-*]\s+/, "")); i++; }
+      out.push("<ul>" + it.map(x => "<li>" + mdInline(x) + "</li>").join("") + "</ul>"); continue;
+    }
+    if (/^\d+[.、]\s*/.test(L)) {
+      const it = [];
+      while (i < lines.length && /^\d+[.、]\s*/.test(lines[i])) { it.push(lines[i].replace(/^\d+[.、]\s*/, "")); i++; }
+      out.push("<ol>" + it.map(x => "<li>" + mdInline(x) + "</li>").join("") + "</ol>"); continue;
+    }
+    if (!L.trim()) { i++; continue; }
+    const para = [L]; i++;
+    while (i < lines.length && lines[i].trim() && !/^(##|###|\||[-*]\s|\d+[.、])/.test(lines[i])) { para.push(lines[i]); i++; }
+    // 先逐行转义再拼接：先拼后转义会把 <br> 一起转成字面文本显示出来
+    out.push("<p>" + para.map(mdInline).join("<br>") + "</p>");
+  }
+  return out.join("\n");
+}
+
+function openReportPanel(sub) {
+  $("rptitle").textContent = "规划报告 · " + AGENT_LABEL[S.agent];
+  $("rpsub").textContent = sub || ("场次 " + S.sid);
+  $("rpbody").innerHTML = mdToHtml(lastReport);
+  $("rppanel").classList.add("open");
+  $("rppanel").scrollTop = 0;
+}
+
+async function genReport() {
+  if (S.busy) return;
+  if (!S.msgs.length) { alert("本场还没有对话，先聊完再生成报告"); return; }
+  S.busy = true;
+  $("rptitle").textContent = "规划报告 · " + AGENT_LABEL[S.agent] + "（生成中…）";
+  $("rpsub").textContent = "场次 " + S.sid + " · 正在按剧本生成九板块报告（约 1—2 分钟）";
+  $("rpbody").innerHTML = '<div class="rpraw">正在生成…</div>';
+  $("rppanel").classList.add("open");
+  let acc = "";
+  try {
+    const res = await fetch("/api/report", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ agent: S.agent, session_id: S.sid, messages: S.msgs })
+    });
+    if (!res.ok) { const e = await res.json().catch(() => ({})); throw new Error(e.error || ("HTTP " + res.status)); }
+    const reader = res.body.getReader(), dec = new TextDecoder();
+    let buf = "";
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      buf += dec.decode(value, { stream: true });
+      let i;
+      while ((i = buf.indexOf("\n\n")) >= 0) {
+        const line = buf.slice(0, i).trim(); buf = buf.slice(i + 2);
+        if (!line.startsWith("data:")) continue;
+        let obj; try { obj = JSON.parse(line.slice(5).trim()); } catch (e) { continue; }
+        if (obj.t) {
+          acc += obj.t;
+          $("rpbody").innerHTML = '<div class="rpraw">' + mdInline(acc) + "</div>";
+          $("rppanel").scrollTop = $("rppanel").scrollHeight;
+        }
+        if (obj.error) acc += "\n\n[错误] " + obj.error;
+      }
+    }
+  } catch (e) {
+    acc += (acc ? "\n\n" : "") + "[连接中断] " + e.message;
+  }
+  lastReport = acc;
+  if (acc.trim()) openReportPanel("场次 " + S.sid + " · 生成于 " + new Date().toLocaleTimeString("zh-CN"));
+  else $("rpbody").innerHTML = '<div class="rpraw">生成失败，请重试。</div>';
+  S.busy = false;
 }
 
 $("send").onclick = send;
+$("genreport").onclick = genReport;
+$("rprev").onclick = () => { if (!S.busy) genReport(); };
+$("rpclose").onclick = () => $("rppanel").classList.remove("open");
 $("q").addEventListener("keydown", e => {
   if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); send(); }
 });
 $("savepb").onclick = () => {
-  post("/api/script/save", { text: $("playbook").value }).then(o => {
+  post("/api/script/save", { agent: S.agent, text: $("playbook").value }).then(o => {
     $("pbstate").textContent = o.ok ? ("已保存 " + o.saved_at + "，下一条消息生效") : (o.error || "保存失败");
   });
+};
+$("agent").onchange = () => {
+  S.agent = $("agent").value;
+  loadPlaybook(); renderDims(); newSession();
 };
 $("newsession").onclick = () => { if (S.busy || confirm("重开新场？本场留痕保留在 lab/sessions/")) newSession(); };
 $("openscore").onclick = openScore;

@@ -391,25 +391,52 @@ function renderKidChip() {
 }
 
 /* ---------------- Markdown ---------------- */
-function inline(s) {
+/* 角标 → 官方原文超链接：证据 [n] 的主源链接（第一条），没有链接的证据保持纯角标。 */
+function refLinks(m) {
+  const map = {};
+  ((m && m.evidence) || []).forEach(e => {
+    const url = e.links && e.links.length ? e.links[0].url : '';
+    if (url) map[e.id] = url;
+  });
+  return map;
+}
+
+function inline(s, refs) {
   let t = esc(s);
+  // 末尾「政策原文」清单是 markdown 链接，先转，别被角标规则吃掉
+  t = t.replace(/\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)/g, (_m0, label, url) =>
+    '<a class="lnk" href="' + url + '" target="_blank" rel="noopener">' + label + '</a>');
+  t = t.replace(/\[(\d+)\]/g, (_m0, n) => {
+    const url = refs && refs[n];
+    return url
+      ? '<a class="ref" href="' + url + '" target="_blank" rel="noopener" title="点开官方原文">' + n + '</a>'
+      : '<span class="ref">' + n + '</span>';
+  });
+  // 强调只留语义不留符号：粗斜体 → 粗体 → 斜体，从长到短依次吃掉
+  t = t.replace(/\*\*\*([^*]+)\*\*\*/g, '<strong><em>$1</em></strong>');
   t = t.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
+  t = t.replace(/\*([^*]+)\*/g, '<em>$1</em>');
   t = t.replace(/`([^`]+)`/g, '<code>$1</code>');
-  t = t.replace(/\[(\d+)\]/g, '<span class="ref">$1</span>');
+  // 模型漏配对、或流式渲染赶到半截时，残留的裸 markdown 符号一律不上屏
+  t = t.replace(/[*`~]+/g, '');
   return t;
 }
 
-function md2html(src) {
+function md2html(src, refs, streaming) {
   if (!src) return '';
-  const lines = String(src).replace(/\r/g, '').split('\n');
+  let text = String(src).replace(/\r/g, '');
+  // 流式时收尾经常只有半截标记（**加 到这里断了），先把悬空的尾巴剪掉再渲染，
+  // 否则用户全程看着星星在文字前后闪
+  if (streaming) text = text.replace(/[*`~]{1,3}\s*$/, '');
+  const lines = text.split('\n');
   const out = [];
   let i = 0;
   while (i < lines.length) {
     const line = lines[i];
     if (/^\s*$/.test(line)) { i++; continue; }
     if (/^\s*---+\s*$/.test(line)) { out.push('<hr>'); i++; continue; }
-    const h = line.match(/^\s*#{2,4}\s+(.*)$/);
-    if (h) { out.push('<h3>' + inline(h[1]) + '</h3>'); i++; continue; }
+    const h = line.match(/^\s*#{1,6}\s+(.*)$/);
+    if (h) { out.push('<h3>' + inline(h[1], refs) + '</h3>'); i++; continue; }
     // 表格
     if (/^\s*\|/.test(line) && i + 1 < lines.length && /^\s*\|[\s:|-]+\|?\s*$/.test(lines[i + 1])) {
       const rows = [];
@@ -419,15 +446,15 @@ function md2html(src) {
         rows.push(lines[i].replace(/^\s*\|/, '').replace(/\|\s*$/, '').split('|').map(s => s.trim()));
         i++;
       }
-      out.push('<table><thead><tr>' + header.map(c => '<th>' + inline(c) + '</th>').join('') + '</tr></thead><tbody>' +
-        rows.map(r => '<tr>' + r.map(c => '<td>' + inline(c) + '</td>').join('') + '</tr>').join('') + '</tbody></table>');
+      out.push('<table><thead><tr>' + header.map(c => '<th>' + inline(c, refs) + '</th>').join('') + '</tr></thead><tbody>' +
+        rows.map(r => '<tr>' + r.map(c => '<td>' + inline(c, refs) + '</td>').join('') + '</tr>').join('') + '</tbody></table>');
       continue;
     }
     // 列表
     if (/^\s*[-*]\s+/.test(line)) {
       const items = [];
       while (i < lines.length && /^\s*[-*]\s+/.test(lines[i])) {
-        items.push('<li>' + inline(lines[i].replace(/^\s*[-*]\s+/, '')) + '</li>');
+        items.push('<li>' + inline(lines[i].replace(/^\s*[-*]\s+/, ''), refs) + '</li>');
         i++;
       }
       out.push('<ul>' + items.join('') + '</ul>');
@@ -436,22 +463,22 @@ function md2html(src) {
     if (/^\s*\d+\.\s+/.test(line)) {
       const items = [];
       while (i < lines.length && /^\s*\d+\.\s+/.test(lines[i])) {
-        items.push('<li>' + inline(lines[i].replace(/^\s*\d+\.\s+/, '')) + '</li>');
+        items.push('<li>' + inline(lines[i].replace(/^\s*\d+\.\s+/, ''), refs) + '</li>');
         i++;
       }
       out.push('<ol>' + items.join('') + '</ol>');
       continue;
     }
     if (/^\s*>\s?/.test(line)) {
-      out.push('<blockquote>' + inline(line.replace(/^\s*>\s?/, '')) + '</blockquote>');
+      out.push('<blockquote>' + inline(line.replace(/^\s*>\s?/, ''), refs) + '</blockquote>');
       i++; continue;
     }
     const buf = [line];
     i++;
-    while (i < lines.length && !/^\s*$/.test(lines[i]) && !/^\s*(#{2,4}\s|\||[-*]\s|\d+\.\s|>|---)/.test(lines[i])) {
+    while (i < lines.length && !/^\s*$/.test(lines[i]) && !/^\s*(#{1,6}\s|\||[-*]\s|\d+\.\s|>|---)/.test(lines[i])) {
       buf.push(lines[i]); i++;
     }
-    out.push('<p>' + inline(buf.join(' ')) + '</p>');
+    out.push('<p>' + inline(buf.join(' '), refs) + '</p>');
   }
   return out.join('');
 }
@@ -536,14 +563,19 @@ function aiEl(m) {
 
   let ev = '';
   if (m.done && m.evidence && m.evidence.length) {
+    // 标题也带上主源链接：角标是句子级溯源，这里是片段级溯源，两处都能点开核对
     ev = '<details class="ev"><summary><span>依据链 · ' + m.evidence.length + ' 条</span><em>条文 / 机关 / 年份</em></summary><div class="ev-body">'
-      + m.evidence.map(e => '<div class="ev-item"><div class="t">[' + e.id + '] ' + esc(e.title) + '</div>'
-        + '<div class="c">' + esc(e.content) + '</div><div class="m">'
-        + '<span>机关：' + esc(e.org || '未标注') + '</span>'
-        + '<span>年份：' + esc(e.year || '未标注') + '</span>'
-        + '<span>' + esc(e.publish_date || '无发布日期') + '</span>'
-        + (e.doc_no ? '<span>文号：' + esc(e.doc_no) + '</span>' : '<span>文号：未标注</span>')
-        + '</div></div>').join('')
+      + m.evidence.map(e => {
+          const u = e.links && e.links.length ? e.links[0].url : '';
+          const title = u ? '<a class="lnk" href="' + u + '" target="_blank" rel="noopener">' + esc(e.title) + '</a>' : esc(e.title);
+          return '<div class="ev-item"><div class="t">[' + e.id + '] ' + title + '</div>'
+            + '<div class="c">' + esc(e.content) + '</div><div class="m">'
+            + '<span>机关：' + esc(e.org || '未标注') + '</span>'
+            + '<span>年份：' + esc(e.year || '未标注') + '</span>'
+            + '<span>' + esc(e.publish_date || '无发布日期') + '</span>'
+            + (e.doc_no ? '<span>文号：' + esc(e.doc_no) + '</span>' : '<span>文号：未标注</span>')
+            + '</div></div>';
+        }).join('')
       + '</div></details>';
   }
 
@@ -559,8 +591,9 @@ function aiEl(m) {
   }
   const waiting = m.awaitingForm && !m.done;
   const ack = (m.form && m.form.ack) ? '<p class="wait-note">' + esc(m.form.ack) + '</p>' : '';
+  const refs = refLinks(m);
   const body = '<div class="md">'
-    + (bodyText ? ((m.done && !m.streaming) ? nextQChips(md2html(bodyText)) : md2html(bodyText))
+    + (bodyText ? ((m.done && !m.streaming) ? nextQChips(md2html(bodyText, refs)) : md2html(bodyText, refs))
       : waiting
         ? ack + '<p class="wait-note">写回答之前，想先跟您确认几项信息，这样结论会更贴合您家孩子。<br>'
           + '不想填也没关系，直接跳过，我按通用情况来答。</p>'
@@ -683,6 +716,9 @@ async function runTurn(m, question, extra, keepText, skipForm, touched, retry) {
       qid: qid, question: question, profile: S.profile,
       extra_slots: extra || {}, session_slots: (curConv() || {}).ctx || {},
       ask_round: askRound, force_answer: !!retry,
+      // 追问沿用上一轮专家：追问是对同一话题的深入，agent 是会话状态，
+      // 不该按新句子的表面词根重新猜（后端只在 ask_round>0 时采纳）
+      prev_agent: (m.agent && m.agent.id) || '',
     }, ctrl.signal);
   } catch (err) {
     if (m._turn !== turn || err.name === 'AbortError') return;
@@ -808,7 +844,7 @@ function scheduleRender(m) {
     renderQueue.forEach(mm => {
       const el = $('.msg-ai[data-id="' + mm.id + '"] .md');
       if (el) {
-        el.innerHTML = md2html(mm.text) + (mm.streaming ? '<span class="caret"></span>' : '');
+        el.innerHTML = md2html(mm.text, refLinks(mm), mm.streaming) + (mm.streaming ? '<span class="caret"></span>' : '');
         const th = $('.msg-ai[data-id="' + mm.id + '"] .think');
         if (th && th.open) th.open = false;
         if (th) $('summary', th).innerHTML = '<span class="dot"></span>已完成深度思考';
@@ -1269,7 +1305,7 @@ function delReport(id) {
 
 function openReader(rep) {
   $('#readerTitle').textContent = rep.title || '报告';
-  const secs = (rep.sections || []).map(s => '<h2>' + esc(s.heading) + '</h2><p>' + esc(s.body) + '</p>').join('');
+  const secs = (rep.sections || []).map(s => '<h2>' + esc(s.heading) + '</h2>' + md2html(s.body, null)).join('');
   const plan = (rep.plan || []).length
     ? '<h2>分阶段行动</h2><table><thead><tr><th>阶段</th><th>重点</th><th>具体动作</th></tr></thead><tbody>'
     + rep.plan.map(p => '<tr><td>' + esc(p.phase) + '</td><td>' + esc(p.focus) + '</td><td>' + esc(p.actions) + '</td></tr>').join('')

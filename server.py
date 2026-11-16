@@ -13,6 +13,7 @@
 """
 import json
 import os
+import re
 import socket
 import sys
 import time
@@ -42,6 +43,41 @@ from layers.rag import (DISCLAIMER_TEXT, answer_hint, cached_evidence, disclaime
                         put_evidence, rag_search, rerank, validity_gate)
 
 LOG = qclog.get("app")
+
+_LINK_CITE_RE = re.compile(r"\[(\d{1,2})\]")
+
+
+def append_official_links(text, evidence):
+    """正文没自带官方链接时，在末尾补一份「政策原文」清单。
+
+    只列正文真正引用到的编号，不把检索结果全倒出来；模型已经写出链接的不重复列。
+    提示词里要求过模型自己附链，但实测不稳（同一份资料有时写有时不写），
+    所以这条由代码兜底，保证政策类回答一定能点到原文。
+    """
+    body = text or ""
+    cited = {int(m) for m in _LINK_CITE_RE.findall(body)}
+    if not cited:
+        return ""
+    rows, seen = [], set()
+    for e in evidence or []:
+        try:
+            if int(e.get("id")) not in cited:
+                continue
+        except (TypeError, ValueError):
+            continue
+        # 只取主源一条：chunk 的 src_list 里常挂着「等 N 份」的次要依据，
+        # 全列出来会把体检、别校章程这类顺带引用的文件也算进政策原文，反而干扰核对。
+        for link in (e.get("links") or [])[:1]:
+            url = str(link.get("url") or "")
+            if not url.startswith("http") or url in seen or url in body:
+                continue
+            seen.add(url)
+            label = link.get("no") or link.get("title") or e.get("org") or "官方原文"
+            rows.append("- [%s](%s)" % (label, url))
+    if not rows:
+        return ""
+    return "\n\n---\n\n**政策原文（可点开核对）**\n" + "\n".join(rows) + "\n"
+
 
 def bridge_status(cfg):
     """探一下 RAG 桥接是否在线，只用于启动提示。"""
@@ -184,7 +220,7 @@ class Handler(BaseHTTPRequestHandler):
             q = (body.get("query") or "北京市义务教育入学政策").strip()
             rid = qclog.bind(body.get("qid"), "RAG 自检：" + q)
             LOG.info("[%s] RAG 自检 | 查询=%s", rid, q)
-            ev, src, cov, _ = rag_search(q, cfg, rid)
+            ev, src, cov, _ = rag_search(q, cfg, rid, agent=(body.get("agent") or "").strip() or None)
             LOG.info("[%s] RAG 自检结果 | 来源=%s | 命中=%d | 覆盖=%s | %.2fs", rid, src, len(ev), cov.get("status"), time.time() - t)
             return self._json({"ok": True, "source": src, "count": len(ev), "coverage": cov, "evidence": ev})
 
@@ -221,13 +257,8 @@ class Handler(BaseHTTPRequestHandler):
             LOG.info("[%s] 档案：%s | 区县级=%s",
                      rid, child_brief(child), loc_of(child) or "缺失")
 
-            t = time.time()
-            agent, how, why = route_agent(question, cfg)
-            trace = [{"code": "R-01", "text": "路由「%s」→ %s（%s）" % (agent["name"], how, why)}]
-            LOG.info("[%s] R-01 路由 → %s | 方式=%s | %s | %.2fs", rid, agent["name"], how, why, time.time() - t)
-
-            # 检索先行：类型判定与追问共用同一份资料，不能再并行发出。
-            # 追问轮次等参数只依赖请求体，先算好才能决定复用还是重新检索。
+            # 追问轮次等参数只依赖请求体，先算好；路由要在 ask_round 算完之后——
+            # 追问轮继承上一轮专家，不按表面词根重猜（route_agent 内部处理优先级）。
             extra = data.get("extra_slots") or {}
             ask_round = max(0, int(data.get("ask_round") or 0))
             force_answer = bool(data.get("force_answer"))
@@ -243,6 +274,13 @@ class Handler(BaseHTTPRequestHandler):
             gap_keys = [k for k in extra if k.startswith("条件：") and extra[k]]
 
             t = time.time()
+            agent, how, why = route_agent(
+                question, cfg,
+                prev_agent=((data.get("prev_agent") or "").strip() or None),
+                ask_round=ask_round)
+            trace = [{"code": "R-01", "text": "路由「%s」→ %s（%s）" % (agent["name"], how, why)}]
+            LOG.info("[%s] R-01 路由 → %s | 方式=%s | %s | %.2fs", rid, agent["name"], how, why, time.time() - t)
+
             rag_cfg = cfg.get("rag") or {}
             use_pool = bool(rag_cfg.get("rerank", True))
             final_k = max(1, int(rag_cfg.get("final_k") or 6))
@@ -254,7 +292,8 @@ class Handler(BaseHTTPRequestHandler):
                 if evidence is None:
                     LOG.warning("[%s] E-04 按 qid 复用检索结果未命中（服务重启或多实例），重新检索", rid)
                     evidence, ev_src, coverage, pool = rag_search(
-                        question, cfg, rid, top_k=pool_top_k, per_doc_cap=per_doc_cap)
+                        question, cfg, rid, top_k=pool_top_k, per_doc_cap=per_doc_cap,
+                        agent=agent["id"])
                     put_evidence(qid, evidence, ev_src, coverage, pool)
                 else:
                     LOG.info("[%s] E-04 检索结果按 qid 复用（第 %d 轮）| 候选池=%d 段",
@@ -263,7 +302,7 @@ class Handler(BaseHTTPRequestHandler):
                     if hint:
                         ranked, _, _, _ = rag_search(
                             question, cfg, rid, hint=hint, skip_coverage=True,
-                            top_k=pool_top_k, per_doc_cap=per_doc_cap)
+                            top_k=pool_top_k, per_doc_cap=per_doc_cap, agent=agent["id"])
                         merge_pool = pool
                         if coverage.get("status") in ("partial", "none"):
                             # 第一轮判过跑题的段，追问后也不能靠补位混进来
@@ -282,7 +321,8 @@ class Handler(BaseHTTPRequestHandler):
                                  rid, hint, len(ranked), len(pool), len(evidence))
             else:
                 evidence, ev_src, coverage, pool = rag_search(
-                    question, cfg, rid, top_k=pool_top_k, per_doc_cap=per_doc_cap)
+                    question, cfg, rid, top_k=pool_top_k, per_doc_cap=per_doc_cap,
+                    agent=agent["id"])
                 put_evidence(qid, evidence, ev_src, coverage, pool)
                 LOG.info("[%s] E-04 候选池 %d 段（单文档≤%d 段）", rid, len(pool), per_doc_cap)
             ev_label = {"rag": "本地 RAG", "rag-degraded": "检索服务异常（向量库不可用，本次按无资料作答）"}.get(
@@ -291,8 +331,12 @@ class Handler(BaseHTTPRequestHandler):
             LOG.info("[%s] E-04 检索 | 来源=%s | 命中=%d 段 | 覆盖=%s | 耗时=%.2fs",
                      rid, ev_src, len(evidence), coverage.get("status"), time.time() - t)
             ret = coverage.get("retrieval") or {}
-            LOG.info("[%s] E-06 账本 | 宽召回=%s 配额=%s 文件=%s | 限流删=%s 覆盖删=%s | 最终=%d | 池=%d",
-                     rid, ret.get("raw", "-"), ret.get("quota", "-"), ret.get("files", "-"),
+            # scope：本次检索实际用了哪个语料范围。agent 命中 0 份时这里显示 -/0，
+            # 与路由行对照就能定位「是路由错了还是语料没入库」。
+            sc = ret.get("scope") or {}
+            LOG.info("[%s] E-06 账本 | 范围=%s(%s 份) | 宽召回=%s 配额=%s 文件=%s | 限流删=%s 覆盖删=%s | 最终=%d | 池=%d",
+                     rid, sc.get("agent") or "全量", sc.get("docs", "-"),
+                     ret.get("raw", "-"), ret.get("quota", "-"), ret.get("files", "-"),
                      ret.get("dropped_cap", "-"), coverage.get("dropped_by_coverage", 0),
                      len(evidence), len(pool or []))
             if coverage.get("status") == "none" and pool:
@@ -691,6 +735,11 @@ class Handler(BaseHTTPRequestHandler):
                     for i in range(0, len(text), 8):
                         self._sse_send({"t": text[i:i + 8]})
                         time.sleep(0 if FAST else 0.014)
+                tail = append_official_links("".join(out_text), evidence)
+                if tail:
+                    out_chars[0] += len(tail)
+                    out_text.append(tail)
+                    self._sse_send({"t": tail})
                 self._sse_send({"done": True})
                 LOG.info("[%s] G-10 生成完成 | 首字=%s | 总耗时=%.1fs | 输出=%d字",
                          rid, ("%.1fs" % first_at[0]) if first_at[0] else "-",
