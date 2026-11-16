@@ -35,3 +35,6 @@ doc/
 test_results/
 _emb_cache.npy
 logs_rag/
+
+# 复刻实验台：每场实验的对话留痕与对照表（重要场次结果人工归档进 docs/）
+lab/sessions/

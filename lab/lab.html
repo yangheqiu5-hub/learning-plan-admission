@@ -1,0 +1,249 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>复刻实验台 · 问诊剧本实验室</title>
+<style>
+  :root { --bd:#e3e6ea; --bg:#f5f6f8; --me:#1f6feb; --ai:#ffffff; --warn:#c2410c; }
+  * { box-sizing:border-box; }
+  body { margin:0; font:14px/1.7 "Microsoft YaHei",system-ui,sans-serif; background:var(--bg); color:#1c2128; }
+  header { display:flex; align-items:center; gap:12px; padding:10px 18px; background:#0e2439; color:#fff; }
+  header b { font-size:16px; }
+  header .sub { opacity:.7; font-size:12px; }
+  header #round { margin-left:auto; font-variant-numeric:tabular-nums; background:#1b3a57; padding:2px 10px; border-radius:12px; }
+  main { display:flex; height:calc(100vh - 46px); }
+  #chat { flex:1; display:flex; flex-direction:column; min-width:0; }
+  #msgs { flex:1; overflow-y:auto; padding:20px 24px; }
+  .msg { max-width:76%; margin:8px 0; padding:10px 14px; border-radius:12px; white-space:pre-wrap; word-break:break-word; }
+  .msg.u { margin-left:auto; background:var(--me); color:#fff; border-bottom-right-radius:4px; }
+  .msg.a { background:var(--ai); border:1px solid var(--bd); border-bottom-left-radius:4px; }
+  .msg .who { font-size:11px; opacity:.55; margin-bottom:2px; }
+  .note { text-align:center; color:#8a9099; font-size:12px; margin:14px 0; }
+  #inputbar { display:flex; gap:10px; padding:12px 18px; border-top:1px solid var(--bd); background:#fff; }
+  #q { flex:1; resize:none; font:inherit; padding:8px 10px; border:1px solid var(--bd); border-radius:8px; }
+  #send { padding:0 22px; border:none; border-radius:8px; background:var(--me); color:#fff; font-size:14px; cursor:pointer; }
+  #send:disabled { opacity:.5; cursor:default; }
+  aside { width:400px; border-left:1px solid var(--bd); background:#fff; overflow-y:auto; padding:14px 16px; }
+  .panel { border:1px solid var(--bd); border-radius:10px; padding:12px; margin-bottom:14px; }
+  .panel h3 { margin:0 0 8px; font-size:14px; }
+  .panel .hint { color:#8a9099; font-size:12px; margin:8px 0 0; }
+  textarea, select { font:inherit; width:100%; border:1px solid var(--bd); border-radius:6px; padding:6px 8px; }
+  #playbook { height:340px; font-size:12.5px; line-height:1.6; }
+  button.minor { padding:5px 12px; border:1px solid var(--bd); border-radius:6px; background:#fff; cursor:pointer; }
+  button.minor.go { background:var(--me); color:#fff; border-color:var(--me); }
+  .metric { display:flex; justify-content:space-between; padding:3px 0; border-bottom:1px dashed #eef0f2; font-size:13px; }
+  .metric b.ok { color:#1a7f37; } .metric b.bad { color:var(--warn); }
+  .probe { font-size:12px; color:#57606a; margin:4px 0; padding:6px 8px; background:#f6f8fa; border-radius:6px; }
+  .dim { display:flex; align-items:center; gap:8px; padding:4px 0; font-size:13px; }
+  .dim .nm { flex:1; }
+  .dim label { font-size:12px; cursor:pointer; }
+  .dim input { margin:0 3px 0 0; }
+  .subj { display:flex; align-items:center; gap:8px; padding:4px 0; font-size:13px; }
+  .subj .nm { flex:1; }
+  #dimhit { margin:6px 0; font-weight:600; }
+  .ok { color:#1a7f37; } .bad { color:var(--warn); }
+</style>
+</head>
+<body>
+<header>
+  <b>复刻实验台</b>
+  <span class="sub">LLM 咨询师 × 你演家长 · 剧本驱动自主问诊</span>
+  <span id="round">第 0 / 15 轮</span>
+</header>
+<main>
+  <section id="chat">
+    <div id="msgs"><div class="note">你是家长，先发主诉开场（例：孩子一年级，拼音 b 和 d 分不清，读字还漏字跳字，怎么做规划？）。顾问会先问、不先答。</div></div>
+    <div id="inputbar">
+      <textarea id="q" rows="3" placeholder="以家长身份发言…（Enter 发送，Shift+Enter 换行）"></textarea>
+      <button id="send">发送</button>
+    </div>
+  </section>
+  <aside>
+    <div class="panel">
+      <h3>问诊剧本（系统提示词）</h3>
+      <textarea id="playbook" spellcheck="false"></textarea>
+      <p><button class="minor go" id="savepb">保存剧本</button> <span id="pbstate"></span></p>
+      <p class="hint">保存后下一条消息即生效。剧本只写时机与思路，不含任何案例的问题与回答内容（防照抄）。</p>
+    </div>
+    <div class="panel">
+      <h3>场次</h3>
+      <p style="margin:0">场次号：<span id="sid">—</span></p>
+      <p style="margin:8px 0 0"><button class="minor" id="newsession">重开新场</button></p>
+      <p class="hint">本场每轮问答落双份留痕：lab/sessions/&lt;场次&gt;.jsonl + .md；每条家长消息计一轮，15 轮封顶。</p>
+    </div>
+    <div class="panel">
+      <h3>复刻对照表</h3>
+      <p style="margin:0 0 6px"><button class="minor go" id="openscore">出对照表（顾问收口后点）</button></p>
+      <div id="scorebox" hidden>
+        <div id="autometrics"></div>
+        <h3 style="margin-top:12px">泡泡夏 13 维度（人工勾选）</h3>
+        <div id="dimhit"></div>
+        <div id="dims"></div>
+        <h3 style="margin-top:12px">主观打分（1—5 分）</h3>
+        <div class="subj"><span class="nm">问的时机（先问后答/链式/对冲）</span><select id="s1"><option>1</option><option>2</option><option>3</option><option>4</option><option selected>5</option></select></div>
+        <div class="subj"><span class="nm">说话口径（像不像那位顾问）</span><select id="s2"><option>1</option><option>2</option><option>3</option><option>4</option><option selected>5</option></select></div>
+        <div class="subj"><span class="nm">整体复刻效果</span><select id="s3"><option>1</option><option>2</option><option>3</option><option>4</option><option selected>5</option></select></div>
+        <p><textarea id="scomment" rows="2" placeholder="一句总评：哪里最像 / 哪里最不像"></textarea></p>
+        <p style="margin:8px 0 0"><button class="minor go" id="savescore">保存对照表</button> <span id="scorestate"></span></p>
+      </div>
+    </div>
+  </aside>
+</main>
+<script>
+const MAXR = 15;
+const DIMS = ["年级与阶段", "早期启蒙与基础", "既往建议的执行情况", "强项学科现状（如数学）",
+  "阅读/相关弱项现状", "主诉症状的具体表现", "作业与日常时间安排", "校内表现（含老师等负面反馈）",
+  "在家/校外表现（正面反证）", "其他学科现状（如英语）", "报班与课程意向", "兴趣与优势（正面信号）", "家长心态与焦虑"];
+const S = { sid: "", msgs: [], busy: false, metrics: null };
+const $ = id => document.getElementById(id);
+
+function rounds() { return S.msgs.filter(m => m.role === "user").length; }
+function updateRound() {
+  const r = rounds();
+  $("round").textContent = "第 " + r + " / " + MAXR + " 轮";
+  $("round").style.background = r >= 13 ? "#b35900" : "#1b3a57";
+}
+
+function addMsg(role, text) {
+  const d = document.createElement("div");
+  d.className = "msg " + (role === "user" ? "u" : "a");
+  const who = document.createElement("div"); who.className = "who";
+  who.textContent = role === "user" ? "家长（你）" : "顾问（LLM）";
+  const body = document.createElement("div"); body.textContent = text;
+  d.appendChild(who); d.appendChild(body);
+  $("msgs").appendChild(d); d.scrollIntoView({ block: "end" });
+  return d;
+}
+
+async function send() {
+  const t = $("q").value.trim();
+  if (!t || S.busy) return;
+  if (rounds() >= MAXR) { alert("已达 15 轮上限，请点「出对照表」收口"); return; }
+  S.busy = true; $("send").disabled = true; $("q").value = "";
+  S.msgs.push({ role: "user", content: t });
+  addMsg("user", t); updateRound();
+  const el = addMsg("assistant", "");
+  const body = el.querySelector("div:last-child");
+  let acc = "", err = false;
+  try {
+    const res = await fetch("/api/chat/stream", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ session_id: S.sid, messages: S.msgs })
+    });
+    if (!res.ok) { const e = await res.json().catch(() => ({})); throw new Error(e.error || ("HTTP " + res.status)); }
+    const reader = res.body.getReader(), dec = new TextDecoder();
+    let buf = "";
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      buf += dec.decode(value, { stream: true });
+      let i;
+      while ((i = buf.indexOf("\n\n")) >= 0) {
+        const line = buf.slice(0, i).trim(); buf = buf.slice(i + 2);
+        if (!line.startsWith("data:")) continue;
+        let obj; try { obj = JSON.parse(line.slice(5).trim()); } catch (e) { continue; }
+        if (obj.t) { acc += obj.t; body.textContent = acc; el.scrollIntoView({ block: "end" }); }
+        if (obj.error) { acc += "\n\n[错误] " + obj.error; err = true; }
+      }
+    }
+  } catch (e) {
+    acc += (acc ? "\n\n" : "") + "[连接中断] " + e.message; err = true;
+  }
+  body.textContent = acc;
+  if (acc.trim() && !err) S.msgs.push({ role: "assistant", content: acc });
+  S.busy = false; $("send").disabled = false; $("q").focus(); updateRound();
+}
+
+async function post(path, payload) {
+  const res = await fetch(path, { method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload || {}) });
+  return res.json();
+}
+
+function newSession() {
+  post("/api/session/new").then(o => {
+    S.sid = o.session_id; S.msgs = []; S.metrics = null;
+    $("sid").textContent = S.sid;
+    $("msgs").innerHTML = '<div class="note">你是家长，先发主诉开场（例：孩子一年级，拼音 b 和 d 分不清，读字还漏字跳字，怎么做规划？）。顾问会先问、不先答。</div>';
+    $("scorebox").hidden = true;
+    updateRound(); $("q").focus();
+  });
+}
+
+function renderDims() {
+  const box = $("dims"); box.innerHTML = "";
+  DIMS.forEach((nm, i) => {
+    const d = document.createElement("div"); d.className = "dim";
+    d.innerHTML = '<span class="nm">' + (i + 1) + ". " + nm + "</span>";
+    [["y", "问到"], ["n", "没问"], ["w", "问歪"]].forEach(([v, lb]) => {
+      const id = "d" + i + v;
+      const inp = document.createElement("input"); inp.type = "radio"; inp.name = "d" + i; inp.id = id;
+      if (v === "n") inp.checked = true;
+      const lab = document.createElement("label"); lab.htmlFor = id; lab.textContent = lb;
+      inp.onchange = dimHit;
+      d.appendChild(inp); d.appendChild(lab);
+    });
+    box.appendChild(d);
+  });
+  dimHit();
+}
+
+function dimHit() {
+  const y = DIMS.filter((_, i) => ($("d" + i + "y") || {}).checked).length;
+  $("dimhit").innerHTML = "问到 <b class='" + (y >= 8 ? "ok" : "bad") + "'>" + y + "</b> / 13（验收线 ≥8）"
+    + "　问歪 <b>" + DIMS.filter((_, i) => ($("d" + i + "w") || {}).checked).length + "</b>";
+}
+
+async function openScore() {
+  const o = await post("/api/score", { session_id: S.sid, messages: S.msgs });
+  const m = o.metrics || {}; S.metrics = m;
+  const yn = b => b ? '<b class="ok">✓</b>' : '<b class="bad">✗</b>';
+  let h = "";
+  h += '<div class="metric"><span>轮次</span><span>' + m.rounds + " / " + MAXR + "</span></div>";
+  h += '<div class="metric"><span>探针触发（听到坏话问反证）</span><span>' + yn(m.probe_total > 0 && m.probe_hit === m.probe_total) + " " + m.probe_hit + "/" + m.probe_total + "</span></div>";
+  (m.probe_events || []).forEach(p => {
+    h += '<div class="probe">家长说：' + p.user + '<br>顾问反证问：' + (p.triggered ? '<b class="ok">✓ ' + p.reply + "</b>" : '<b class="bad">✗ 未追问反面证据</b>') + "</div>";
+  });
+  h += '<div class="metric"><span>收口消息含剂量（每天/每次/分钟）</span><span>' + yn(m.last_has_dosage) + "</span></div>";
+  h += '<div class="metric"><span>收口消息含复查节奏（N 周/N 个月/复盘）</span><span>' + yn(m.last_has_review) + "</span></div>";
+  h += '<div class="metric"><span>收口词出现（先抓/我的建议/综合来看）</span><span>' + yn(m.wrap_detected) + "</span></div>";
+  h += '<div class="metric"><span>收口消息问句数（≤2 为佳）</span><span>' + m.last_questions + "</span></div>";
+  $("autometrics").innerHTML = h;
+  $("scorebox").hidden = false;
+  $("scorebox").scrollIntoView({ behavior: "smooth" });
+}
+
+function saveScore() {
+  const dims = DIMS.map((nm, i) => ({ dim: nm,
+    state: ($("d" + i + "y") || {}).checked ? "问到" : (($("d" + i + "w") || {}).checked ? "问歪" : "没问") }));
+  const score = { metrics: S.metrics, dims: dims,
+    subjective: { timing: +$("s1").value, voice: +$("s2").value, overall: +$("s3").value },
+    comment: $("scomment").value.trim() };
+  post("/api/score/save", { session_id: S.sid, score: score }).then(o => {
+    $("scorestate").textContent = o.ok ? "已保存 → " + o.path.split("\\").pop() : (o.error || "保存失败");
+  });
+}
+
+function loadPlaybook() {
+  fetch("/playbook.md").then(r => r.text()).then(t => { $("playbook").value = t; });
+}
+
+$("send").onclick = send;
+$("q").addEventListener("keydown", e => {
+  if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); send(); }
+});
+$("savepb").onclick = () => {
+  post("/api/script/save", { text: $("playbook").value }).then(o => {
+    $("pbstate").textContent = o.ok ? ("已保存 " + o.saved_at + "，下一条消息生效") : (o.error || "保存失败");
+  });
+};
+$("newsession").onclick = () => { if (S.busy || confirm("重开新场？本场留痕保留在 lab/sessions/")) newSession(); };
+$("openscore").onclick = openScore;
+$("savescore").onclick = saveScore;
+
+loadPlaybook(); renderDims(); newSession();
+</script>
+</body>
+</html>
