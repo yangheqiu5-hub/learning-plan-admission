@@ -39,6 +39,7 @@ from layers.dispatch import route_agent
 from layers.intake.conditions import checklist_from_model, condition_mode
 from layers.intake.intent import ask_next, detect_intent, intent_postcheck
 from layers.intake.slots import _apply_conflict, ask_conflict, judge_slots, plan_clarify
+from layers import occupation
 from layers.rag import (DISCLAIMER_TEXT, answer_hint, cached_evidence, disclaimer_for,
                         put_evidence, rag_search, rerank, validity_gate)
 
@@ -180,6 +181,7 @@ class Handler(BaseHTTPRequestHandler):
                     "cooling": time.time() < LLM_STATE.get("cooldown_until", 0),
                 },
                 "rag": {"enabled": bool(cfg["rag"].get("enabled")), "url": cfg["rag"].get("url")},
+                "occupation": occupation.status(),
                 "app": cfg.get("app", {}),
                 "mode": "real" if (llm_ready(cfg) or cfg["rag"].get("enabled")) else "mock",
             })
@@ -325,9 +327,37 @@ class Handler(BaseHTTPRequestHandler):
                     agent=agent["id"])
                 put_evidence(qid, evidence, ev_src, coverage, pool)
                 LOG.info("[%s] E-04 候选池 %d 段（单文档≤%d 段）", rid, len(pool), per_doc_cap)
+            # 职业字典：确定性查询，不走向量。命中就把大典原文顶到 [1]，
+            # 并把「无资料/降级」的覆盖状态抬成 full —— 手里握着权威定义时不允许答「没资料」。
+            # 追问轮复用缓存，这里靠 chunk_id 去重，不会重复注入。
+            ev_rag_n = len(evidence or [])
+            occ_hits = []
+            if (cfg.get("occupation") or {}).get("enabled", True):
+                t_occ = time.time()
+                try:
+                    occ_hits = occupation.lookup(question)
+                except Exception as exc:      # 字典坏了不能拖垮整条链路
+                    LOG.warning("[%s] T-01 职业字典查询失败：%s", rid, str(exc)[:120])
+                    occ_hits = []
+                if occ_hits:
+                    have = {e.get("chunk_id") for e in (evidence or [])}
+                    occ_ev = [e for e in occupation.to_evidence(occ_hits) if e["chunk_id"] not in have]
+                    if occ_ev:
+                        evidence = occ_ev + list(evidence or [])
+                        for i, e in enumerate(evidence, 1):
+                            e["id"] = i
+                        coverage = dict(coverage or {})
+                        coverage["occ_hit"] = True
+                        if coverage.get("status") in (None, "", "none", "degraded", "partial"):
+                            coverage["status"] = "full"
+                        trace.append({"code": "T-01", "text": "职业字典命中 %d 条（%s）" % (
+                            len(occ_ev), "；".join("%s %s" % (h["rec"].get("code"), h["rec"].get("name"))
+                                                  for h in occ_hits))})
+                        LOG.info("[%s] T-01 职业字典 | 命中=%d 条 | %.0fms | %s", rid, len(occ_ev),
+                                 (time.time() - t_occ) * 1000, [h["rec"].get("name") for h in occ_hits])
             ev_label = {"rag": "本地 RAG", "rag-degraded": "检索服务异常（向量库不可用，本次按无资料作答）"}.get(
                 ev_src, "模拟知识库")
-            trace.append({"code": "E-04", "text": "检索命中 %d 段（%s）" % (len(evidence), ev_label)})
+            trace.append({"code": "E-04", "text": "检索命中 %d 段（%s）" % (ev_rag_n, ev_label)})
             LOG.info("[%s] E-04 检索 | 来源=%s | 命中=%d 段 | 覆盖=%s | 耗时=%.2fs",
                      rid, ev_src, len(evidence), coverage.get("status"), time.time() - t)
             ret = coverage.get("retrieval") or {}

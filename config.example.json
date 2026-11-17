@@ -23,6 +23,9 @@
     "timeout": 120,
     "thinking": "disabled"
   },
+  "occupation": {
+    "enabled": true
+  },
   "rag": {
     "enabled": false,
     "url": "http://127.0.0.1:7871/search",
