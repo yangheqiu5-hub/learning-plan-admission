@@ -79,6 +79,10 @@
       "placeholder": "例如：北京市海淀区"
     }
   ],
+  "consult": {
+    "enabled": true,
+    "_note": "对话式问诊开关（ADR-0022）：与 config.json intent.consult.agents 双确认。剧本在本目录 playbook.md，热加载；第一优先是问题分流（政策事实直接答/选择规划走反推链路/当下问题差别诊断）。"
+  },
   "enabled": true,
   "priority": 20,
   "version": 1

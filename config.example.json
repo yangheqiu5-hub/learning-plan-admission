@@ -1241,6 +1241,16 @@
       "max_items": 4,
       "content_clip": 120,
       "_note": "检索先行后喂给判定模型的资料摘录：只给编号/标题/年份/摘录，默认 4 段 × 120 字，避免长提示词挤掉追问约束。关掉 enabled 即退回纯提示词追问。"
+    },
+    "consult": {
+      "agents": [
+        "learning",
+        "admission"
+      ],
+      "max_rounds": 12,
+      "wrap_from": 10,
+      "history_max": 30,
+      "_note": "对话式问诊试点（ADR-0022）：列在 agents 里的专家走剧本驱动多轮问诊——跳过类型判定与表单，问什么/何时收口由 plugins/<id>/playbook.md（热加载）在 chat 侧决定；聊天回复全走简版口径，九板块详版经 /api/report 单独生成。manifest 的 consult.enabled 需同时为 true（双开关）。max_rounds=问诊轮次封顶（到达后系统注入强制收口），wrap_from=开始注入收口提示的轮次，history_max=送入模型的对话历史上限（条）。回退：把 agents 清空或 manifest 置 false 即回老流程，不改代码。"
     }
   }
 }
