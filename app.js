@@ -222,10 +222,52 @@ function switchTab(name) {
   $('#composer').style.display = name === 'chat' ? 'flex' : 'none';
   if (name === 'profile') renderProfile();
   if (name === 'report') renderReports();
+  if (name === 'career') renderCareer();
   const v = $('#view-' + name);
   if (v) v.scrollTop = 0;
 }
 $$('.topnav button').forEach(b => b.onclick = () => switchTab(b.dataset.tab));
+
+/* ---------------- 职业卡（《职业分类大典》方向集群） ---------------- */
+async function renderCareer(cluster) {
+  const box = $('#view-career');
+  if (!box) return;
+  box.innerHTML = '<div style="padding:28px;color:#888">职业卡加载中…</div>';
+  let d;
+  try {
+    d = await api('/api/career/cards' + (cluster ? '?cluster=' + encodeURIComponent(cluster) : ''));
+  } catch (e) {
+    box.innerHTML = '<div style="padding:28px">职业字典没加载出来：' + esc(e.message || String(e)) + '</div>';
+    return;
+  }
+  const cards = d.cards || [];
+  const chips = (d.clusters || []).map(c =>
+    '<button data-cl="' + esc(c.id) + '" style="margin:0 6px 6px 0;padding:6px 12px;border:1px solid #ddd;'
+    + 'border-radius:14px;background:' + (c.id === d.cluster ? '#eef3ff' : '#fff') + ';cursor:pointer;font-size:13px">'
+    + esc(c.name) + '</button>').join('');
+  const grid = cards.map(c =>
+    '<div style="border:1px solid #eee;border-radius:10px;padding:12px">'
+    + '<div style="font-weight:600">' + esc(c.name)
+    + (c.mark ? ' <span style="font-size:11px;color:#0a7;font-weight:400">' + esc(c.mark) + '</span>' : '') + '</div>'
+    + '<div style="font-size:12px;color:#999;margin:2px 0 6px">' + esc(c.code || '') + (c.zhong_name ? ' · ' + esc(c.zhong_name) : '') + '</div>'
+    + '<div style="font-size:13px;line-height:1.6">' + esc(c.one_line || '') + '</div>'
+    + ((c.majors && c.majors.length) ? '<div style="font-size:12px;margin-top:6px;color:#555">对口专业类：'
+        + esc(c.majors.join('、')) + (c.selection ? '（' + esc(c.selection) + '）' : '') + '</div>' : '')
+    + '<button data-ask="' + esc(c.name) + '" style="margin-top:9px;padding:4px 10px;border:1px solid #ddd;'
+    + 'border-radius:12px;background:#fff;cursor:pointer;font-size:12px">问这个职业</button>'
+    + '</div>').join('');
+  box.innerHTML = '<div style="padding:20px 24px;max-width:1000px;margin:0 auto">'
+    + '<h3 style="margin:0 0 4px">职业探索</h3>'
+    + '<div style="font-size:12px;color:#888;margin-bottom:12px">数据来自《中华人民共和国职业分类大典（2022 年版）》共 1636 个职业；这里按方向聚成 12 组，只列面向升学的主推与常见职业。</div>'
+    + '<div style="margin-bottom:14px">' + chips + '</div>'
+    + '<div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(300px,1fr));gap:10px">' + grid + '</div></div>';
+  box.querySelectorAll('[data-cl]').forEach(b => b.onclick = () => renderCareer(b.dataset.cl));
+  box.querySelectorAll('[data-ask]').forEach(b => b.onclick = () => {
+    switchTab('chat');
+    const inp = $('#composer textarea') || $('#composer input');
+    if (inp) { inp.value = b.dataset.ask + '是干什么的？'; inp.focus(); }
+  });
+}
 
 /* ---------------- 会话（多对话） ---------------- */
 function initConvs() {

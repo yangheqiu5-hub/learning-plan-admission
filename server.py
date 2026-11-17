@@ -189,6 +189,22 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(read_json(PROFILE_PATH, {"activeId": None, "children": [], "sessions": []}))
         if path == "/api/sessions":
             return self._json(read_json(SESSION_PATH, {}))
+        if path.startswith("/api/career/cards"):
+            from urllib.parse import parse_qs, urlparse
+            qs = parse_qs(urlparse(self.path).query)
+            cid = (qs.get("cluster") or [""])[0]
+            try:
+                limit = max(1, min(60, int((qs.get("limit") or ["12"])[0])))
+            except ValueError:
+                limit = 12
+            layer = (qs.get("layer") or [""])[0] or None
+            return self._json({
+                "clusters": [{"id": k, "name": (v or {}).get("name"), "intro": (v or {}).get("intro")}
+                             for k, v in occupation.clusters().items()],
+                "cluster": cid,
+                "cards": occupation.cards(cid or None, limit, layer),
+                "status": occupation.status(),
+            })
         if path in ("/", "/index.html"):
             return self._file(os.path.join(ROOT, "index.html"))
         safe = path.lstrip("/").replace("\\", "/")
@@ -342,6 +358,16 @@ class Handler(BaseHTTPRequestHandler):
                 if occ_hits:
                     have = {e.get("chunk_id") for e in (evidence or [])}
                     occ_ev = [e for e in occupation.to_evidence(occ_hits) if e["chunk_id"] not in have]
+                    # 问「要选什么科 / 对口什么专业」时，附带一条 职业→专业→选科 的映射证据
+                    if occ_ev and occupation.wants_chain(question):
+                        chain_ev, chain = occupation.chain_evidence(occ_hits[0]["rec"].get("code"))
+                        if chain_ev:
+                            occ_ev.append(chain_ev)
+                            trace.append({"code": "T-02", "text": "专业映射命中：%s → %s（%s）" % (
+                                chain["job"].get("name"), "、".join(chain["majors"]), chain.get("selection"))})
+                        else:
+                            LOG.info("[%s] T-02 专业映射未覆盖：%s（%s）", rid,
+                                     occ_hits[0]["rec"].get("name"), (chain or {}).get("reason"))
                     if occ_ev:
                         evidence = occ_ev + list(evidence or [])
                         for i, e in enumerate(evidence, 1):

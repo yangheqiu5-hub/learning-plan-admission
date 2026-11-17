@@ -232,6 +232,14 @@ def to_evidence(hits, start_id=1):
     return ev
 
 
+def _map_for(rec):
+    """专业映射：小类优先，中类兜底。major_map 的 xiao/zhong 两个命名空间。"""
+    st = load()
+    mp = st.get("majors") or {}
+    return ((mp.get("xiao") or {}).get(rec.get("xiao"))
+            or (mp.get("zhong") or {}).get(rec.get("zhong")) or {})
+
+
 def clusters():
     load()
     return STATE["clusters"] or {}
@@ -247,7 +255,8 @@ def cards(cluster_id=None, limit=12, layer=None):
         ids = zhong or None
     out = []
     for rec in STATE["jobs"]:
-        if ids is not None and rec.get("zhong") not in ids:
+        # 集群里可以写中类（2-02）也可以写小类（2-02-38），两边都认
+        if ids is not None and rec.get("zhong") not in ids and rec.get("xiao") not in ids:
             continue
         lay = rec.get("layer")
         if layer:
@@ -255,8 +264,9 @@ def cards(cluster_id=None, limit=12, layer=None):
                 continue
         elif lay == "special":
             continue
-        majors = (STATE["majors"].get(rec.get("zhong")) or {}).get("majors") or []
-        sel = (STATE["majors"].get(rec.get("zhong")) or {}).get("selection") or ""
+        mp = _map_for(rec)
+        majors = mp.get("majors") or []
+        sel = mp.get("selection") or ""
         out.append({
             "code": rec.get("code"), "name": rec.get("name"), "mark": rec.get("mark"),
             "layer": lay, "big_name": rec.get("big_name"), "zhong_name": rec.get("zhong_name"),
@@ -274,7 +284,7 @@ def selection_chain(code):
     rec = get(code)
     if not rec:
         return {"ok": False, "reason": "no_job"}
-    mp = STATE["majors"].get(rec.get("zhong")) or {}
+    mp = _map_for(rec)
     if not mp.get("majors"):
         return {"ok": False, "reason": "no_mapping", "job": rec,
                 "message": "这个职业所属的「%s」还没有可靠的专业对应关系。" % rec.get("zhong_name")}
@@ -283,11 +293,47 @@ def selection_chain(code):
             "basis": mp.get("basis") or ""}
 
 
+CHAIN_CUES = ("选科", "选什么", "报什么专业", "对口专业", "专业方向", "学什么专业", "能报什么", "对应什么专业")
+
+
+def wants_chain(question):
+    return any(c in str(question or "") for c in CHAIN_CUES)
+
+
+def chain_evidence(code):
+    """把「职业 → 专业类 → 选科要求」压成一条证据。未映射时返回 None，由调用方收口。"""
+    ch = selection_chain(code)
+    if not ch.get("ok"):
+        return None, ch
+    j = ch["job"]
+    content = "\n".join([
+        "职业：%s %s（%s）" % (j.get("code"), j.get("name"), j.get("zhong_name")),
+        "对应大学专业类：%s" % "、".join(ch["majors"]),
+        "选科要求：%s" % (ch.get("selection") or "以当年本省官方公布为准"),
+        "说明：%s" % (ch.get("basis") or ""),
+        "提醒：具体到院校专业组的要求每年可能调整，以当年《招生专业目录》为准。",
+    ])
+    ev = {
+        "id": 0, "title": "%s 对应的专业与选科要求" % j.get("name"),
+        "content": content, "score": None,
+        "chunk_id": "occ-map:%s" % code, "file_name": "职业字典·专业映射",
+        "section_title": "职业 → 专业 → 选科",
+        "source": "occupation-map",
+        "org": "整理自《职业分类大典（2022 年版）》与教育部本科专业目录",
+        "doc_no": "依据 选科/06-083、06-088、06-081",
+        "publish_date": "2026", "credibility": "整理（选科要求为概括口径）",
+        "links": [], "year": 2026,
+    }
+    return ev, ch
+
+
 def status():
     st = load()
     return {"dir": DIR, "jobs": len(st["jobs"]), "aliases": len(st["alias"]),
-            "clusters": len(st["clusters"]), "majors": len(st["majors"]),
+            "clusters": len(st["clusters"]),
+            "majors": len((st["majors"] or {}).get("xiao") or {}) + len((st["majors"] or {}).get("zhong") or {}),
             "layers": {}, "error": st["error"]} if not st["jobs"] else {
         "dir": DIR, "jobs": len(st["jobs"]), "aliases": len(st["alias"]),
-        "clusters": len(st["clusters"]), "majors": len(st["majors"]),
+        "clusters": len(st["clusters"]),
+        "majors": len((st["majors"] or {}).get("xiao") or {}) + len((st["majors"] or {}).get("zhong") or {}),
         "error": st["error"]}
