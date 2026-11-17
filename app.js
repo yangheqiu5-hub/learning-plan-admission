@@ -697,10 +697,12 @@ function setBusy(busy) {
   else updatePlaceholder();
 }
 
-// 问诊模式的对话历史（ADR-0022）：只收有正文的消息，跳过被中断/占位的；chat 侧与报告共用
+// 问诊模式的对话历史（ADR-0022）：只收有正文的消息，跳过被中断/占位/生成失败的；chat 侧与报告共用
 function consultMessages() {
   return (S.msgs || [])
-    .filter(m => m.text && m.text.trim() && !/^> (已跳过|已停止)/.test(m.text.trim()))
+    .filter(m => m.text && m.text.trim()
+      && !/^> (已跳过|已停止)/.test(m.text.trim())
+      && !/没能生成|没能开始/.test(m.text))
     .map(m => ({ role: m.role === 'user' ? 'user' : 'assistant', content: m.text }));
 }
 

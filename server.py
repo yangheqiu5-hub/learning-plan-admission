@@ -227,7 +227,8 @@ class Handler(BaseHTTPRequestHandler):
                 except Exception as exc:
                     LOG.warning("[%s] G-09 模型调用失败：%s", rid, exc)
                     self._sse_send({"error": "%s" % exc})
-                    msg = ("\n\n> **这轮问诊没能生成。** 模型服务返回：%s\n>\n> 直接再发一次刚才的话即可重试。\n" % exc)
+                    # 纯文本、零 Markdown：这句会进对话历史，带星号会被模型模仿（自传染）
+                    msg = ("\n\n这轮问诊没能生成（模型服务返回：%s）。直接再发一次刚才的话即可重试。\n" % exc)
                     out.append(msg)
                     self._sse_send({"t": msg})
             else:
@@ -476,7 +477,12 @@ class Handler(BaseHTTPRequestHandler):
                 # `_` 内部状态（待决冲突/已裁决）跨轮接回：通用回灌只搬家长说的信息
                 consult.restore_internal(ctx, sess_ctx)
                 mode = consult.resolve_pending(question, ctx, trace)
-                mask = ["*"] if mode in ("mine", "unsure") else []
+                # mask 跟着已裁决口径持续生效，不只裁决当轮：
+                # mine/unsure = 整档案退出这场问诊的每一轮（ADR-0022 决策 3：
+                # 按刚说的 → 后续各轮不再引用档案里的任何信息）
+                stored = ctx.get("_conflict")
+                mask = ["*"] if (mode in ("mine", "unsure")
+                                 or stored in ("mine", "unsure")) else []
                 note = consult.conflict_note(ctx, child)
                 pend = consult.pending_conflict(question, child, ctx)
                 pend_inst = ""
