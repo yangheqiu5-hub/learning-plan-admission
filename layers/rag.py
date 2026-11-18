@@ -135,6 +135,11 @@ def normalize_items(items, field_map, limit=8):
                 "links": [x for x in (it.get("links") or [])
                           if isinstance(x, dict) and str(x.get("url") or "").startswith("http")][:3],
                 "score": score,
+                # 混合检索的融合分与来源（纯 vector 模式为空）：
+                # _pick_diverse 靠它区分「检索命中」与「0 分整节文档」
+                "rrf_score": (float(g("rrf_score"))
+                              if isinstance(g("rrf_score"), (int, float)) else None),
+                "retrieval_source": str(g("retrieval_source") or ""),
                 "subject_match": it.get("subject_match") if isinstance(it.get("subject_match"), bool) else None,
                 # 追问后重排要靠这两个字段去重和限量：同一篇文档的同一段只能出现一次
                 "chunk_id": str(it.get(field_map.get("chunk_id") or "chunk_id") or ""),
@@ -144,7 +149,7 @@ def normalize_items(items, field_map, limit=8):
                 "is_section": bool(it.get("is_section")),
             })
         else:
-            out.append({"id": i + 1, "title": "片段 %d" % (i + 1), "content": clip_sentence(it, 1200), "source": "", "year": "", "publish_date": "", "org": "", "doc_no": "", "credibility": "", "links": [], "score": None, "subject_match": None, "chunk_id": "", "file_name": "", "section_title": "", "is_section": False})
+            out.append({"id": i + 1, "title": "片段 %d" % (i + 1), "content": clip_sentence(it, 1200), "source": "", "year": "", "publish_date": "", "org": "", "doc_no": "", "credibility": "", "links": [], "score": None, "rrf_score": None, "retrieval_source": "", "subject_match": None, "chunk_id": "", "file_name": "", "section_title": "", "is_section": False})
     return out
 
 
@@ -190,8 +195,15 @@ def _pick_diverse(items, final_k=6, per_doc_cap=2):
     最终名单，而那个 0 分段对本题并没有向量依据。
     """
     items = list(items or [])
-    _pos = lambda it: (it.get("score") is not None and it["score"] > 0)
-    items = [it for it in items if _pos(it)] + [it for it in items if not _pos(it)]
+    # 排序口径：有融合标记（rrf_score/retrieval_source）或向量分的都算
+    # 「检索命中」，保持桥接给的 RRF 顺序；0 分整节文档（无任何检索依据）
+    # 后置补位。只被关键词命中的段（retrieval_source=fts, score=-1）不能
+    # 和 0 分文档一起丢到最后——那正是 BM25 的价值（分析文档 F5）。
+    def _hit(it):
+        if it.get("retrieval_source") or it.get("rrf_score") is not None:
+            return True
+        return it.get("score") is not None and it["score"] > 0
+    items = [it for it in items if _hit(it)] + [it for it in items if not _hit(it)]
     want = max(1, int(final_k or 6))
     span = min(3, len(items))
     # 单文档语料：每文件配额退化成自残——库里只有一本书时 final_k=8
@@ -418,8 +430,13 @@ def rag_search(question, cfg, rid=None, hint=None, skip_coverage=False,
             payload["per_doc_cap"] = int(per_doc_cap or rag.get("per_doc_cap") or 3)
             payload["retrieve_k"] = int(rag.get("retrieve_k") or 100)
             payload["quota"] = bool(rag.get("pool_quota", True))
-            if rag.get("retrieval_mode"):
-                payload["mode"] = str(rag["retrieval_mode"])
+            # 按官分流（ADR-0023）：升学政策官/职业探索导师走 hybrid（文号、
+            # 政策术语、院校专业名密集），其余官保持 retrieval_mode。
+            # 没配 by_agent 或 agent 不在表里 → 回退全局 retrieval_mode。
+            by_agent = rag.get("retrieval_mode_by_agent") or {}
+            mode = by_agent.get(str(agent or "")) or rag.get("retrieval_mode")
+            if mode:
+                payload["mode"] = str(mode)
             if agent:
                 # 范围由桥接按 kb_scope.json 收敛；这里只做透传，不在应用侧猜语料归属
                 payload["agent"] = str(agent)

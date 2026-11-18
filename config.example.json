@@ -52,7 +52,12 @@
     "final_per_doc_cap": 3,
     "per_doc_cap": 3,
     "final_k": 8,
-    "timeout": 60
+    "timeout": 60,
+    "retrieval_mode_by_agent": {
+      "admission": "hybrid",
+      "career": "hybrid",
+      "_note": "按官分流（ADR-0023 基线：hybrid 在文号/专名题更稳，软问题方向保持 vector）。回退：删掉对应项即回退到 retrieval_mode。"
+    }
   },
   "routing": {
     "agents": [

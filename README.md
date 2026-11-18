@@ -72,8 +72,8 @@
 - 首字 1.8—2.4s，全文 11—21s（比 deepseek 快一个量级，deepseek 是 2.5—10s 首字）
 - 判定失败按 `retries` 重试，仍失败自动落词根，不会阻塞
 
-**知识库现状**：桥接就绪后索引 207 篇（选科 179、职业·集成电路 15、规划·蓝皮书拆分版 12、
-另有整本蓝皮书 1 份已不被任何 agent 检索到，待删）。
+**知识库现状**：桥接就绪后索引 285 篇（选科 179、职业 94（大典 79 + 集成电路 15）、规划·蓝皮书拆分版 12）。
+整本蓝皮书重复 dump 已于 2026-11-18 从索引删除（1297 块，12 个分片完整覆盖，内容零损失；ADR-0023）。
 问 2026/2027 的政策时，闸门仍会因「目标年份 > 资料最新年份」强制降级——这是预期行为，
 说明该补当年政策原文。桥接没启动时 `E-04 来源=mock-fallback`，资料驱动追问会自动关闭。
 
@@ -81,6 +81,15 @@
 （环境变量 `RAG_RETRIEVAL_MODE` 或请求体 `mode` 可切 hybrid/text）；宽召回 `retrieve_k=100`
 → 按文件配额（每文件保底 1 段、上限 `per_doc_cap`，带 0.7 分数门槛）收敛到 `candidates=30`
 → 最终 `final_k=8` 段进提示词、每文件 ≤ `final_per_doc_cap`。
+**混合检索按官分流（`docs/adr/0023`，2026-11-18）**：清掉重复 dump 后修好 FTS 支路——
+lancedb 0.25.1 的 `where(prefilter=True)` 恒返回 0（上游 #3095），改为不用 where、
+固定宽取 1200 条再按 id 集合在 Python 侧过滤；RRF 融合分与来源写进
+`metadata.rrf_score` / `retrieval_source`，桥接配额对 hybrid 按 RRF 顺序每文件限额
+（不再按原始向量分丢掉只被关键词命中的段）；FTS 查询会剥掉「是什么/怎么」这类疑问词。
+启用：`rag.retrieval_mode_by_agent = {"admission": "hybrid", "career": "hybrid"}`，
+其余官走 `retrieval_mode`（vector）；回退删掉对应项即可。基线（13 题）：
+hybrid Top3 12/13（vector 11/13）、coverage full 10（8）、平均 0.69s（1.49s）；
+复跑 `qc_rag_mode_eval.py`，`/health` 新增 `fts_ok` 自检。
 **单文档语料下每文件配额自动失效**（`docs/adr/0017`，三处：桥接候选配额、最终证据、追问重排）——
 库里只有一本书时配额退化成自残（86 段召回只剩 3 段），文件数 ≤1 直接取满。
 `E-06` 账本记录

@@ -400,6 +400,20 @@
   现在桥接默认 vector（env RAG_RETRIEVAL_MODE / 请求体 mode 可切），
   换检索设置先想一下另一条入口要不要跟着改。
 
+· 混合检索（hybrid）2026-11-18 修好并按官启用（ADR-0023）。三处硬伤：
+  ①整本蓝皮书与 12 分片 1:1 重复入库（1297/6187 块）——删整本，分片完整覆盖；
+  ②lancedb 0.25.1 的 FTS `where(prefilter=True)` 恒返回 0（上游 #3095），
+    `prefilter=False` 又只在全局 top-k 内过滤——改为不用 where、固定宽取 1200、
+    Python 侧按 id 集合过滤；
+  ③RRF 融合分没落盘——写入 metadata 的 rrf_score/retrieval_source；桥接配额对
+    hybrid 改成按 RRF 顺序每文件限额（原两轮配额在文件数≥30 时第一轮就占满
+    total_cap，把关键词命中段全挤掉，实测「校额到校」6 条 both 全被丢）。
+  另：FTS 查询要剥疑问词（「是什么/怎么」会被 2-gram 当检索信号，把无关文档顶上来）。
+  启用=config `rag.retrieval_mode_by_agent {admission, career: hybrid}`，其余 vector；
+  基线 `qc_rag_mode_eval.py`（13 题 Top3 11→12、coverage full 8→10、0.69s vs 1.49s）。
+  live 库在 `D:\项目\问答机器人\kotaemon\libs`（两个 venv 的 editable 都指它）；
+  `rag/kotaemon/libs` 是副本，但 upload/del 脚本用 sys.path 指向它，两份必须同步。
+
 · kotaemon 外层 pipe.retrieval_mode 首次 run() 之后改了**静默无效**
   （theflow Node 按依赖缓存，retrieval_mode 不在 depends_on 里）。
   想按模式切换只能按模式各建管线实例（rag_bridge 的 PIPES/_build_pipe），
