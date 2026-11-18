@@ -96,6 +96,10 @@
       ]
     }
   ],
+  "consult": {
+    "enabled": true,
+    "_note": "对话式问诊开关（ADR-0022）：与 config.json intent.consult.agents 双确认。剧本在本目录 playbook.md，热加载。"
+  },
   "enabled": true,
   "priority": 10,
   "version": 1

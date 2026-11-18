@@ -1,0 +1,245 @@
+# -*- coding: utf-8 -*-
+"""问诊 · 对话式咨询轮调度（ADR-0022 两官试点：learning / admission）。
+
+实验台（lab/）验证过的剧本驱动多轮问诊搬进生产：
+ - 跳过类型判定与表单——问什么、何时收口，全部由 plugins/<id>/playbook.md 驱动；
+ - 档案作为上下文记忆进每一轮（profile_facts），档案/对话已有的不反问；
+ - 「家长说的 vs 档案记的」冲突：代码检出（detect_updates）→ 顾问口头问「按哪个算」
+   → ADR-0015 四分支裁决只进会话上下文，档案一字不改；
+ - 聊天回复全部按简版口径；九板块详版报告由 /api/report 单独生成。
+
+代码只做与内容无关的事：剧本热加载、轮次封顶与收口提示、内部状态跨轮回灌、
+收口检测（「生成规划报告」收尾句）、留痕与后验。
+问什么、怎么答，全在剧本里——剧本是被试对象（ADR-0020），行为缺陷改剧本不改代码。
+"""
+import os
+import re
+
+import qclog
+from core.child import child_brief, detect_updates
+from layers.compose.prompt import coverage_rule, profile_facts
+
+LOG = qclog.get("app")
+
+# 简版收口的固定收尾句里必含这五个字；剧本同时禁止问诊轮提它——
+# 代码据此识别「这一轮收口了」，前端据此停轮次徽标。
+CLOSE_MARK = "生成规划报告"
+
+_DOSE_RE = re.compile(r"每天|每周|每次|每两周|[一二两三四五六七八九十\d]+\s*分钟")
+_REVIEW_RE = re.compile(r"复查|复盘|再看|再评估|观察|[一二两三四五六七八九十\d]+\s*(周|个月)后")
+
+# 冲突裁决的口语识别（ADR-0015 四分支）。剧本要求顾问给家长的就是这四个口径，
+# 家长照着答就能被识别；识别不出时交给剧本语义兜底（顾问按上下文口径继续）。
+# 「按您刚说的/按您说的」必须认：剧本原话就是这么问的，家长照原话回最常见——
+# code review 抓过一次漏（只写「按我说的」不认「您」变体，照原话回答会落空）。
+_R_MINE = ("按我说的", "按刚说的", "按您刚说的", "按您说的", "我说的是对的", "别人家", "举例")
+_R_PROFILE = ("按档案", "按照档案", "档案是对的", "我刚才说错")
+_R_BOTH = ("两种都", "都给", "都要")
+_R_UNSURE = ("不确定", "没想好", "再说")
+
+
+def consult_on(cfg, agent):
+    """问诊模式开关：config intent.consult.agents + manifest consult.enabled 双确认。
+
+    回退两条路任选其一：把 agents 清空，或把 manifest 的 consult.enabled 改 false。
+    """
+    c = (cfg.get("intent") or {}).get("consult") or {}
+    if (agent or {}).get("id") not in (c.get("agents") or []):
+        return False
+    return bool(((agent or {}).get("consult") or {}).get("enabled"))
+
+
+def consult_cfg(cfg):
+    c = (cfg.get("intent") or {}).get("consult") or {}
+    return {
+        "max_rounds": max(1, int(c.get("max_rounds") or 12)),
+        "wrap_from": max(0, int(c.get("wrap_from") or 10)),
+        "history_max": max(2, int(c.get("history_max") or 30)),
+    }
+
+
+def load_playbook(agent):
+    """剧本热加载：每轮重读 plugins/<id>/playbook.md，改完下一轮即生效。"""
+    try:
+        with open(os.path.join(agent.get("_dir") or "", "playbook.md"), encoding="utf-8") as f:
+            return f.read()
+    except OSError:
+        return ""
+
+
+def restore_internal(ctx, sess_ctx):
+    """把会话里的 `_` 内部状态接回本轮 ctx。
+
+    通用回灌只搬家长说的信息、跳过 `_` 键（表单流的 _conflict 只活一轮）；
+    问诊的「待决冲突/已裁决」必须跨轮存活，所以 consult 分支单独接回。
+    """
+    for k, v in (sess_ctx or {}).items():
+        if k.startswith("_") and v:
+            ctx[k] = v
+
+
+def pending_conflict(question, child, ctx):
+    """本轮代码检出的「档案 vs 本次说法」冲突；本场对话已裁决过的字段不再算待决。"""
+    resolved = ctx.get("_conflict_resolved") or {}
+    out = []
+    for u in detect_updates(question, child):
+        if resolved.get(u["key"]):
+            continue
+        out.append(u)
+    return out
+
+
+def pending_instruction(pend):
+    """给顾问的待决冲突指令：必须先口头问「按哪个算」，确认前不得按任何一边往下推。"""
+    if not pend:
+        return ""
+    return ("您刚说的与【孩子档案】不一致——%s：档案记的是「%s」，这次说「%s」。"
+            "本轮第一件事是先口头确认按哪个算，给家长四个口径选："
+            "按您刚说的算（档案可能过时了）/ 按档案算（我刚才说错了）/ 两种都答 / 还不确定。"
+            "确认之前不得按任何一边往下推。" % (pend["label"], pend["old"] or "未填", pend["value"]))
+
+
+def resolve_pending(question, ctx, trace):
+    """家长本轮口头回答了「按哪个算」→ 落成 ADR-0015 四分支（只进会话，不写档案）。
+
+    只有上一轮挂着待决冲突才解析；四个口径按剧本给的说法识别，
+    识别不出返回空串，交给剧本语义兜底。
+    """
+    pend = ctx.get("_pending_conflict")
+    if not pend:
+        return ""
+    q = question or ""
+    mode = ""
+    if any(p in q for p in _R_MINE):
+        mode = "mine"
+    elif any(p in q for p in _R_PROFILE):
+        mode = "profile"
+    elif any(p in q for p in _R_BOTH):
+        mode = "both"
+    elif any(p in q for p in _R_UNSURE):
+        mode = "unsure"
+    if not mode:
+        return ""
+    field = pend.get("key") or "grade"
+    new_val, old_val = pend.get("value") or "", pend.get("old") or ""
+    ctx.pop("_pending_conflict", None)
+    ctx["_conflict"] = mode
+    ctx.setdefault("_conflict_resolved", {})[field] = mode
+    label = {"mine": "按刚说的", "profile": "按档案", "both": "两种都答", "unsure": "还不确定"}[mode]
+    if mode in ("mine", "unsure"):
+        ctx[field] = new_val
+    elif mode == "profile":
+        ctx[field] = old_val
+    trace.append({"code": "S-05", "text": "冲突裁决（问诊，口头）：%s %s（本次说「%s」/ 档案「%s」）；"
+                                          "只进会话上下文，档案仍为「%s」未修改" % (
+        field, label, new_val, old_val, old_val)})
+    return mode
+
+
+def conflict_note(ctx, child):
+    """裁决后的口径指令（与 prepare 的 answer_note 同语义，问诊版）。
+
+    mask 的 "*" 由 prepare 分支返回、生成端执行：整档案退出本轮上下文。
+    """
+    mode = (ctx or {}).get("_conflict")
+    if mode not in ("mine", "unsure", "both"):
+        return ""
+    pairs = [(str(ctx.get(f) or "").strip(), str((child or {}).get(f) or "未填"))
+             for f in ("grade", "district") if str(ctx.get(f) or "").strip()]
+    if not pairs:
+        return ""
+    nv = "、".join(p[0] for p in pairs)
+    ov = "、".join(p[1] for p in pairs)
+    if mode == "mine":
+        return ("家长已确认：按刚说的「%s」算（档案可能过时或说的是别人家孩子）。"
+                "本轮起完全不引用档案里的任何信息，按对话里说的作答。" % nv)
+    if mode == "unsure":
+        return ("家长还没确认按哪个口径：按对话里说的「%s」作答，不引用档案；"
+                "顺带提一句档案里记的是「%s」，若过时可到「档案」页更新（对话里不会改档案）。" % (nv, ov))
+    return ("家长要求两种口径都答：先按「%s」写完整一版并标注口径，再按档案「%s」写完整一版并标注口径。" % (nv, ov))
+
+
+def _ev_block(evidence):
+    lines = []
+    for e in evidence or []:
+        meta = "；".join([x for x in [e.get("org"), e.get("doc_no"),
+                                      (e.get("publish_date") or ""), e.get("credibility")] if x])
+        head = "[%d] %s%s" % (e["id"], e["title"], ("（%s）" % meta) if meta else "")
+        links = [l for l in (e.get("links") or [])
+                 if isinstance(l, dict) and str(l.get("url") or "").startswith("http")]
+        if links:
+            head += "\n官方原文：%s" % " ；".join(
+                "【%s】%s" % (l.get("no") or l.get("title") or "来源", l["url"]) for l in links)
+        lines.append("%s\n%s" % (head, e["content"]))
+    return "\n\n".join(lines) or "（无检索结果）"
+
+
+def _gate_rule(gate):
+    if (gate or {}).get("status") == "blocked":
+        return ("【时效硬约束】家长问 %s 年的事，但资料最新只到 %s 年：开头先说明该年政策尚未发布，"
+                "只按 %s 年口径陈述并注明年份，禁止把旧年份改标为新年度。" % (
+                    gate.get("target"), gate.get("newest"), gate.get("newest")))
+    return ""
+
+
+def _medical_rule(kind):
+    if kind == "MEDICAL":
+        return ("【医疗边界】不得给诊断或用药建议：先降温、非医学分流、给鉴别指标、"
+                "明确转介并指定科室，并包含原句「这个评估必须由医生做，我不能替您判断」。")
+    return ""
+
+
+def build_messages(cfg, agent, child, question, slots, evidence, gate, kind, coverage,
+                   history, ask_round, note="", pending=""):
+    """问诊轮消息组装：剧本（system）+ 档案 + 已知 + 资料 + 对话历史（实验台同构）。"""
+    cc = consult_cfg(cfg)
+    playbook = load_playbook(agent) or (
+        "你是「%s」，负责%s。与家长做多轮对话式问诊：每轮问一至三个短问题，问够了再给简版结论。"
+        % (agent["name"], agent["persona"]))
+    blocks = [playbook]
+    if child is not None:
+        blocks.append("【孩子档案】\n%s" % profile_facts(child))
+    if slots:
+        label_of = {s["key"]: (s.get("label") or s["key"]) for s in (agent.get("slots") or [])}
+        label_of.setdefault("grade", "孩子现在的年级")
+        blocks.append("【本次已知信息】\n" + "\n".join(
+            "- %s：%s" % (label_of.get(k, k), v) for k, v in slots.items()))
+    if evidence:
+        blocks.append("【参考资料】\n" + _ev_block(evidence))
+    cover = coverage_rule(coverage)
+    if cover:
+        blocks.append(cover)
+    for extra in (_gate_rule(gate), _medical_rule(kind), note and ("【本次口径】%s" % note),
+                  pending and ("【档案口径——本轮最优先】%s" % pending)):
+        if extra:
+            blocks.append(extra)
+    rnd = ask_round + 1
+    if rnd >= cc["max_rounds"]:
+        blocks.append("【轮次提示】现在第 %d 轮（上限 %d 轮）。信息已经问得差不多，本轮必须收口："
+                      "按剧本「两层输出」的简版口径直接给结论，不再开新话题、不再追问。"
+                      % (rnd, cc["max_rounds"]))
+    elif rnd >= cc["wrap_from"]:
+        blocks.append("【轮次提示】现在第 %d 轮。信息接近问够，优先把还差的一两个关键点问完，准备收口。" % rnd)
+    msgs = [{"role": "system", "content": "\n\n".join(blocks)}]
+    raw = [m for m in (history or [])
+           if isinstance(m, dict) and m.get("role") in ("user", "assistant")
+           and str(m.get("content") or "").strip()]
+    raw = raw[-cc["history_max"]:]
+    if not raw or raw[-1]["role"] != "user":
+        raw.append({"role": "user", "content": question or ""})
+    return msgs + raw
+
+
+def is_closed(text):
+    """收口检测：简版收口的固定收尾句含「生成规划报告」；剧本禁止问诊轮提这五个字。"""
+    return CLOSE_MARK in (text or "")
+
+
+def postcheck(rid, text, round_no, closed):
+    """问诊轮后验（纯日志，不阻断）：字数 / 剂量 / 复查 / 收口。"""
+    t = text or ""
+    LOG.info("[%s] C-03 问诊后验 | 轮次=%d | 输出=%d字 | 剂量=%s | 复查=%s | 收口=%s",
+             rid, round_no, len(t),
+             "有" if _DOSE_RE.search(t) else "无",
+             "有" if _REVIEW_RE.search(t) else "无",
+             "是" if closed else "否")

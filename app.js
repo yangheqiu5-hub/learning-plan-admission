@@ -410,11 +410,17 @@ function updatePlaceholder() {
   const c = activeChild();
   const name = c && c.name ? c.name : '孩子';
   const grade = c && c.grade ? c.grade : '';
+  // 问诊进行中（ADR-0022）：提示语切到「回答顾问的追问」
+  const cvq = curConv();
+  if (cvq && cvq.consult && !cvq.consult.closed) {
+    $('#input').placeholder = '问诊进行中，直接回答顾问刚才的问题…';
+  } else {
   // 档案空着就别承诺「结合档案答」——承诺了做不到，比不承诺更糟
   const blank = !grade && !(c && (c.district || c.province || c.city));
   $('#input').placeholder = blank
     ? '直接说问题，我就题作答…'
     : '回答将结合' + name + '的档案数据…';
+  }
   const hint = $('#emptyHint');
   if (hint) {
     let t = '你好，欢迎来到咨询室。';
@@ -582,7 +588,9 @@ function aiEl(m) {
   let head = '<div class="ai-head">'
     + '<span class="avatar" style="color:' + color + ';background:' + color + '14">' + esc(initial) + '</span>'
     + '<div class="who"><b>' + esc(m.agent ? m.agent.name : '启程规划助手') + '</b>'
-    + '<small>本轮回答将结合' + esc(m.childBrief || '孩子') + '的档案数据</small></div></div>';
+    + '<small>' + (m.consult && !m.consultClosed
+        ? '对话式问诊 · 第 ' + m.consult.round + '/' + m.consult.max_rounds + ' 轮'
+        : '本轮回答将结合' + esc(m.childBrief || '孩子') + '的档案数据') + '</small></div></div>';
 
   let think = '';
   if (m.trace && m.trace.length && !m.awaitingForm) {
@@ -734,6 +742,15 @@ function setBusy(busy) {
   else updatePlaceholder();
 }
 
+// 问诊模式的对话历史（ADR-0022）：只收有正文的消息，跳过被中断/占位/生成失败的；chat 侧与报告共用
+function consultMessages() {
+  return (S.msgs || [])
+    .filter(m => m.text && m.text.trim()
+      && !/^> (已跳过|已停止)/.test(m.text.trim())
+      && !/没能生成|没能开始/.test(m.text))
+    .map(m => ({ role: m.role === 'user' ? 'user' : 'assistant', content: m.text }));
+}
+
 async function runTurn(m, question, extra, keepText, skipForm, touched, retry) {
   const turn = (m._turn = (m._turn || 0) + 1);
   // 一问一个 qid：prepare / stream / 报告 都用它，后端据此把日志写进同一个文件
@@ -752,18 +769,33 @@ async function runTurn(m, question, extra, keepText, skipForm, touched, retry) {
   // 追问轮次：m.askRound 记录「已经问过几轮」，由上一轮 prepare 返回的 form.round 写入。
   // 作答、跳过、重试都沿用同一个轮次，只有全新提问才归零。
   const hasExtra = !!(extra && Object.keys(extra).length);
-  const askRound = (hasExtra || skipForm || retry) ? (m.askRound || 0) : 0;
-  if (!hasExtra && !skipForm && !retry) { m.askRound = 0; m._postShown = false; }
+  // 问诊模式（ADR-0022）：顾问收口前，后续输入都算同一轮问诊的续答，轮次接着数；
+  // 收口后归零。轮次记在会话上（conv.consult）——每条家长消息都是新的消息对象，
+  // 消息自己的 askRound 是 0，续接必须读会话里存的轮次，不是消息的。
+  const convC = curConv();
+  const contConsult = !!(convC && convC.consult && !convC.consult.closed);
+  const askRound = contConsult ? (convC.consult.round || 0)
+    : (hasExtra || skipForm || retry) ? (m.askRound || 0) : 0;
+  if (!contConsult && !hasExtra && !skipForm && !retry) { m.askRound = 0; m._postShown = false; }
 
   let prep;
   try {
+    // 追问沿用上一轮专家：追问是对同一话题的深入，agent 是会话状态，
+    // 不该按新句子的表面词根重新猜（后端只在 ask_round>0 时采纳）。
+    // 问诊续答（ADR-0022）每条都是新消息、本条的 agent 还没拿到——
+    // 要往前找最近一条带 agent 的回复，否则第三轮起路由会漂走。
+    let prevAgent = (m.agent && m.agent.id) || '';
+    if (!prevAgent && askRound > 0) {
+      for (let i = S.msgs.length - 2; i >= 0; i--) {
+        const x = S.msgs[i];
+        if (x.role === 'ai' && x.agent && x.agent.id) { prevAgent = x.agent.id; break; }
+      }
+    }
     prep = await api('/api/prepare', {
       qid: qid, question: question, profile: S.profile,
       extra_slots: extra || {}, session_slots: (curConv() || {}).ctx || {},
       ask_round: askRound, force_answer: !!retry,
-      // 追问沿用上一轮专家：追问是对同一话题的深入，agent 是会话状态，
-      // 不该按新句子的表面词根重新猜（后端只在 ask_round>0 时采纳）
-      prev_agent: (m.agent && m.agent.id) || '',
+      prev_agent: prevAgent,
     }, ctrl.signal);
   } catch (err) {
     if (m._turn !== turn || err.name === 'AbortError') return;
@@ -788,6 +820,14 @@ async function runTurn(m, question, extra, keepText, skipForm, touched, retry) {
   m.profileMask = prep.profile_mask || [];
   m.answerMode = prep.answer_mode || null;
   m.answerNote = prep.answer_note || '';
+  // 问诊模式（ADR-0022）：轮次徽标数据 + 待决冲突（chat 侧带给顾问口头问「按哪个算」）
+  m.consult = prep.consult || null;
+  m.pendingConflict = prep.pending_conflict || '';
+  if (prep.consult) {
+    m.askRound = prep.consult.round;
+    const cv0 = curConv();
+    if (cv0) { cv0.consult = { round: prep.consult.round, closed: false }; persistSession(); }
+  }
   // 记住这一轮问的是第几轮：作答后原样回传，后端据此决定还问不问
   if (prep.form && prep.form.round) m.askRound = prep.form.round;
   if (prep.post_form && prep.post_form.round) m.askRound = prep.post_form.round;
@@ -797,6 +837,9 @@ async function runTurn(m, question, extra, keepText, skipForm, touched, retry) {
   const conv = curConv();
   if (conv && prep.session_context) {
     conv.ctx = Object.assign(conv.ctx || {}, prep.session_context);
+    // Object.assign 只合并不删键：问诊冲突裁决后服务端已摘掉 _pending_conflict，
+    // 前端不跟着删的话它会一直留在会话里，后续轮次被当成还没裁决过
+    if (!("_pending_conflict" in prep.session_context)) delete conv.ctx._pending_conflict;
     persistSession();
   }
   patchAi(m);
@@ -831,6 +874,9 @@ async function runTurn(m, question, extra, keepText, skipForm, touched, retry) {
         gate: prep.gate, kind: prep.kind, profile: S.profile,
         profile_mask: m.profileMask || [], answer_mode: m.answerMode || null,
         answer_note: m.answerNote || '',
+        // 问诊模式（ADR-0022）：整场对话历史 + 轮次 + 待决冲突指令
+        messages: consultMessages(), ask_round: askRound,
+        consult_pending: m.pendingConflict || '',
       }),
     });
     if (!res.ok || !res.body) throw new Error('生成失败（' + res.status + '）');
@@ -855,7 +901,16 @@ async function runTurn(m, question, extra, keepText, skipForm, touched, retry) {
           m.thinking = false;
           scheduleRender(m);
         }
-        if (obj.done) { /* 结束标记 */ }
+        if (obj.done) {
+          // 问诊收口（服务端按固定收尾句识别）：停轮次徽标、轮次归零，下一个问题重开问诊
+          if (obj.consult_closed) {
+            m.consultClosed = true;
+            m.askRound = 0;
+            const cv = curConv();
+            if (cv && cv.consult) { cv.consult.closed = true; }
+            persistSession();
+          }
+        }
       }
     }
   } catch (err) {
@@ -1293,6 +1348,8 @@ async function makeReport(m) {
     const r = await api('/api/report', {
       qid: m.qid || '', question: m.question, agent_id: m.agent.id, slots: m.slots || {},
       evidence: m.evidence || [], gate: m.gate || {}, kind: m.kind || 'GENERAL', profile: S.profile,
+      // 问诊官（ADR-0022）：整场对话生成九板块 Markdown 详版；其他官照旧 JSON 报告
+      messages: consultMessages(),
     });
     const rep = r.report;
     rep.id = uid();
@@ -1350,6 +1407,8 @@ function delReport(id) {
 
 function openReader(rep) {
   $('#readerTitle').textContent = rep.title || '报告';
+  // 问诊版报告（ADR-0022）：md_body 是九板块 Markdown 正文，走零符号渲染 + 角标超链接
+  if (rep.format === 'consult' && rep.md_body) return openConsultReader(rep);
   const secs = (rep.sections || []).map(s => '<h2>' + esc(s.heading) + '</h2>' + md2html(s.body, null)).join('');
   const plan = (rep.plan || []).length
     ? '<h2>分阶段行动</h2><table><thead><tr><th>阶段</th><th>重点</th><th>具体动作</th></tr></thead><tbody>'
@@ -1367,6 +1426,32 @@ function openReader(rep) {
     + '<div class="meta"><span>' + esc(rep.child_brief || '') + '</span><span>主责：' + esc(rep.agent || '') + '</span><span>生成于 ' + esc(rep.generated_at || new Date(rep.createdAt).toLocaleString('zh-CN', { hour12: false })) + '</span></div>'
     + (rep.summary ? '<p style="color:#5e6e7e">' + esc(rep.summary) + '</p>' : '')
     + gate + secs + plan + (rep.first_step ? '<h2>先做一件事</h2><p>' + esc(rep.first_step) + '</p>' : '')
+    + ev
+    + '<div class="foot">' + esc(rep.disclaimer || '') + '<br>' + esc(rep.watermark || '') + ' · 本报告由启程生成，仅供家庭内部参考。</div>'
+    + '</div>';
+  $('#reader').classList.remove('hidden');
+  readerRepId = rep.id || null;
+}
+
+// 问诊版报告（ADR-0022）：九板块 Markdown 正文 + 依据清单 + 免责脚注——与其他报告同壳不同芯。
+// 角标 [n] 走零符号渲染里的超链接映射（证据主源），表格/标题/加粗由 md2html 统一处理。
+function openConsultReader(rep) {
+  const refs = {};
+  (rep.evidence || []).forEach(e => {
+    const u = e.links && e.links.length ? e.links[0].url : '';
+    if (u) refs[e.id] = u;
+  });
+  const gate = rep.gate && rep.gate.status === 'blocked'
+    ? '<p style="background:#fbeceb;color:#8a2b26;padding:8px 10px;border-radius:8px;font-size:12.5px">时效提示：目标年份 ' + rep.gate.target + ' 年，检索资料最新至 ' + (rep.gate.newest || '—') + ' 年，本报告未包含该年度政策。</p>' : '';
+  const ev = (rep.evidence || []).length
+    ? '<h2>依据清单</h2>' + rep.evidence.map(e => '<p style="font-size:12.5px;color:#5e6e7e">[' + e.id + '] ' + esc(e.title)
+      + '　机关：' + esc(e.org || '未标注') + '　年份：' + esc(e.year || '未标注') + (e.doc_no ? '　文号：' + esc(e.doc_no) : '') + '</p>').join('')
+    : '';
+  $('#readerBody').innerHTML = '<div class="wm">' + esc(rep.watermark || '') + '</div>'
+    + '<div class="doc"><h1>' + esc(rep.title) + '</h1>'
+    + '<div class="meta"><span>' + esc(rep.child_brief || '') + '</span><span>主责：' + esc(rep.agent || '') + '</span><span>生成于 ' + esc(rep.generated_at || new Date(rep.createdAt).toLocaleString('zh-CN', { hour12: false })) + '</span></div>'
+    + gate
+    + '<div class="md">' + md2html(rep.md_body, refs) + '</div>'
     + ev
     + '<div class="foot">' + esc(rep.disclaimer || '') + '<br>' + esc(rep.watermark || '') + ' · 本报告由启程生成，仅供家庭内部参考。</div>'
     + '</div>';

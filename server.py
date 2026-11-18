@@ -34,8 +34,9 @@ from core.plugins import load_experts
 from core.store import active_child, read_json, write_json
 from layers.compose.mock import mock_answer
 from layers.compose.prompt import build_messages
-from layers.compose.report import build_report
+from layers.compose.report import build_report, build_report_consult
 from layers.dispatch import route_agent
+from layers.intake import consult
 from layers.intake.conditions import checklist_from_model, condition_mode
 from layers.intake.intent import ask_next, detect_intent, intent_postcheck
 from core import refcheck
@@ -213,6 +214,63 @@ class Handler(BaseHTTPRequestHandler):
         if ".." in safe:
             return self._json({"error": "bad path"}, 400)
         return self._file(os.path.join(ROOT, safe))
+
+    def _chat_consult(self, cfg, rid, data, question, agent, child_for_prompt, slots,
+                      evidence, coverage, gate, kind, note, t_gen):
+        """问诊轮生成（ADR-0022）：剧本驱动——模型要么追问、要么按简版口径收口。
+
+        收口识别靠剧本规定的固定收尾句（含「生成规划报告」五个字，问诊轮禁止提它），
+        done 事件带 consult_closed，前端据此停轮次徽标、重置轮次。
+        """
+        cc = consult.consult_cfg(cfg)
+        ask_round = max(0, int(data.get("ask_round") or 0))
+        history = data.get("messages") or []
+        pending = (data.get("consult_pending") or "").strip()
+        messages = consult.build_messages(
+            cfg, agent, child_for_prompt, question, slots, evidence, gate, kind, coverage,
+            history, ask_round, note=note, pending=pending)
+        sys_len = sum(len(m.get("content") or "") for m in messages)
+        LOG.info("[%s] C-01 问诊轮 | 第 %d/%d 轮 | 历史 %d 条 | 提示词 %d 字 | 片段 %d 条 | 待决冲突=%s",
+                 rid, ask_round + 1, cc["max_rounds"], len(history), sys_len, len(evidence),
+                 "有" if pending else "无")
+        self._sse_start()
+        out, first_at, closed = [], None, False
+        try:
+            if llm_ready(cfg):
+                try:
+                    for piece in llm_stream_iter(cfg, messages):
+                        if first_at is None:
+                            first_at = time.time() - t_gen
+                            LOG.info("[%s] G-08 首字到达 %.1fs", rid, first_at)
+                        out.append(piece)
+                        self._sse_send({"t": piece})
+                except Exception as exc:
+                    LOG.warning("[%s] G-09 模型调用失败：%s", rid, exc)
+                    self._sse_send({"error": "%s" % exc})
+                    # 纯文本、零 Markdown：这句会进对话历史，带星号会被模型模仿（自传染）
+                    msg = ("\n\n这轮问诊没能生成（模型服务返回：%s）。直接再发一次刚才的话即可重试。\n" % exc)
+                    out.append(msg)
+                    self._sse_send({"t": msg})
+            else:
+                text0 = "（未接入模型，问诊模式暂不可用；请在 config.json 配置模型后再试。）"
+                out.append(text0)
+                for i in range(0, len(text0), 8):
+                    self._sse_send({"t": text0[i:i + 8]})
+            text = "".join(out)
+            closed = consult.is_closed(text)
+            tail = append_official_links(text, evidence)
+            if tail:
+                out.append(tail)
+                self._sse_send({"t": tail})
+            self._sse_send({"done": True, "consult_closed": closed})
+            LOG.info("[%s] C-02 问诊轮完成 | 首字=%s | 耗时=%.1fs | 输出=%d字 | 收口=%s",
+                     rid, ("%.1fs" % first_at) if first_at else "-",
+                     time.time() - t_gen, len(text), "是" if closed else "否")
+            consult.postcheck(rid, text, ask_round + 1, closed)
+        except (BrokenPipeError, ConnectionResetError):
+            LOG.warning("[%s] G-11 客户端断开，问诊轮中断 | 已输出=%d字", rid,
+                        sum(len(p) for p in out))
+        return
 
     # --- POST
     def do_POST(self):
@@ -474,6 +532,67 @@ class Handler(BaseHTTPRequestHandler):
             LOG.info("[%s] S-02 槽位 | 取得 %d 项：%s | 缺失 %d 项：%s | %.2fs",
                      rid, len(slots), json.dumps(slots, ensure_ascii=False) if slots else "-",
                      len(missing), ",".join(s["key"] for s in missing) or "-", time.time() - t)
+
+            # ── 对话式问诊（ADR-0022 两官试点）──────────────────────────────
+            # 问诊官：跳过类型判定与表单——问什么、何时收口由剧本在 chat 侧驱动。
+            # 档案口径（用户专项要求）：档案进上下文、档案已有的不反问、
+            # 冲突先口头问「按哪个算」，裁决只进会话（对话永不写回档案）。
+            if consult.consult_on(cfg, agent):
+                cc = consult.consult_cfg(cfg)
+                # `_` 内部状态（待决冲突/已裁决）跨轮接回：通用回灌只搬家长说的信息
+                consult.restore_internal(ctx, sess_ctx)
+                mode = consult.resolve_pending(question, ctx, trace)
+                # mask 跟着已裁决口径持续生效，不只裁决当轮：
+                # mine/unsure = 整档案退出这场问诊的每一轮（ADR-0022 决策 3：
+                # 按刚说的 → 后续各轮不再引用档案里的任何信息）
+                stored = ctx.get("_conflict")
+                mask = ["*"] if (mode in ("mine", "unsure")
+                                 or stored in ("mine", "unsure")) else []
+                note = consult.conflict_note(ctx, child)
+                pend = consult.pending_conflict(question, child, ctx)
+                pend_inst = ""
+                if pend:
+                    # 待决冲突交给顾问在对话里问「按哪个算」；chat 侧带指令优先处理
+                    ctx["_pending_conflict"] = pend[0]
+                    pend_inst = consult.pending_instruction(pend[0])
+                    trace.append({"code": "P-06", "text": "档案冲突（问诊，口头裁决）：档案%s与本次说法不一致，已交顾问在对话里确认按哪个算" % pend[0]["label"]})
+                LOG.info("[%s] C-00 问诊模式 | 专家=%s | 轮次=%d/%d | 待决冲突=%s | 裁决=%s | 剧本=%s",
+                         rid, agent["name"], ask_round + 1, cc["max_rounds"],
+                         "、".join(u["key"] for u in pend) or "-",
+                         mode or "-", "ok" if consult.load_playbook(agent).strip() else "缺失")
+                return self._json({
+                    "agent": {"id": agent["id"], "name": agent["name"], "persona": agent["persona"]},
+                    "trace": trace,
+                    "slots": slots,
+                    "missing": [s["key"] for s in missing],
+                    "form": None,
+                    "post_form": None,
+                    "answer_mode": None,
+                    "profile_mask": mask,
+                    "answer_note": note,
+                    "pending_conflict": pend_inst,
+                    "consult": {"round": ask_round + 1, "max_rounds": cc["max_rounds"]},
+                    "evidence": evidence,
+                    "coverage": coverage,
+                    "retrieval": coverage.get("retrieval") or {},
+                    "evidence_pool": [{
+                        "id": it.get("id"),
+                        "title": it.get("title"),
+                        "source": it.get("source"),
+                        "score": it.get("score"),
+                        "section_title": it.get("section_title") or "",
+                        "chunk_id": it.get("chunk_id") or "",
+                        "content": str(it.get("content") or "")[:200],
+                    } for it in (pool or [])],
+                    "gate": gate,
+                    "kind": kind,
+                    "child_brief": child_brief(child),
+                    "intent": None,
+                    "session_context": ctx,
+                    "mode": "mock" if not llm_ready(cfg) else "real",
+                    "rag_source": ev_src,
+                    "suggestion": "跳过" if missing else "",
+                })
 
             # 追问参数已在检索前置段算好（extra / ask_round / answered / max_rounds）。
             # 第一轮把类型与追问合并成一次模型调用；第二轮起重新问一次模型，
@@ -747,6 +866,10 @@ class Handler(BaseHTTPRequestHandler):
             answer_mode = (data.get("answer_mode") or "").strip() or None
             agents = load_experts(cfg=cfg)
             agent = next((a for a in agents if a["id"] == agent_id), agents[-1])
+            if consult.consult_on(cfg, agent):
+                # 问诊官：不走类型骨架，剧本 + 对话历史直接驱动这一轮
+                return self._chat_consult(cfg, rid, data, question, agent, child_for_prompt,
+                                          slots, evidence, coverage, gate, kind, note, t_gen)
             first_at = [None]
             out_chars = [0]
             out_text = []
@@ -839,6 +962,21 @@ class Handler(BaseHTTPRequestHandler):
             child = active_child(profile)
             agents = load_experts(cfg=cfg)
             agent = next((a for a in agents if a["id"] == agent_id), agents[-1])
+            # 问诊官的报告（ADR-0022）：整场对话 → 剧本九板块 Markdown 详版；
+            # 旧会话没带 messages 时照旧走 JSON 报告，兼容两代报告并存
+            if consult.consult_on(cfg, agent) and data.get("messages"):
+                LOG.info("[%s] ─────── 生成报告（问诊版）| 专家=%s | 对话 %d 条 | 片段=%d 条",
+                         rid, agent["name"], len(data.get("messages") or []), len(evidence))
+                report = build_report_consult(cfg, agent, child, question,
+                                              data.get("messages") or [], evidence, gate,
+                                              kind, slots=slots)
+                report["disclaimer"] = DISCLAIMER_TEXT[kind]
+                report["watermark"] = cfg.get("app", {}).get("watermark", "")
+                report["generated_at"] = time.strftime("%Y-%m-%d %H:%M")
+                LOG.info("[%s] RPT-02 问诊报告完成 | 标题=%s | 正文=%d字 | %.1fs",
+                         rid, qclog.brief(report.get("title"), 30),
+                         len(report.get("md_body") or ""), time.time() - t_rep)
+                return self._json({"ok": True, "report": report})
             LOG.info("[%s] ─────── 生成报告 | 专家=%s | 片段=%d 条 | 问题=%s",
                      rid, agent["name"], len(evidence), qclog.brief(question, 40))
             report = build_report(question, agent, child, slots, evidence, gate, kind, cfg)

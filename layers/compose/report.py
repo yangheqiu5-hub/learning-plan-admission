@@ -64,3 +64,52 @@ def build_report(question, agent, child, slots, evidence, gate, kind, cfg):
         "agent": agent["name"],
         "child_brief": child_brief(child),
     }
+
+
+def build_report_consult(cfg, agent, child, question, messages, evidence, gate, kind, slots=None):
+    """问诊版九板块报告（ADR-0022）：整场对话 → 剧本「第二层 · 规划报告」→ Markdown 详版。
+
+    与旧版 JSON 报告（build_report）并存：问诊官走这条，其余官照旧。
+    按钮式一次性调用，失败给占位说明——不编内容，对话记录不丢。
+    """
+    from layers.compose.prompt import profile_facts
+    from layers.intake.consult import load_playbook
+    playbook = load_playbook(agent) or (
+        "你是学业规划报告撰写器，按九个板块输出可存档的完整规划报告。")
+    transcript = "\n\n".join(
+        "%s：%s" % ("家长" if m.get("role") == "user" else "顾问", str(m.get("content") or "").strip())
+        for m in (messages or [])
+        if isinstance(m, dict) and m.get("role") in ("user", "assistant")
+        and str(m.get("content") or "").strip())
+    parts = [playbook, "【孩子档案】\n%s" % profile_facts(child)]
+    if slots:
+        parts.append("已知信息：%s" % json.dumps(slots, ensure_ascii=False))
+    if evidence:
+        parts.append("参考资料（涉及政策/条件/专业选科要求时句末标 [编号]）：\n" + "\n\n".join(
+            "[%d] %s\n%s" % (e["id"], e["title"], (e.get("content") or "")[:600])
+            for e in evidence))
+    task = ("【报告任务】以下是您与家长的完整问诊对话记录。请按剧本中「两层输出」里"
+            "「第二层 · 规划报告」的九板块格式，输出完整的规划报告：直接从第一块标题"
+            "「## 一、」开始，不复述对话、不解释格式。\n\n===== 对话记录 =====\n%s"
+            % (transcript or "（无对话记录）"))
+    try:
+        out = llm_complete(cfg, [
+            {"role": "system", "content": "\n\n".join(parts)},
+            {"role": "user", "content": task},
+        ], max_tokens=8000)
+    except Exception as exc:
+        sys.stderr.write("[report] 问诊报告生成失败：%s\n" % exc)
+        out = ""
+    md = (out or "").strip()
+    if not md:
+        md = ("## 一、本次沟通小结\n\n（报告生成失败：模型服务未返回内容。"
+              "请稍后重新点「生成规划报告」；对话记录仍在，不会丢失。）")
+    return {
+        "title": "规划报告 · %s" % ((question or "")[:24] or (child.get("name") or "孩子")),
+        "md_body": md,
+        "evidence": evidence,
+        "gate": gate,
+        "agent": agent["name"],
+        "child_brief": child_brief(child),
+        "format": "consult",
+    }
