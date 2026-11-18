@@ -160,6 +160,45 @@ def guess_grade(text):
     return None
 
 
+# 冲突检测用的锚点词表：说别人的孩子、回忆过去的年级，都不该跟档案比。
+# 年级词前置窗口内：负锚命中 → 跳过；正锚命中 → 才认。缺锚点的裸年级
+# （「高二选科怎么选」）不比——冲突检测宁可漏报（剧本侧有模型语义双保险
+# 兜底），不误报（误报会让问诊第一句岔去问「按哪个算」）。
+_GRADE_OTHER = re.compile(r"别人家|邻居家|邻居|隔壁|人家|同学|朋友|亲戚|表哥|表姐|"
+                          r"堂哥|堂姐|哥哥|姐姐|弟弟|妹妹|小明|小红|小华|听说|据说|"
+                          r"传说|大多|一般|别人")
+_GRADE_PAST = re.compile(r"小时候|当年|以前|曾经|毕业|之前|从|自从|开始")
+_GRADE_SELF = re.compile(r"孩子|我家|咱家|娃|儿子|女儿|现在|目前|当下|马上|"
+                         r"即将|要上|读|升入|上初|上高|进入")
+
+
+def self_grade(text):
+    """「指本孩子当下年级」的说法（guess_grade 的冲突检测版）。
+
+    guess_grade 有提就抽，槽位填充用它没问题；但冲突比对要求这句话在
+    陈述「我家孩子现在的年级」——「别人家孩子三年级」「从一年级就开始
+    学钢琴」跟档案比都是假冲突（2026-11-18 实测 10 例 6 误报）。
+    候选按幼儿园 → 初/高 → X年级 的顺序过锚点筛，第一个过筛的生效。
+    """
+    text = text or ""
+    cands = []
+    m = re.search(r"幼儿园\s*([小中大])班", text)
+    if m:
+        cands.append((m.start(), "幼儿园%s班" % m.group(1)))
+    for m in re.finditer(r"(初|高)中?([一二三1-3])(?:年级)?", text):
+        cands.append((m.start(), m.group(1) + "中" + m.group(2) + "年级"))
+    for m in re.finditer(r"(?:小学)?([一二三四五六七八九1-9])年级", text):
+        n = m.group(1)
+        cands.append((m.start(), "小学" + n + "年级" if n in "123456" else n + "年级"))
+    for start, g in cands:
+        window = text[max(0, start - 12):start]
+        if _GRADE_OTHER.search(window) or _GRADE_PAST.search(window):
+            continue
+        if _GRADE_SELF.search(window):
+            return g
+    return None
+
+
 def clean_district(text):
     """把「北京市海淀区」这类前缀去掉，只留区县名。"""
     out = text
@@ -200,7 +239,7 @@ def detect_updates(question, child):
     写入权限见 WRITE_POLICY：问题里提到的一律不落档，只作本轮事实。
     """
     out = []
-    g = guess_grade(question)
+    g = self_grade(question)
     old_g = (child.get("grade") or "").strip()
     # 档案本来就空时不叫冲突：家长是在补信息，不是跟档案打架。
     # 之前空档案也照样报「档案为「未填」，本次说「高一」」，追问里就冒出一条
