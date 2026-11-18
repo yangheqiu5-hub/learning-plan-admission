@@ -34,7 +34,9 @@ def main():
         if k != "_comment":
             out[k] = v
 
-    json.dump(out, open(DST, "w", encoding="utf-8"), ensure_ascii=False, indent=2)
+    with open(DST, "w", encoding="utf-8") as f:
+        json.dump(out, f, ensure_ascii=False, indent=2)
+        f.write("\n")  # 末尾留换行（code review 抓过缺行）
     print("已生成 %s（密钥已清空，llm/rag 已关闭）" % os.path.basename(DST))
     print("词根数量：%s" % {a["id"]: len(a["keywords"]) for a in out["routing"]["agents"]})
 

@@ -120,6 +120,11 @@ def main():
         vals = [r[mode].get(key) for r in rows if "error" not in r[mode]]
         return sum(1 for v in vals if v), len(vals)
 
+    def avg_elapsed(mode):
+        # 出错行没有 elapsed，别按 0 计入分母拉低均值（code review 抓过）
+        xs = [r[mode]["elapsed"] for r in rows if "elapsed" in r[mode]]
+        return sum(xs) / len(xs) if xs else 0.0
+
     lines = []
     lines.append("# 检索模式基线：vector vs hybrid")
     lines.append("")
@@ -132,9 +137,9 @@ def main():
     lines.append("| 指标 | vector | hybrid |")
     lines.append("|---|---|---|")
     for label, key in (("Top1 命中", "top1"), ("Top3 命中", "top3")):
-        v, n = agg("vector", key)
-        h, _ = agg("hybrid", key)
-        lines.append("| %s | %d/%d | %d/%d |" % (label, v, n, h, n))
+        v, vn = agg("vector", key)
+        h, hn = agg("hybrid", key)
+        lines.append("| %s | %d/%d | %d/%d |" % (label, v, vn, h, hn))
     v_de = sum(1 for r in rows if r["vector"].get("degraded"))
     h_de = sum(1 for r in rows if r["hybrid"].get("degraded"))
     v_cov = {s: sum(1 for r in rows if r["vector"].get("coverage") == s) for s in ("full", "partial", "none", "degraded")}
@@ -143,8 +148,7 @@ def main():
     lines.append("| coverage full | %d | %d |" % (v_cov["full"], h_cov["full"]))
     lines.append("| coverage partial | %d | %d |" % (v_cov["partial"], h_cov["partial"]))
     lines.append("| coverage none | %d | %d |" % (v_cov["none"], h_cov["none"]))
-    v_ms = sum(r["vector"].get("elapsed") or 0 for r in rows) / max(1, len(rows))
-    h_ms = sum(r["hybrid"].get("elapsed") or 0 for r in rows) / max(1, len(rows))
+    v_ms, h_ms = avg_elapsed("vector"), avg_elapsed("hybrid")
     lines.append("| 平均耗时 | %.2fs | %.2fs |" % (v_ms, h_ms))
     lines.append("")
     lines.append("## 逐题")
