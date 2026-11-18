@@ -449,10 +449,13 @@ function inline(s, refs) {
   t = t.replace(/\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)/g, (_m0, label, url) =>
     '<a class="lnk" href="' + url + '" target="_blank" rel="noopener">' + label + '</a>');
   t = t.replace(/\[(\d+)\]/g, (_m0, n) => {
+    // 角标必须带方括号：[4][2] 两个相邻角标去掉括号会粘成「42」，
+    // 家长看到一个凭空冒出来的数字，还以为是正文的一部分。
     const url = refs && refs[n];
+    const label = '[' + n + ']';
     return url
-      ? '<a class="ref" href="' + url + '" target="_blank" rel="noopener" title="点开官方原文">' + n + '</a>'
-      : '<span class="ref">' + n + '</span>';
+      ? '<a class="ref" href="' + url + '" target="_blank" rel="noopener" title="点开官方原文">' + label + '</a>'
+      : '<span class="ref">' + label + '</span>';
   });
   // 强调只留语义不留符号：粗斜体 → 粗体 → 斜体，从长到短依次吃掉
   t = t.replace(/\*\*\*([^*]+)\*\*\*/g, '<strong><em>$1</em></strong>');

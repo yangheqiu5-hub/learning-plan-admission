@@ -38,12 +38,14 @@ from layers.compose.report import build_report
 from layers.dispatch import route_agent
 from layers.intake.conditions import checklist_from_model, condition_mode
 from layers.intake.intent import ask_next, detect_intent, intent_postcheck
+from core import refcheck
 from layers.intake.slots import _apply_conflict, ask_conflict, judge_slots, plan_clarify
 from layers import occupation
 from layers.rag import (DISCLAIMER_TEXT, answer_hint, cached_evidence, disclaimer_for,
                         put_evidence, rag_search, rerank, validity_gate)
 
 LOG = qclog.get("app")
+refcheck.LOG = LOG  # 后验模块只订阅同一个 logger，不自己建
 
 _LINK_CITE_RE = re.compile(r"\[(\d{1,2})\]")
 
@@ -368,6 +370,13 @@ class Handler(BaseHTTPRequestHandler):
                         else:
                             LOG.info("[%s] T-02 专业映射未覆盖：%s（%s）", rid,
                                      occ_hits[0]["rec"].get("name"), (chain or {}).get("reason"))
+                    # 相近职业候选集由代码给：模型只能在「同叫法备选 + 同小类兄弟」里挑，
+                    # 避免它从 1636 条里随手抓一个不相关的（「程序员」曾挑了 4-04-04-01
+                    # 网络管理员，而真正该并列的 2-02-10-03 一直在证据里没被用）。
+                    if occ_ev:
+                        rel = occupation.related_evidence(occ_hits[0]["rec"].get("code"))
+                        if rel and rel["chunk_id"] not in ({e.get("chunk_id") for e in occ_ev} | have):
+                            occ_ev.append(rel)
                     if occ_ev:
                         evidence = occ_ev + list(evidence or [])
                         for i, e in enumerate(evidence, 1):
@@ -796,6 +805,16 @@ class Handler(BaseHTTPRequestHandler):
                     out_chars[0] += len(tail)
                     out_text.append(tail)
                     self._sse_send({"t": tail})
+                # G-13：先校后报。不自洽就当场补一段确定性更正——
+                # 流式已经把话说出去了，收不回来；但不能让一句「大典就是这么写的」
+                # 带着不存在的编码留在页面上。没有依据就直说没有。
+                _r = refcheck.report(rid, "".join(out_text), evidence,
+                                     career=(agent.get("id") == "career"))
+                fix = refcheck.correction(rid, _r, evidence)
+                if fix:
+                    out_chars[0] += len(fix)
+                    out_text.append(fix)
+                    self._sse_send({"t": fix})
                 self._sse_send({"done": True})
                 LOG.info("[%s] G-10 生成完成 | 首字=%s | 总耗时=%.1fs | 输出=%d字",
                          rid, ("%.1fs" % first_at[0]) if first_at[0] else "-",

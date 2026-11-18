@@ -1,0 +1,178 @@
+"""G-13 后验：依据编号与职业编码的自洽性校验。
+
+为什么要有这一层：提示词里已经写了「编号必须对应参考资料」「不得引入大典里
+其他条目」，但实测会违反——架构师那次，参考资料里根本没有职业证据，模型照样
+点了三个小类兄弟（4-04-05-06/09/10），还说「仅在参考资料 [1] 给定范围内」。
+真实编号 + 无关结论，家长查不到，也看不出来。
+
+所以这里做机械校验：不看模型怎么解释，只对两件事下判定——
+①正文引用的 [n] 是否落在本轮证据条数之内；
+②正文出现的职业编码是否都在本轮职业证据（含 occ-related 候选集）里出现过。
+
+只记录、不篡改、不阻断流式（和 G-12 后验同一套做法）。要阻止只能靠重试，
+那是下一步；先把违规率量出来，否则「已修复」是空话。
+"""
+
+import re
+
+LOG = None  # 由 server 注入，避免本模块反向依赖日志配置
+
+# [1] / [12]，方括号里纯数字才算编号；markdown 链接由上层先转换过
+_REF_RE = re.compile(r"\[(\d{1,2})\]")
+# 大典四级编码：4-04-05-01。前后不能再接数字或连字符，避免吃掉 2026-11-18 这种日期
+_CODE_RE = re.compile(r"(?<![\d\-])(\d-\d{2}-\d{2}-\d{2})(?![\d\-])")
+# 断句只看句号/分号/换行，逗号不切——一句话里的引用通常属于同一条依据
+_SENT_RE = re.compile(r"[。；\n]")
+# 「只是提一句、我没拿它当答案」的限定词。
+_HEDGE = ("不是", "不能", "无法", "未收录", "没有收录", "查不到", "仅作",
+          "不替代", "不可替代", "不代表", "不算", "并未", "没有对应")
+# 但这些词一出现，说明已经不是在「提一句」而是在「转述条目内容」了。
+# 加了「这也不是它本身」也不行——粘了定义和任务清单，实质上就是映射，
+# 架构师那题就是这么绕过去的。
+_PASTE = ("定义", "主要工作任务", "工作任务", "从事", "负责")
+
+
+def codes_in(text):
+    return set(_CODE_RE.findall(text or ""))
+
+
+def _is_occ(e):
+    """这条证据是不是职业类（大典条目或相近职业候选集）。"""
+    src = str(e.get("source") or "")
+    cid = str(e.get("chunk_id") or "")
+    return src.startswith("occupation") or cid.startswith("occ")
+
+
+def allowed_codes(evidence):
+    """本轮允许引用的职业编码 = 职业类证据的标题与正文里实际出现过的编码。"""
+    out = set()
+    for e in evidence or []:
+        if not _is_occ(e):
+            continue
+        out |= codes_in(e.get("title"))
+        out |= codes_in(e.get("content"))
+    return out
+
+
+def check(answer, evidence, career=False):
+    """返回违规明细。career=True 表示这道题按职业题在答（期望有职业证据兜底）。"""
+    ev = evidence or []
+    text = answer or ""
+    refs = [int(m) for m in _REF_RE.findall(text)]
+    codes = codes_in(text)
+    has_occ = any(_is_occ(e) for e in ev)
+    allow = allowed_codes(ev)
+
+    res = {
+        "refs": len(refs),
+        "codes": len(codes),
+        "code_list": sorted(codes),
+        "out_of_range": sorted({n for n in refs if n < 1 or n > len(ev)}),
+        "unknown_codes": [],
+        "occ_missing": False,
+        "bare_codes": [],
+        "mismatch": [],
+        "ok": True,
+    }
+
+    # ①只校验「本轮给了职业证据」的情形：政策类问题本来就没有职业编码，
+    #   拿一条大典条目去比是误伤。
+    if has_occ:
+        res["unknown_codes"] = sorted(codes - allow)
+        # ②句子级：同一句既点了编码又挂了 [n]，该编码必须出现在 evidence[n] 里。
+        #   能抓住「相近职业表整段挂在一个 RAG 片段编号上」这类错配。
+        by_id = {}
+        for e in ev:
+            try:
+                by_id[int(e.get("id"))] = e
+            except (TypeError, ValueError):
+                continue
+        for sent in _SENT_RE.split(text):
+            cs = codes_in(sent)
+            if not cs:
+                continue
+            for n in _REF_RE.findall(sent):
+                e = by_id.get(int(n))
+                if not e:
+                    continue
+                blob = "%s\n%s" % (e.get("title") or "", e.get("content") or "")
+                for c in sorted(cs):
+                    if c not in blob:
+                        res["mismatch"].append("%s→[%s]" % (c, n))
+
+    # ③职业题但本轮没有任何大典条目：只要有一句是「赤裸地用编码下结论」就告警。
+    #   带着限定词的句子（「它们不是架构师本身，不能替代作答」）不算——那是诚实引用，
+    #   不是拿另一个职业顶替。
+    if career and codes and not has_occ:
+        bare = []
+        for s in _SENT_RE.split(text):
+            cs = codes_in(s)
+            if not cs:
+                continue
+            # 转述了定义/任务 → 不管有没有加限定词，都算映射
+            if any(w in s for w in _PASTE):
+                bare.append(s)
+            elif not any(h in s for h in _HEDGE):
+                bare.append(s)
+        res["bare_codes"] = sorted({c for s in bare for c in codes_in(s)})
+        res["occ_missing"] = bool(bare)
+
+    res["mismatch"] = sorted(set(res["mismatch"]))
+    res["ok"] = not (res["out_of_range"] or res["unknown_codes"]
+                     or res["occ_missing"] or res["mismatch"])
+    return res
+
+
+def correction(rid, r, evidence):
+    """不自洽时给家长看的更正块（确定性文字，不交给模型）。
+
+    流式已经把话说出去了，收不回来。所以宁可在末尾明确更正，也不能让一句
+    「大典就是这么写的」带着不存在的编码留在页面上。用户口径：没有就直说没有，
+    不能映射到其他词条，不能胡编乱造。
+    """
+    if not r or r.get("ok"):
+        return ""
+    bits = []
+    if r.get("occ_missing"):
+        bits.append(
+            "本问的参考资料里**没有**该说法对应的大典条目（没有定义与主要工作任务原文）；"
+            "上文把 %s 当成大典结论讲的部分没有依据，应以「《中华人民共和国职业分类大典"
+            "（2022 年版社会公示稿）》没有收录这个说法对应的职业」为准，不拿别的职业条目替代。"
+            % ("、".join(r.get("bare_codes") or r.get("code_list") or []) or "这些编码")
+        )
+    if r.get("unknown_codes"):
+        bits.append("上文提到的 %s 在【参考资料】里没有出现过，不能当作依据。"
+                    % "、".join(r["unknown_codes"]))
+    if r.get("out_of_range"):
+        bits.append("上文引用的编号 %s 超出本轮参考资料范围（本轮共 %d 条）。"
+                    % ("、".join("[%d]" % n for n in r["out_of_range"]), len(evidence or [])))
+    if r.get("mismatch"):
+        bits.append("上文把 %s 挂在并不包含它的编号上，那处引用对不上。"
+                    % "、".join(r["mismatch"][:4]))
+    if not bits:
+        return ""
+    if LOG:
+        LOG.warning("[%s] G-13 追加依据更正 %d 条", rid, len(bits))
+    return "\n\n> **依据更正**：" + "".join(bits) + "上文涉及无依据编码的部分请忽略。\n"
+
+
+def report(rid, answer, evidence, career=False):
+    """记一条 G-13 日志，返回 check() 的结果。违规时用 warning，便于 grep 统计。"""
+    r = check(answer, evidence, career=career)
+    if r["ok"]:
+        if LOG:
+            LOG.info("[%s] G-13 依据自洽 | 编号 %d 处 | 职业编码 %d 个 | 全部落在本轮证据内",
+                     rid, r["refs"], r["codes"])
+        return r
+    bits = []
+    if r["out_of_range"]:
+        bits.append("编号越界 %s（本轮 %d 条）" % (r["out_of_range"], len(evidence or [])))
+    if r["unknown_codes"]:
+        bits.append("资料里没有的编码 %s" % (r["unknown_codes"],))
+    if r["mismatch"]:
+        bits.append("编码与所标编号不同源 %s" % ("；".join(r["mismatch"][:3]),))
+    if r["occ_missing"]:
+        bits.append("职业题但本轮无任何职业证据，仍写了 %d 个编码" % r["codes"])
+    if LOG:
+        LOG.warning("[%s] G-13 依据不自洽 | %s", rid, " | ".join(bits))
+    return r

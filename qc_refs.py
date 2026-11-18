@@ -1,0 +1,147 @@
+"""G-13 依据自洽校验的单元验收（core/refcheck.py）。
+
+为什么单独测：这套校验本身如果写错，会出现两种都很糟的后果——
+漏判（违规照旧，日志一片绿，等于没做）和误判（政策类回答被当成「编造编码」，
+告警淹没用）。所以先拿人造样本把边界钉住，再去看真实回答。
+"""
+
+import io
+import os
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+sys.stdout = io.TextIOWrapper(sys.stdout.buffer, encoding="utf-8", errors="replace")
+
+from core import refcheck  # noqa: E402
+
+FAIL = []
+
+
+def check(title, ok, detail=""):
+    print(("  ✅ " if ok else "  ❌ ") + title + ("" if ok else "：" + str(detail)[:160]))
+    if not ok:
+        FAIL.append(title)
+
+
+def ev(i, source, chunk, title, content):
+    return {"id": i, "source": source, "chunk_id": chunk, "title": title, "content": content}
+
+
+# 一套典型职业题证据：1 条 RAG 政策片段 + 1 条大典条目 + 1 条相近职业候选集
+CARER_EV = [
+    ev(1, "选科", "adm-006-03", "选科要求-工学", "计算机类要求物理与化学。"),
+    ev(2, "occupation", "occ:4-04-05-01", "4-04-05-01 计算机程序设计员",
+       "定义：从事计算机和移动终端应用程序设计、编制工作的人员。"),
+    ev(3, "occupation-related", "occ-related:4-04-05-01",
+       "相近职业候选集：4-04-05-01 计算机程序设计员",
+       "同一个说法还会指到这些职业：2-02-10-03 计算机软件工程技术人员；"
+       "同一小类下的其他职业：4-04-05-02 计算机软件测试员、4-04-05-03 计算机程序设计员助理。"),
+]
+
+
+def main():
+    print("G-13 依据自洽校验")
+    print("")
+
+    # ①干净样本：引用的编码与编号都合法
+    a = "程序员对应 4-04-05-01 计算机程序设计员[2]。软件工程技术人员是另一个职业[3]。"
+    r = refcheck.check(a, CARER_EV, career=True)
+    check("合法引用判为自洽", r["ok"], r)
+
+    # ②越界编号：[9] 但本轮只有 3 条
+    r = refcheck.check("他的工作任务包括编写代码[9]。", CARER_EV, career=True)
+    check("编号超出证据条数被告警", 9 in r["out_of_range"], r["out_of_range"])
+
+    # ③资料里没有的编码（架构师那次的原型：四个编码里三个是模型自选）
+    a = ("相近职业候选集仅在参考资料 [1] 给定范围内，如 4-04-05-06 区块链应用操作员、"
+         "4-04-05-09 信息系统适配验证师、4-04-05-10 数字孪生应用技术员。")
+    r = refcheck.check(a, CARER_EV, career=True)
+    check("资料没给的编码被告警",
+          set(r["unknown_codes"]) == {"4-04-05-06", "4-04-05-09", "4-04-05-10"}, r["unknown_codes"])
+
+    # ④整段相近职业挂在一个不相干的 RAG 编号上
+    r = refcheck.check("相近职业还包括 4-04-05-02 计算机软件测试员[1]。", CARER_EV, career=True)
+    check("编码与所标编号不同源被告警", "4-04-05-02→[1]" in r["mismatch"], r["mismatch"])
+
+    # ⑤职业题但本轮没有任何职业证据，却写了编码 → 这是「凭空引入」的信号
+    a = "最接近的方向是 2-02-10-03 计算机软件工程技术人员[1]。"
+    r = refcheck.check(a, CARER_EV[:1], career=True)
+    check("职业题无职业证据却写编码被告警", r["occ_missing"], r)
+
+    # ⑥政策类问题不适用：没给职业证据、也没写编码 → 不告警
+    r = refcheck.check("北京等级考赋分按排名换算[1]。", CARER_EV[:1], career=False)
+    check("政策类干净回答不误伤", r["ok"], r)
+
+    # ⑦政策类回答里顺手提了职业名但没写编码 → 不告警（不该逼模型写编码）
+    r = refcheck.check("想当程序员可以选物理[1]。", CARER_EV[:1], career=False)
+    check("只写职业名不写编码不误伤", r["ok"], r)
+
+    # ⑧日期不能被当成职业编码
+    r = refcheck.check("2026-11-18 发布，2026-11-18-01 不是编码。", CARER_EV, career=False)
+    check("日期不误判为职业编码", r["codes"] == 0, r["codes"])
+
+    # ⑨编码前后粘连也不认
+    r = refcheck.check("编号 14-04-05-01 与 4-04-05-011。", CARER_EV, career=False)
+    check("粘连编码不误判", r["codes"] == 0, r["codes"])
+
+    # ⑪无证据、无编号的纯建议回答
+    r = refcheck.check("建议先了解孩子的学科强项。", [], career=False)
+    check("无证据时不误判", r["ok"] and r["refs"] == 0, r)
+
+    # ⑫诚实引用不算违规：写了「没有收录」并注明那几个编码「不是它本身、不能替代作答」
+    #   —— 这正是我们要的行为，不能告警。
+    honest = ("大典（2022 年版社会公示稿）没有收录「架构师」这个职业名。\n"
+              "同属 4-04-05 的有 4-04-05-06 区块链应用操作员[1]，"
+              "但它们不是「架构师」本身，不能替代作答。")
+    r = refcheck.check(honest, CARER_EV[:1], career=True)
+    check("带限定词的诚实引用不误判", r["ok"], r)
+
+    # ⑬同一题的错版本：赤裸地把别的条目当答案主体 → 必须告警
+    bare = ("大典里最接近「架构师」的是 4-04-05-06 区块链应用操作员[1]。\n"
+            "它主要从事区块链系统的应用操作。")
+    r = refcheck.check(bare, CARER_EV[:1], career=True)
+    check("拿别的条目顶替被告警", r["occ_missing"] and "4-04-05-06" in r["bare_codes"], r)
+
+    # ⑭加了限定词但转述了定义/任务 —— 仍然算映射（架构师那题的第二种绕法）
+    sneaky = ("资料里收录了 4-04-05-09 信息系统适配验证师，它定义为「从事信息系统基础环境、"
+              "终端、安全体系、业务系统的适配、测试、调优等工作的人员」。这也不是架构师本身的定义。")
+    r = refcheck.check(sneaky, CARER_EV[:1], career=True)
+    check("带限定词但转述定义仍被告警", r["occ_missing"], r)
+
+    # ⑮只写「同小类还有 X」+ 限定词，不转述内容 → 不告警
+    only_names = "同一小类还有 4-04-05-06 区块链应用操作员、4-04-05-09 信息系统适配验证师，它们不是架构师本身。"
+    r = refcheck.check(only_names, CARER_EV[:1], career=True)
+    check("只点名不转述不误判", r["ok"], r)
+
+    print("")
+    print("G-13 依据更正块（流式地说出去了，只能事后更正）")
+    print("")
+
+    r = refcheck.check("程序员对应 4-04-05-01[2]。", CARER_EV, career=True)
+    check("自洽时不追加更正块", refcheck.correction("t1", r, CARER_EV) == "", r)
+
+    a = "大典里最接近的是 4-04-05-06 区块链应用操作员[1]。"
+    r = refcheck.check(a, CARER_EV[:1], career=True)
+    fix = refcheck.correction("t2", r, CARER_EV[:1])
+    check("无职业证据时更正块说明「没有收录」",
+          "没有收录" in fix and "4-04-05-06" in fix, fix[:120])
+    check("更正块不把错编码当结论", "请忽略" in fix, fix[-40:])
+
+    r = refcheck.check("任务包含编写代码[9]。", CARER_EV, career=True)
+    fix = refcheck.correction("t3", r, CARER_EV)
+    check("编号越界的更正块写出实际条数", "[9]" in fix and "共 3 条" in fix, fix[:120])
+
+    r = refcheck.check("4-04-05-02 计算机软件测试员[1]。", CARER_EV, career=True)
+    fix = refcheck.correction("t4", r, CARER_EV)
+    check("引用错配的更正块指出对不上", "对不上" in fix, fix[:120])
+
+    print("")
+    if FAIL:
+        print("未通过 %d 项：%s" % (len(FAIL), "、".join(FAIL)))
+        return 1
+    print("全部通过")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

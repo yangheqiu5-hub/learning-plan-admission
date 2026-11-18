@@ -124,6 +124,46 @@ def build_messages(question, agent, child, slots, evidence, gate, kind, intent=N
     if cover_rule:
         cover_rule = "\n" + cover_rule
 
+    # 本轮有没有真正的大典条目（带定义与任务原文的那种）。只在职业题上关键：
+    # 没有大典条目时，参考资料里顺带出现的职业编码就成了唯一的「像依据的东西」，
+    # 模型会拿它当答案主体，还把两个条目的定义串在一起（架构师那次：标题写
+    # 4-04-05-06 区块链应用操作员，定义贴的是 4-04-05-05 人工智能训练师的）。
+    has_occ = any(
+        str(e.get("source") or "").startswith("occupation") or str(e.get("chunk_id") or "").startswith("occ")
+        for e in evidence or []
+    )
+    no_occ_rule = ""
+    if agent.get("id") == "career" and not has_occ:
+        said = (question or "").strip().strip("？?。")
+        said = said[-14:] if len(said) > 14 else said
+        no_occ_rule = (
+            "\n【本轮没有大典条目】本轮【参考资料】里**没有任何《职业分类大典》条目**"
+            "（没有带「定义」和「主要工作任务」原文的条目）。所以：\n"
+            "①第一句必须直说「《中华人民共和国职业分类大典（2022 年版社会公示稿）》没有收录「%s」这个说法对应的职业」；\n"
+            "②**不得**把资料里顺带提到的其他职业当成答案主体，**不得**凭记忆写出任何职业的定义或主要工作任务；\n"
+            "资料里确实提到了同小类的其他职业，可以只写「同一小类还有 X、Y」这类分类方向，"
+            "**但不要粘贴它们的定义原文、也不要列它们的任务清单**，加了「仅供对照/不能替代作答」也不行——粘了就等于映射；\n"
+            "一「没有」就是「没有」，拿另一个职业顶替比说没有更糟；\n"
+            "③只能写资料里确实有的内容（例如学科方向、专业类），并注明「这部分不是大典条目」；\n"
+            "④「下一步可以问」不要指向你没给出的大典条目。\n" % said
+        )
+
+    # 编号图例：把「本轮到底有哪些编号、各自是什么」摆到模型眼前。
+    # 只靠「编号必须对应参考资料」一句话时，实测会把资料没给的职业安到
+    # 一个真实存在的编号上（架构师那次：把三个小类兄弟说成「仅在 [1] 给定范围内」）。
+    ref_rule = ""
+    if evidence:
+        legend = "；".join(
+            "[%s] %s" % (e.get("id"), str(e.get("title") or "")[:40]) for e in evidence[:15]
+        )
+        ref_rule = (
+            "\n【引用编号】本次能引的编号只有这些：%s。\n"
+            "①每一处 [n] 必须挂在这句话真正的出处上；同一句里有多个来源就分开标，没有就别硬标；\n"
+            "②正文里出现的职业编码（形如 4-04-05-01）必须出自【参考资料】里出现过的编码，"
+            "不得自行引入大典里的其他条目，也不得把资料没给的职业说成「相近/同类/同一方向」；\n"
+            "③拿不准出处就只写职业名或文件名、不标编号，宁缺不错。\n" % legend
+        )
+
     # 条件类问答分两轮：先按标准骨架答全（criteria），家长核对完现状再给缺口（gap）。
     # criteria 模式不注入类型骨架，避免两套章节结构打架。
     mode_block = ""
@@ -193,7 +233,7 @@ def build_messages(question, agent, child, slots, evidence, gate, kind, intent=N
 13. 学段换算只引用【孩子档案】里「时间轴」给出的年份和年数，禁止自己拿年级去折算年份。档案没给时间轴时，只写「小学阶段」「初中阶段」这类学段说法，不写具体还有几年。
 14. 不解释自己的取舍，也不引用规则原话：正文里不出现「仅当……时适用」「按规范只写 2 个」「受字数限制」这类句子，只写结论本身。
 15. 首段结论必须落在家长问的那个对象上，不许换成一个相邻概念：问某所境外高校就答那所高校，问插班就答插班，不许答成内地统招、内地单列计划、别的国家或地区、或泛泛的「出国留学」。
-{intent_block}{mode_block}{note_block}{gate_rule}{cover_rule}{medical_rule}{expert_rule}
+{intent_block}{mode_block}{note_block}{gate_rule}{cover_rule}{no_occ_rule}{ref_rule}{medical_rule}{expert_rule}
 【孩子档案】
 {brief}
 
@@ -211,6 +251,8 @@ def build_messages(question, agent, child, slots, evidence, gate, kind, intent=N
         status_block=status_block,
         gate_rule=gate_rule,
         cover_rule=cover_rule,
+        no_occ_rule=no_occ_rule,
+        ref_rule=ref_rule,
         medical_rule=medical_rule,
         expert_rule=expert_rule,
         brief=profile_facts(child),
