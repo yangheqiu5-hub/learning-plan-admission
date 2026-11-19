@@ -8,7 +8,7 @@
     B  = 分类召回 + 规则序（rag.pick.enabled=true + rag.pick.mode=rule）
     C  = 分类召回 + 模型挑证（rag.pick.enabled=true + rag.pick.mode=model，
          并显式 rag.evidence.digest_k=0——本机 config 若开着摘要区，C 组不带）
-    D  = C + 摘要区（R3 已落地，rag.evidence.digest_k=20；D/C 的差即摘要区开关）
+    D  = C + 摘要区（R3 已落地，rag.evidence.digest_k=8；D/C 的差即摘要区开关）
 
 题集复用 qc_rank_diag.py 的 CASES（18 题=现有 13 + 诊断 5），命中口径同款：
 任一期望文件子串匹配进对应环的 file_name。
@@ -39,7 +39,8 @@ ROOT = os.path.dirname(os.path.abspath(__file__))
 CONFIG_PATH = os.path.join(ROOT, "config.json")
 OUT_DIR = os.path.join(ROOT, "test_results")
 
-# R3 摘要区（ticket 05）已落地：D 组跑批放开 digest_k=20（C 组显式置 0）。
+# R3 摘要区（ticket 05）已落地：D 组跑批放开 digest_k=8（C 组显式置 0；
+# 2026-11-19 实测问诊流提示词预算：20 条顶破 10.5k 硬门，按预算倒推 8 条×30 字）。
 # 注意：/api/rag/test 只走检索链路，摘要区只影响提示词侧（prepare→chat），
 # D 组的检索指标应与 C 全等——差异验证要靠问诊流实测与 tmp_smoke_05 的渲染断言。
 DIGEST_IMPL = True
@@ -59,8 +60,8 @@ GROUPS = [
     ("C", {"rag.category_recall.enabled": True, "rag.pick.enabled": True,
             "rag.pick.mode": "model", "rag.evidence.digest_k": 0}),
     ("D", {"rag.category_recall.enabled": True, "rag.pick.enabled": True,
-            "rag.pick.mode": "model", "rag.evidence.digest_k": 20,
-            "rag.evidence.digest_clip": 40}),
+            "rag.pick.mode": "model", "rag.evidence.digest_k": 8,
+            "rag.evidence.digest_clip": 30}),
 ]
 
 

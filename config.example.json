@@ -80,7 +80,7 @@
     },
     "evidence": {
       "digest_k": 0,
-      "digest_clip": 40,
+      "digest_clip": 30,
       "_note": "R3 证据分层（v9 §6）：挑证路径才产生摘要区——池中未挑中的条目按分数取 top digest_k 条，裁成「文件名（或章节标题）+首 digest_clip 字」（标签另按 30 字封顶控单行预算），随 coverage.digest 带出；渲染层（prompt.py digest_block）加「不参与引用编号」标注与引用范围硬约束（正文只能引用【参考资料】编号，资料线索只能指路不得展开/编号/编造）。digest_k=0（缺省）即关闭；非挑证路径永不产生，行为与 C 组一致。"
     }
   },
