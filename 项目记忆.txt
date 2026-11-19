@@ -275,10 +275,12 @@
         不参与引用编号；实测参数 8 条×30 字（20 条顶破问诊流 10.5k 提示词
         硬门，按预算倒推）；D 组与 C 组检索指标全等，报告
         test_results/rerank-arms-dgroup-20261119.md
-[ ] P1 幽灵进程处置（2026-11-19 服务卡死根因）：PID 29168（11-12 遗留、另一会话的
-        僵尸、权限不足杀不掉）攥着 Temp 下 theflow diskcache 锁，建议重启机器或用
-        管理员权限任务管理器结束；桥接启动绕过 = THEFLOW_TEMP_PATH 指向
-        ktem_app_data\theflow-temp（是否固化进 start_rag.bat 待拍板，ADR-0024 运维注记）
+[✓] P1 THEFLOW_TEMP_PATH 固化进 start_rag.bat 已完成（2026-11-19，rag 仓 9a91d34）：
+        start_all.bat 正常启动即绕开锁坑（%~dp0 相对拼接，脚本保持 ASCII+CRLF）。
+        幽灵进程 PID 29168 仍在机器里（权限不足杀不掉）——bat 启动已绕开，根除待重启机器
+[ ] P1 8777 检索三开关（category_recall/pick/evidence）：用户拍板 2026-11-19 先不开，
+        明天在 8779/8777 实测效果后再定；要开按 config.example 模板补三段主仓 config
+        （重启生效；字数放开与 core_boost 已自动生效无需配置）
 [✓] P2 主仓半成品清理已完成（2026-11-19 用户确认）：5 个改动文件 git checkout
         恢复、2 个未跟踪脚本副本删除（内容已全部进 worktree 并随 v9 合进 main）
 [ ] P2 挑证模型速度观察：glm-4-flash 经 Agnes 网关响应 2—7s 波动、偶发 25s+
