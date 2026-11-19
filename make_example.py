@@ -43,6 +43,11 @@ def main():
     if isinstance(cfg["llm"].get("fallback"), dict):
         cfg["llm"]["fallback"]["api_key"] = ""
     cfg["rag"]["enabled"] = False
+    # 实验开关模板必须是关闭态（v9 §4/§13「全部开关默认关」）：本机实验开着，
+    # 不自动置关的话每次同步都会把 true 带回模板（ticket 04 实施时实测踩过）。
+    for _key in ("pick", "category_recall"):
+        if isinstance(cfg["rag"].get(_key), dict):
+            cfg["rag"][_key]["enabled"] = False
     if os.path.exists(DST):
         keep_notes(cfg, json.load(open(DST, encoding="utf-8")))
     for section, vals in TEMPLATE_OVERRIDE.items():
