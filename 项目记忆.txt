@@ -65,6 +65,10 @@
       回退=config 两开关（rag.category_recall / rag.pick）默认关，模板即关。
       已否决：B 组纯规则序（漏检 7 比现状 6 还差——光拉宽名单没有模型挑不行）。
       提交：worktree c61cd8e/15cf7bb/33200fa/3164334、rag 仓 2b88d03/6816c6b。
+      **已合进 main（ed87e9d，2026-11-19 code-review 两轴审查通过后快进合并）**：
+      8777 重启后字数放开与 core_boost 兜底自动生效（代码默认开）；
+      检索三开关（category_recall/pick/evidence）线上默认关，主仓 config
+      未配置即走旧检索链路——要开按 config.example 模板补段即可。
 ====================================================================
 
 [✓] 对话式问诊合进主分支 + worktree 试验田（2026-11-18，ADR-0022）：
@@ -275,8 +279,8 @@
         僵尸、权限不足杀不掉）攥着 Temp 下 theflow diskcache 锁，建议重启机器或用
         管理员权限任务管理器结束；桥接启动绕过 = THEFLOW_TEMP_PATH 指向
         ktem_app_data\theflow-temp（是否固化进 start_rag.bat 待拍板，ADR-0024 运维注记）
-[ ] P2 主仓半成品清理：2026-11-19 上午会话留在主仓工作区的改动（剧本字数放开等）
-        已全部搬进 worktree 并提交，主仓那批旧副本等确认后 git checkout 恢复
+[✓] P2 主仓半成品清理已完成（2026-11-19 用户确认）：5 个改动文件 git checkout
+        恢复、2 个未跟踪脚本副本删除（内容已全部进 worktree 并随 v9 合进 main）
 [ ] P2 挑证模型速度观察：glm-4-flash 经 Agnes 网关响应 2—7s 波动、偶发 25s+
         （12s 超时+规则序兜底，实测回退 0%）；嫌慢可换模型（config rag.pick 可换）
 [ ] P2 问诊证据条数 8→12 / 问诊轮间复用证据池（追问别丢上一轮的好证据）待拍板
