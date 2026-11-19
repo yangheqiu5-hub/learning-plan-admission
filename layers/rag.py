@@ -13,6 +13,12 @@ rag.category_recall.enabled）才走 _pick_evidence——候选整池送挑证�
 之前，coverage 状态降级为随候选传给模型的标注，不做段级删除），挑证后按无资料
 纪律做最终校验；失败回退规则序（类目交错 + 分数序）。挑证是应用侧 HTTP 调用，
 桥接保持纯检索、无 LLM 依赖。
+
+R3 证据分层（v9 §6）：挑证路径才附带摘要区——池中未挑中的条目按分数取 top
+rag.evidence.digest_k 条（0=关，缺省），裁成「文件名（或章节标题）+ 首
+digest_clip 字」，随 coverage["digest"] 带出；渲染层（prompt.py digest_block）
+负责「不参与引用编号」标注与引用范围硬约束。非挑证路径与开关关时都不带该键，
+行为与现状完全一致（回归底线）。
 """
 import json
 import os
@@ -537,6 +543,14 @@ def rag_search(question, cfg, rid=None, hint=None, skip_coverage=False,
                      json.dumps(pinfo.get("spread") or {}, ensure_ascii=False),
                      pinfo.get("reason") or "-", pinfo.get("backfill") or 0,
                      len(pinfo.get("bottom1") or []))
+            # R3 摘要区（v9 §6）：只挑证路径产生——池中未挑中的条目按分数取 top
+            # digest_k（rag.evidence.digest_k，0=关），随 coverage["digest"] 带出；
+            # 开关关/非挑证路径/挑空时不带该键，行为与 C 组完全一致（回归底线）
+            digest = _build_digest(items, evidence, rag)
+            if digest:
+                coverage["digest"] = digest
+                LOG.info("[%s] [rag] 摘要区 | 资料线索 %d 条（库内相关但未展开，不参与引用编号）",
+                         rid or "-", len(digest))
             return evidence, "rag", coverage, items
         kept, dropped = filter_by_coverage(items, coverage)
         if dropped:
@@ -911,6 +925,52 @@ def _pick_evidence(question, items, coverage, rag, cfg, rid, final_k):
         ev["id"] = i
         evidence.append(ev)
     return evidence, info
+
+
+# ── R3 摘要区（v9 §6）──────────────────────────────────────────────
+# 只挑证路径产生（见 rag_search）：全量区 8 段正文可引用 [n]，摘要区给
+# 「库内相关但未展开」的资料线索，让模型能说「资料里另有《X》一节」却不能
+# 把线索当依据展开。开关 rag.evidence.digest_k（0=关，缺省）。
+
+# 线索标签的裁剪上限（非配置项）：真实库文件名约 25—35 字（04-030_1.2与3+1+2
+# 省份的硬对比（避免用错攻略）.md 这种），超长名裁尾保前缀（编号在前，识别性
+# 不丢），把摘要区单行预算摁在「标签 30 + 首 digest_clip 字」≈70 字内
+_DIGEST_LABEL_CLIP = 30
+
+
+def _digest_label(it):
+    """线索标签：文件名（或章节标题），30 字封顶。"""
+    label = str(it.get("file_name") or it.get("section_title") or it.get("title") or "")
+    return label[:_DIGEST_LABEL_CLIP]
+
+
+def _build_digest(pool, evidence, rag):
+    """摘要区数据（R3）：池中未挑中的条目按分数取 top digest_k。
+
+    挑中的段进全量区可引用，不重复出现；条目只带 title/head 两个字段，渲染层
+    零解析。挑空（evidence 空）时按无资料作答，摘要区与「无资料」硬约束矛盾，
+    不产生。digest_k<=0/缺 rag.evidence 返回空列表，调用方据此不带
+    coverage["digest"] 键——渲染层零输出，与 C 组行为逐键一致。
+    """
+    ev_cfg = rag.get("evidence") or {}
+    try:
+        k = int(ev_cfg.get("digest_k") or 0)
+    except (TypeError, ValueError):
+        k = 0
+    if k <= 0 or not pool or not evidence:
+        return []
+    try:
+        clip = max(1, int(ev_cfg.get("digest_clip") or 40))
+    except (TypeError, ValueError):
+        clip = 40
+    picked = {_ev_key(it) for it in evidence or []}
+    rest = [it for it in pool if _ev_key(it) not in picked]
+    rest.sort(key=_pick_score, reverse=True)
+    out = []
+    for it in rest[:k]:
+        head = re.sub(r"\s+", " ", str(it.get("content") or ""))[:clip]
+        out.append({"title": _digest_label(it), "head": head})
+    return out
 
 
 # 总览页兜底清单（data/kb_core.json）：只在检索没召回这些页时由桥接定向补位，

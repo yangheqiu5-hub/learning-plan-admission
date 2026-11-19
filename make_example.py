@@ -48,6 +48,10 @@ def main():
     for _key in ("pick", "category_recall"):
         if isinstance(cfg["rag"].get(_key), dict):
             cfg["rag"][_key]["enabled"] = False
+    # R3 摘要区同款（ticket 05）：digest_k 是实验开关（0=关，代码缺省），
+    # 模板带回默认关；digest_clip 是裁剪长度（非开关），保留现值即可。
+    if isinstance(cfg["rag"].get("evidence"), dict):
+        cfg["rag"]["evidence"]["digest_k"] = 0
     if os.path.exists(DST):
         keep_notes(cfg, json.load(open(DST, encoding="utf-8")))
     for section, vals in TEMPLATE_OVERRIDE.items():

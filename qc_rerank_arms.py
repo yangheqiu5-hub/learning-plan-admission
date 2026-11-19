@@ -6,8 +6,9 @@
     A+ = A + 字数放开（intent.length_policy；不影响 /api/rag/test 的检索指标，
          跑它是为了核对检索侧与 A 全等——生成侧字数已在 length-open 报告验过）
     B  = 分类召回 + 规则序（rag.pick.enabled=true + rag.pick.mode=rule）
-    C  = 分类召回 + 模型挑证（rag.pick.enabled=true + rag.pick.mode=model）
-    D  = C + 摘要区（R3 未落地，DIGEST_IMPL=False 时自动跳过并说明）
+    C  = 分类召回 + 模型挑证（rag.pick.enabled=true + rag.pick.mode=model，
+         并显式 rag.evidence.digest_k=0——本机 config 若开着摘要区，C 组不带）
+    D  = C + 摘要区（R3 已落地，rag.evidence.digest_k=20；D/C 的差即摘要区开关）
 
 题集复用 qc_rank_diag.py 的 CASES（18 题=现有 13 + 诊断 5），命中口径同款：
 任一期望文件子串匹配进对应环的 file_name。
@@ -16,7 +17,7 @@
 （逐组打补丁，跑完按字节原样恢复），实验窗口内不要再发别的应用请求。
 
 用法：
-    python qc_rerank_arms.py                    # 全组跑（D 自动跳过）
+    python qc_rerank_arms.py                    # 全组跑（A/A+/B/C/D）
     python qc_rerank_arms.py --groups A,B,C     # 只跑指定组
     python qc_rerank_arms.py --only 北京        # 只跑问题含关键字的题
     python qc_rerank_arms.py --dry              # 只打印各组补丁，不改配置不发请求
@@ -38,8 +39,10 @@ ROOT = os.path.dirname(os.path.abspath(__file__))
 CONFIG_PATH = os.path.join(ROOT, "config.json")
 OUT_DIR = os.path.join(ROOT, "test_results")
 
-# R3 摘要区（ticket 05）落地后：改 True，并核对 GROUPS["D"] 的 digest 开关名
-DIGEST_IMPL = False
+# R3 摘要区（ticket 05）已落地：D 组跑批放开 digest_k=20（C 组显式置 0）。
+# 注意：/api/rag/test 只走检索链路，摘要区只影响提示词侧（prepare→chat），
+# D 组的检索指标应与 C 全等——差异验证要靠问诊流实测与 tmp_smoke_05 的渲染断言。
+DIGEST_IMPL = True
 
 # 与桥接侧 _category_retrieve 的默认配额一致（v9 §4）：C 选科/P 规划/D 大典/I 集成电路
 DEFAULT_QUOTAS = {"C": 24, "P": 12, "D": 12, "I": 8}
@@ -54,9 +57,10 @@ GROUPS = [
     ("B", {"rag.category_recall.enabled": True, "rag.pick.enabled": True,
             "rag.pick.mode": "rule"}),
     ("C", {"rag.category_recall.enabled": True, "rag.pick.enabled": True,
-            "rag.pick.mode": "model"}),
+            "rag.pick.mode": "model", "rag.evidence.digest_k": 0}),
     ("D", {"rag.category_recall.enabled": True, "rag.pick.enabled": True,
-            "rag.pick.mode": "model", "rag.evidence.digest_k": 20}),
+            "rag.pick.mode": "model", "rag.evidence.digest_k": 20,
+            "rag.evidence.digest_clip": 40}),
 ]
 
 
@@ -244,7 +248,7 @@ def main():
     try:
         for name, patch in wanted:
             if name == "D" and not DIGEST_IMPL:
-                skipped.append("D（R3 摘要区未落地——ticket 05 完成后把 DIGEST_IMPL 改 True）")
+                skipped.append("D（DIGEST_IMPL=False——R3 摘要区被手动关闭，查 ticket 05）")
                 continue
             cfg = json.loads(backup.decode("utf-8"))
             for dotted, val in patch.items():

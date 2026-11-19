@@ -498,6 +498,13 @@ class Handler(BaseHTTPRequestHandler):
                     core_hits, len(ret["core_added"]))})
                 LOG.info("[%s] E-09 核心页补位 | 补位文件=%s | 命中最终=%d 段", rid,
                          "、".join(ret["core_added"]), core_hits)
+            # E-10 资料线索（R3 摘要区）：挑证路径且开关开才带（digest_k=0/非挑证路径
+            # 不带该键，行为与现状一致）；线索进【资料线索】区块，不参与引用编号
+            if coverage.get("digest"):
+                trace.append({"code": "E-10", "text": "资料线索 %d 条进摘要区（库内相关但未展开，不参与引用编号）"
+                                                      % len(coverage["digest"])})
+                LOG.info("[%s] E-10 资料线索 | 摘要区 %d 条（进【资料线索】区块，不参与引用编号）",
+                         rid, len(coverage["digest"]))
             if coverage.get("status") == "none" and pool:
                 LOG.info("[%s] E-06 候选池 %d 段仍在（未删除），可按 chunk_id 回捞", rid, len(pool))
             cov_note = {

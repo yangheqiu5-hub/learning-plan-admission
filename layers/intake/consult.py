@@ -17,7 +17,7 @@ import re
 
 import qclog
 from core.child import child_brief, detect_updates
-from layers.compose.prompt import coverage_rule, profile_facts
+from layers.compose.prompt import coverage_rule, digest_block, profile_facts
 
 LOG = qclog.get("app")
 
@@ -206,6 +206,10 @@ def build_messages(cfg, agent, child, question, slots, evidence, gate, kind, cov
             "- %s：%s" % (label_of.get(k, k), v) for k, v in slots.items()))
     if evidence:
         blocks.append("【参考资料】\n" + _ev_block(evidence))
+    # R3 摘要区（v9 §6）：紧接【参考资料】之后；无资料线索时不追加（与标准流同文案）
+    dg = digest_block(coverage)
+    if dg:
+        blocks.append(dg)
     cover = coverage_rule(coverage)
     if cover:
         blocks.append(cover)

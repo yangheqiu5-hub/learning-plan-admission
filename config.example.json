@@ -77,6 +77,11 @@
       "timeout": 12,
       "max_tokens": 700,
       "_note": "R2 应用侧模型挑证（v9 §5+v9.1）：仅分类召回响应（admission/career+category_recall 开）激活，候选整池送挑证（coverage 之前，不做段级删除）；失败/超时/JSON 失败回退规则序（类目交错 C4:P2:D1:I1+分数序），coverage.pick_mode 记 model/rule；mode=rule 直接走规则序（B 组对照口径，不发起模型调用）；base_url/api_key 未配时回落 llm.fallback 同源；追问轮不挑证（沿用 rerank 规则序）。"
+    },
+    "evidence": {
+      "digest_k": 0,
+      "digest_clip": 40,
+      "_note": "R3 证据分层（v9 §6）：挑证路径才产生摘要区——池中未挑中的条目按分数取 top digest_k 条，裁成「文件名（或章节标题）+首 digest_clip 字」（标签另按 30 字封顶控单行预算），随 coverage.digest 带出；渲染层（prompt.py digest_block）加「不参与引用编号」标注与引用范围硬约束（正文只能引用【参考资料】编号，资料线索只能指路不得展开/编号/编造）。digest_k=0（缺省）即关闭；非挑证路径永不产生，行为与 C 组一致。"
     }
   },
   "routing": {

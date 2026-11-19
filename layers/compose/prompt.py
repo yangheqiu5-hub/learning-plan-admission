@@ -79,6 +79,28 @@ def coverage_rule(coverage):
     ) % (subject_text, subject_text)
 
 
+def digest_block(coverage):
+    """R3 摘要区渲染（v9 §6）：资料线索只指路不展开，不参与引用编号。
+
+    coverage["digest"] 由挑证路径带出（rag.evidence.digest_k 控制条数，0=关）；
+    没有该键就返回空串，提示词与现状完全一致（回归底线）。标准流与问诊流共用
+    这一份文案，两官同一约束口径；线索行不带 [n] 编号，编号只属于【参考资料】。
+    """
+    items = (coverage or {}).get("digest") or []
+    if not items:
+        return ""
+    lines = ["- %s%s" % (("《%s》" % str(it.get("title") or "")) if it.get("title") else "",
+                         str(it.get("head") or "")) for it in items]
+    return (
+        "【资料线索】以下为资料线索（库内相关但未展开，不参与引用编号）：\n"
+        "%s\n"
+        "引用范围硬约束：正文只能引用上面【参考资料】的编号；资料线索只能提"
+        "「资料里另有《X》一节」这类指路，不得展开其内容、不得给它编号引用、"
+        "不得编造其内容。"
+        % "\n".join(lines)
+    )
+
+
 def build_messages(question, agent, child, slots, evidence, gate, kind, intent=None, coverage=None,
                    mode=None, note=None):
     # 槽位用中文标签给模型看：传 country/grade 这种英文 key，模型会当变量名而不是事实
@@ -101,6 +123,10 @@ def build_messages(question, agent, child, slots, evidence, gate, kind, intent=N
             head += "\n官方原文：%s" % pairs
         ev_lines.append("%s\n%s" % (head, e["content"]))
     ev_block = "\n\n".join(ev_lines) or "（无检索结果）"
+    # R3 摘要区（v9 §6）：紧接【参考资料】之后；无资料线索时 ev_block 与现状逐字一致
+    dg_block = digest_block(coverage)
+    if dg_block:
+        ev_block = ev_block + "\n\n" + dg_block
 
     gate_rule = ""
     if gate.get("status") == "blocked":
