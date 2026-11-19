@@ -372,18 +372,23 @@ class Handler(BaseHTTPRequestHandler):
                 evidence, ev_src, coverage, pool = cached_evidence(qid)
                 if evidence is None:
                     LOG.warning("[%s] E-04 按 qid 复用检索结果未命中（服务重启或多实例），重新检索", rid)
+                    # 追问轮不跑挑证（v9 §5）：缓存丢了也只按原路径补检索，
+                    # 首轮挑证结果丢了就丢了，不再花一次挑证调用
                     evidence, ev_src, coverage, pool = rag_search(
                         question, cfg, rid, top_k=pool_top_k, per_doc_cap=per_doc_cap,
-                        agent=agent["id"])
+                        agent=agent["id"], pick=False)
                     put_evidence(qid, evidence, ev_src, coverage, pool)
                 else:
                     LOG.info("[%s] E-04 检索结果按 qid 复用（第 %d 轮）| 候选池=%d 段",
                              rid, ask_round + 1, len(pool))
                     hint = answer_hint(extra, sess_ctx) if (use_pool and ev_src == "rag") else ""
                     if hint:
+                        # 追问轮不跑挑证（v9 §5）：补条件重查后走 rerank() 规则重排，
+                        # 首轮挑证结果在 qid 证据缓存里，这里不再花挑证调用
                         ranked, _, _, _ = rag_search(
                             question, cfg, rid, hint=hint, skip_coverage=True,
-                            top_k=pool_top_k, per_doc_cap=per_doc_cap, agent=agent["id"])
+                            top_k=pool_top_k, per_doc_cap=per_doc_cap, agent=agent["id"],
+                            pick=False)
                         merge_pool = pool
                         if coverage.get("status") in ("partial", "none"):
                             # 第一轮判过跑题的段，追问后也不能靠补位混进来
@@ -465,6 +470,34 @@ class Handler(BaseHTTPRequestHandler):
                      ret.get("raw", "-"), ret.get("quota", "-"), ret.get("files", "-"),
                      ret.get("dropped_cap", "-"), coverage.get("dropped_by_coverage", 0),
                      len(evidence), len(pool or []))
+            # E-07 分类召回计数（R1）：桥接带 category 账本才记（不带 = 未开/非分类路径）
+            if isinstance(ret.get("category"), dict) and ret["category"]:
+                trace.append({"code": "E-07", "text": "分类召回：取样 %s（配额 %s）" % (
+                    "、".join("%s%d" % (k, v) for k, v in ret["category"].items()),
+                    "、".join("%s%d" % (k, v) for k, v in (ret.get("category_recall") or {}).items()))})
+                LOG.info("[%s] E-07 分类召回 | 取样=%s | 配额=%s | 各类宽召回原始=%s", rid,
+                         json.dumps(ret["category"], ensure_ascii=False),
+                         json.dumps(ret.get("category_recall") or {}, ensure_ascii=False),
+                         json.dumps(ret.get("category_raw") or {}, ensure_ascii=False))
+            # E-08 挑证（R2）：mode=model 模型挑证 / mode=rule 规则序（回退或 B 组对照口径）
+            if coverage.get("pick"):
+                p = coverage.get("pick") or {}
+                trace.append({"code": "E-08", "text": "证据挑选：%s模式挑 %d 段（%s）%s" % (
+                    "模型" if p.get("mode") == "model" else "规则序",
+                    p.get("n") or 0, p.get("reason") or "-",
+                    "；类目兜底 %d 处" % len(p.get("bottom1") or []) if p.get("bottom1") else "")})
+                LOG.info("[%s] E-08 挑证 | mode=%s | 挑=%d 段 | spread=%s | 分数补足=%d | 兜底1=%d 处",
+                         rid, p.get("mode"), p.get("n") or 0,
+                         json.dumps(p.get("spread") or {}, ensure_ascii=False),
+                         p.get("backfill") or 0, len(p.get("bottom1") or []))
+            # E-09 核心页补位命中（R4 兜底 2）：core_boost 补位单独记账，不混入自然召回
+            if ret.get("core_added"):
+                core_hits = sum(1 for e in (evidence or [])
+                                if str(e.get("file_name") or "") in set(ret["core_added"]))
+                trace.append({"code": "E-09", "text": "核心页补位命中 %d/%d 段（单独记账）" % (
+                    core_hits, len(ret["core_added"]))})
+                LOG.info("[%s] E-09 核心页补位 | 补位文件=%s | 命中最终=%d 段", rid,
+                         "、".join(ret["core_added"]), core_hits)
             if coverage.get("status") == "none" and pool:
                 LOG.info("[%s] E-06 候选池 %d 段仍在（未删除），可按 chunk_id 回捞", rid, len(pool))
             cov_note = {

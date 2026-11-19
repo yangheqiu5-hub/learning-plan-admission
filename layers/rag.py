@@ -7,6 +7,12 @@
     rerank(pool, ranked, final_k, per_doc_cap) -> evidence
     validity_gate(question, evidence) -> gate
     disclaimer_for(question, agent) -> "POLICY" | "MEDICAL" | "GENERAL"
+
+R2 应用侧模型挑证（v9 §5 + v9.1 增补）：分类召回响应（admission/career 且
+rag.category_recall.enabled）才走 _pick_evidence——候选整池送挑证（coverage
+之前，coverage 状态降级为随候选传给模型的标注，不做段级删除），挑证后按无资料
+纪律做最终校验；失败回退规则序（类目交错 + 分数序）。挑证是应用侧 HTTP 调用，
+桥接保持纯检索、无 LLM 依赖。
 """
 import json
 import os
@@ -107,7 +113,7 @@ def clip_sentence(text, limit=1200):
     return head
 
 
-def normalize_items(items, field_map, limit=8):
+def normalize_items(items, field_map, limit=8, keep_category=False):
     out = []
     for i, it in enumerate(items[:limit]):
         if isinstance(it, dict):
@@ -148,6 +154,10 @@ def normalize_items(items, field_map, limit=8):
                 "section_title": str(it.get(field_map.get("section_title") or "section_title") or ""),
                 "is_section": bool(it.get("is_section")),
             })
+            # 分类召回路径把桥接的 category 透传给挑证（R2）；其余路径不带该键，
+            # 归一化结果与现状一致（回归底线）
+            if keep_category and it.get("category") is not None:
+                out[-1]["category"] = str(it["category"])
         else:
             out.append({"id": i + 1, "title": "片段 %d" % (i + 1), "content": clip_sentence(it, 1200), "source": "", "year": "", "publish_date": "", "org": "", "doc_no": "", "credibility": "", "links": [], "score": None, "rrf_score": None, "retrieval_source": "", "subject_match": None, "chunk_id": "", "file_name": "", "section_title": "", "is_section": False})
     return out
@@ -407,13 +417,15 @@ def thread_bound(rid, fn):
 
 
 def rag_search(question, cfg, rid=None, hint=None, skip_coverage=False,
-               top_k=None, per_doc_cap=None, agent=None):
+               top_k=None, per_doc_cap=None, agent=None, pick=None):
     """检索一次，返回 (证据, 来源, 覆盖判定, 候选池)。
 
     证据是按覆盖判定清理过、并截到 final_k 的那几段；候选池是未过滤的全量召回，
     留给追问后重排补位。skip_coverage 用于追问后的二次检索：那一轮只负责补资料，
     不再重复跑一次覆盖判定（判定要抽槽位，花钱且慢）。
     agent 决定检索范围（桥接按 kb_scope.json 过滤 doc_ids）；不传 = 全量。
+    pick 是 R2 挑证开关：None=自动（仅分类召回响应 + rag.pick.enabled 时挑证）；
+    False=强制不挑证——追问轮复用首轮挑证结果，不再花挑证调用（v9 §5）。
     """
     # 检索跑在线程池里，线程换了但 rid 是同一个：绑一下，日志才会落进同一问的文件
     if rid:
@@ -444,6 +456,12 @@ def rag_search(question, cfg, rid=None, hint=None, skip_coverage=False,
                 cores = core_pages(agent)
                 if cores:
                     payload["core_files"] = cores
+            # 分类召回（R1，ADR-0024）：仅 admission/career 且开关开时下发配额；
+            # learning/talent/其他官永不下发（按官隔离不拆）。不带该参数的桥接
+            # 请求路径与现状完全一致。
+            quotas = _category_quotas(rag.get("category_recall"))
+            if quotas and str(agent or "") in _CATEGORY_AGENTS:
+                payload["category_recall"] = quotas
             if skip_coverage:
                 payload["skip_coverage"] = True
         limit = int(payload.get("top_k") or 8) if isinstance(payload, dict) else 8
@@ -463,7 +481,22 @@ def rag_search(question, cfg, rid=None, hint=None, skip_coverage=False,
         if isinstance(stats, dict):
             # 桥接侧的检索账本（宽召回/配额/文件数/限流删除数）原样带回，供上层记账
             coverage["retrieval"] = stats
-        items = normalize_items(arr, rag.get("field_map") or {}, limit=limit)
+        # 挑证路径判定（v9.1）：桥接响应带分类召回标记（items 带 category /
+        # stats 带 category_recall）且 rag.pick 开 → 候选池整段送挑证（coverage
+        # 之前，不做段级删除）。追问轮（skip_coverage=True 或 pick=False）与
+        # 未开分类召回的请求一律走原路径，行为与现状完全一致（回归底线）。
+        pick_marked = (isinstance(stats, dict)
+                       and isinstance(stats.get("category_recall"), dict)) or (
+            isinstance(arr, list)
+            and any(isinstance(it, dict) and "category" in it for it in arr))
+        use_pick = (pick is not False
+                     and bool((rag.get("pick") or {}).get("enabled"))
+                     and pick_marked and not skip_coverage and bool(arr))
+        # 挑证要把约 56 条候选（配额和+补位段）整池带上：normalize 的 top_k 截断
+        # 只对原路径生效
+        items = normalize_items(arr, rag.get("field_map") or {},
+                                limit=max(limit, len(arr)) if use_pick else limit,
+                                keep_category=use_pick)
         # 向量支路空手时的降级，两层保险：
         # ① 新桥接会显式打 degraded 标志并置空 items；② 旧桥接没有标志，
         #    这里按「分数全 -1 且模式非 text」自查——那是向量检索空转、
@@ -479,6 +512,32 @@ def rag_search(question, cfg, rid=None, hint=None, skip_coverage=False,
             if isinstance(stats, dict):
                 deg_cov["retrieval"] = stats
             return [], "rag-degraded", deg_cov, []
+        if use_pick:
+            # v9.1：分类召回的候选整池直接送挑证（coverage 之前），coverage 状态
+            # 降级为随候选传给挑证模型的标注信息，不做段级删除；挑证后按现状的
+            # 无资料纪律做最终校验（degraded 语义不变，挑空 → 按无资料作答）。
+            evidence, pinfo = _pick_evidence(question, items, coverage, rag, cfg,
+                                             rid, final_k)
+            coverage = dict(coverage)
+            if evidence:
+                if coverage.get("status") == "none":
+                    # 桥接判定 none 被挑证推翻：模型在整池里挑到了可用证据，
+                    # 状态降级为 partial（none 会让下游写成「按无资料作答」）
+                    coverage["status"] = "partial"
+                    LOG.info("[%s] [rag] 覆盖判定 none 被挑证推翻（挑到 %d 段），降级为 partial",
+                             rid or "-", len(evidence))
+            else:
+                coverage["status"] = "none"
+                LOG.warning("[%s] [rag] 挑证挑空（候选 %d 段均不可用），按「无资料」作答",
+                            rid or "-", len(items))
+            coverage["pick"] = pinfo
+            coverage["pick_mode"] = pinfo.get("mode")
+            LOG.info("[%s] [rag] 挑证 | mode=%s | 挑 %d/%d 段 | spread=%s | reason=%s | 分数补足=%d | 兜底1=%d 处",
+                     rid or "-", pinfo.get("mode"), len(evidence), len(items),
+                     json.dumps(pinfo.get("spread") or {}, ensure_ascii=False),
+                     pinfo.get("reason") or "-", pinfo.get("backfill") or 0,
+                     len(pinfo.get("bottom1") or []))
+            return evidence, "rag", coverage, items
         kept, dropped = filter_by_coverage(items, coverage)
         if dropped:
             LOG.info("[%s] [rag] 覆盖判定=%s，剔除 %d 段未覆盖问题主体的证据（主体=%s，缺失=%s）",
@@ -504,6 +563,354 @@ POLICY_WORDS = ["入学", "升学", "政策", "派位", "学区", "划片", "招
                 "中考", "小升初", "选科", "志愿", "高考", "选考", "等级考", "合格考", "学考",
                 "赋分", "批次", "投档", "位次", "一分一段", "再选科目", "首选科目",
                 "必选", "科目要求"]
+
+
+# ── R2 应用侧模型挑证（v9 §5 + v9.1 增补）───────────────────────────
+# 仅当「桥接响应带分类召回标记 + rag.pick.enabled」时激活（见 rag_search）；
+# 挑证是应用侧 HTTP 调用（复用 core.llm），桥接不引入任何 LLM 依赖。
+
+# 分类召回只在升学/职业两官下发（ADR-0024：learning/talent 保持 kb_scope 隔离）
+_CATEGORY_AGENTS = ("admission", "career")
+
+# 兜底 1 词表（沿用 POLICY_WORDS 的词表思路）：问「职业/干什么」→ 大典(D)与
+# 集成电路(I)；问「政策/赋分/选科」→ 选科(C)（直接复用 POLICY_WORDS）；
+# 问「方法/规划」→ 学科规划(P)。只在挑证结果某类为 0 且词表指向该类时触发。
+PICK_CAT_WORDS = {
+    ("D", "I"): ["职业", "干什么", "做什么", "干嘛", "岗位", "薪资", "工资", "就业", "挣钱",
+                 "上班", "打工", "大典", "程序员", "工程师", "医生", "医师", "护士", "教师",
+                 "律师", "集成电路"],
+    ("P",): ["方法", "规划", "怎么学", "怎么练", "怎么安排", "提升", "时间管理", "学习习惯"],
+}
+
+# 规则序（回退口径）的类目交错节奏：C4 : P2 : D1 : I1 起，不够 final_k 再来一轮
+_RULE_ROUND = (("C", 4), ("P", 2), ("D", 1), ("I", 1))
+
+# 兜底 1 触发时「空 pick 且 reason 说明」的接受词（模型明说不相关/不足才认挑空）
+_EMPTY_PICK_WORDS = ("不足", "无关", "不相关", "没有相关")
+
+
+def _category_quotas(cr_cfg):
+    """分类召回配额：缺省 C24/P12/D12/I8；开关关/配置非法返回 None（不下发）。"""
+    if not isinstance(cr_cfg, dict) or not cr_cfg.get("enabled"):
+        return None
+    raw = cr_cfg.get("quotas")
+    if not isinstance(raw, dict) or not raw:
+        raw = {"C": 24, "P": 12, "D": 12, "I": 8}
+    out = {}
+    for k, v in raw.items():
+        try:
+            n = int(v)
+        except (TypeError, ValueError):
+            continue
+        if n > 0:
+            out[str(k)] = n
+    return out or None
+
+
+def _pick_score(it):
+    """排序分：向量/融合分优先；没有分（0 分整节段）按 0 算，缺分不垫底成负。"""
+    v = it.get("score")
+    return float(v) if isinstance(v, (int, float)) else 0.0
+
+
+def _spread_of(items, picked_ids):
+    """挑证结果的类目分布（C/P/D/I 各挑几条）。"""
+    ids = set(picked_ids or [])
+    cats = {}
+    for it in items or []:
+        if it.get("id") in ids:
+            c = str(it.get("category") or "?")
+            cats[c] = cats.get(c, 0) + 1
+    return cats
+
+
+def _rule_pick(items, final_k=8):
+    """规则序（回退口径）：类目交错 + 分数序，C4:P2:D1:I1 起取 8（v9 §5）。
+
+    类内按分数降序；某类取空就跳过；未识别类别的段（防御层，正常分类召回
+    不会出现）排在四类之后按分数补位。不做每文件限段——池子在桥接侧已按
+    per_doc_cap 限过（类内 _cap_per_doc）。
+    """
+    by_cat = {}
+    for it in items or []:
+        by_cat.setdefault(str(it.get("category") or "?"), []).append(it)
+    # 未识别类别（缺 category 或四类之外的段，防御层）：排在四类之后按分数补位
+    known = {c for c, _ in _RULE_ROUND}
+    extra = []
+    for cat in list(by_cat):
+        if cat not in known:
+            extra.extend(by_cat.pop(cat))
+    extra.sort(key=_pick_score, reverse=True)
+    for lst in by_cat.values():
+        lst.sort(key=_pick_score, reverse=True)
+    want = max(1, int(final_k or 8))
+    out = []
+    while len(out) < want:
+        added = False
+        for cat, n in _RULE_ROUND:
+            take_n = min(n, want - len(out))
+            rest = by_cat.get(cat) or []
+            take, by_cat[cat] = rest[:take_n], rest[take_n:]
+            out.extend(take)
+            added = added or bool(take)
+            if len(out) >= want:
+                break
+        if not added:
+            break
+    out.extend(extra[:max(0, want - len(out))])
+    return out
+
+
+def _extract_pick_json(text):
+    """从模型回复里抠出 JSON 对象；抠不到/解析失败返回 None（上层据此回退）。"""
+    s = str(text or "").strip()
+    if s.startswith("```"):
+        s = re.sub(r"^```[a-zA-Z]*\s*", "", s)
+        s = re.sub(r"\s*```$", "", s.strip())
+    i, j = s.find("{"), s.rfind("}")
+    if i < 0 or j <= i:
+        return None
+    try:
+        obj = json.loads(s[i:j + 1])
+    except ValueError:
+        return None
+    return obj if isinstance(obj, dict) else None
+
+
+def _pick_cover_note(status):
+    """整体覆盖状态 → 给挑证模型的一句话标注（v9.1：降级为标注信息）。"""
+    return {
+        "full": "已有证据覆盖问题全部要素",
+        "partial": "只有部分证据覆盖问题主体，其余可能是相邻主题",
+        "none": "判定认为没有证据覆盖问题主体（该判定有误杀先例，仅供参考，最终由你判断）",
+        "skipped": "未做覆盖判定",
+    }.get(str(status or ""), "未做覆盖判定")
+
+
+def _pick_lines(items):
+    """候选清单行：编号 | 类别 | 文件名：章节 | 首 80 字 | 覆盖标注。"""
+    lines = []
+    for it in items or []:
+        head = "%s：%s" % (it.get("file_name") or it.get("source") or it.get("title") or "",
+                           it.get("section_title") or it.get("title") or "")
+        body = re.sub(r"\s+", " ", str(it.get("content") or ""))[:80]
+        sm = it.get("subject_match")
+        mark = "主体匹配" if sm is True else ("未命中" if sm is False else "未判定")
+        lines.append("%s | %s | %s | %s | %s" % (
+            it.get("id"), str(it.get("category") or "?"), head, body, mark))
+    return lines
+
+
+PICK_PROMPT = """你是资料挑选员。下面是一次知识库检索的候选清单和家长的问题，请挑出最能直接支撑回答该问题的资料。
+
+【家长问题】{question}
+
+【整体覆盖判定】{cover}
+【判定缺失的要素】{missing}
+
+【类别说明】C=选科政策　P=学科规划　D=职业大典　I=集成电路
+【覆盖标注】主体匹配=与问题主体相关；未命中=桥接判定与问题主体不相关（该判定有误杀先例，仅供参考）；未判定=无标注。
+
+【候选清单】编号 | 类别 | 文件名：章节 | 开头内容 | 覆盖标注
+{lines}
+
+【挑选规则】
+1. 只挑能直接支撑回答该问题的条目，最多 {final_k} 条。
+2. 不要因为某类条目多就多挑该类；问题同时涉及政策与职业时，相关类别都要有代表。
+3. 都不相关则 pick 为空数组，并在 reason 里说明（如「资料不足」）。
+4. spread 填每类各挑了几条（没挑的类填 0）。
+
+【输出】只输出一个 JSON 对象，不要任何其他文字：
+{{"pick":[编号, ...], "spread":{{"C":n, "P":n, "D":n, "I":n}}, "reason":"不超过30字"}}"""
+
+
+def _pick_llm_cfg(pick_cfg, cfg):
+    """挑证模型配置：rag.pick 段优先，base_url/api_key 缺省回落 llm.fallback 同源。"""
+    fb = (cfg.get("llm") or {}).get("fallback") or {}
+    return {
+        "base_url": (pick_cfg or {}).get("base_url") or fb.get("base_url"),
+        "api_key": (pick_cfg or {}).get("api_key") or fb.get("api_key"),
+        "model": (pick_cfg or {}).get("model") or "glm-4-flash",
+        "timeout": (pick_cfg or {}).get("timeout") or 12,
+    }
+
+
+def _llm_complete(llm, messages, max_tokens, temperature, timeout):
+    """挑证的模型调用薄封装（走 core.llm._complete_with）；独立成函数便于离线替身。"""
+    from core.llm import _complete_with
+    return _complete_with(llm, messages, max_tokens=max_tokens,
+                          temperature=temperature, timeout=timeout)
+
+
+def _model_pick(question, items, coverage, pick_cfg, cfg, rid, final_k):
+    """把候选池交给挑证模型，返回 (条目列表或 None, 信息 dict)。
+
+    None = 调用失败（超时/异常/JSON 失败/未配置/空 pick 无说明），由上层回退规则序。
+    合法性校验（编号存在、去重、≤final_k）在这里做：不足 final_k 且 reason 含
+    「不足」则接受，否则按分数补足；空 pick 且 reason 说明「不足/无关」则接受
+    （上层按无资料作答），空 pick 无说明视为失败回退。
+    """
+    llm = _pick_llm_cfg(pick_cfg, cfg)
+    if not (llm.get("base_url") and llm.get("api_key")):
+        LOG.info("[%s] [rag] 挑证模型未配置（rag.pick 缺 base_url/api_key 且 llm.fallback 不可用），回退规则序", rid or "-")
+        return None, {"reason": "模型未配置"}
+    want = max(1, int(final_k or 8))
+    missing = "、".join(m.get("value") or "" for m in (coverage or {}).get("missing") or []) or "（未标注）"
+    prompt = PICK_PROMPT.format(
+        question=str(question or "")[:200],
+        cover=_pick_cover_note((coverage or {}).get("status")),
+        missing=missing,
+        lines="\n".join(_pick_lines(items)),
+        final_k=want)
+    t0 = time.time()
+    try:
+        text = _llm_complete(llm, [{"role": "user", "content": prompt}],
+                            int(pick_cfg.get("max_tokens") or 700),
+                            0 if pick_cfg.get("temperature") is None else pick_cfg.get("temperature"),
+                            int(pick_cfg.get("timeout") or 12))
+    except Exception as exc:
+        LOG.warning("[%s] [rag] 挑证调用失败（%s: %s），回退规则序", rid or "-",
+                    type(exc).__name__, str(exc)[:120])
+        return None, {"reason": "调用失败"}
+    obj = _extract_pick_json(text)
+    if obj is None:
+        LOG.warning("[%s] [rag] 挑证输出不是 JSON（%s…），回退规则序", rid or "-",
+                    qclog.brief(str(text or ""), 40))
+        return None, {"reason": "JSON 解析失败"}
+    reason = str(obj.get("reason") or "")
+    raw = obj.get("pick") if isinstance(obj.get("pick"), list) else []
+    valid = {it.get("id") for it in items or []}
+    picked, seen = [], set()
+    for n in raw:
+        try:
+            n = int(n)
+        except (TypeError, ValueError):
+            continue
+        if n in seen or n not in valid:
+            continue
+        picked.append(n)
+        seen.add(n)
+        if len(picked) >= want:
+            break
+    if not picked:
+        if any(w in reason for w in _EMPTY_PICK_WORDS):
+            LOG.info("[%s] [rag] 挑证挑空（%s），按无资料作答", rid or "-", qclog.brief(reason, 30))
+            return [], {"reason": qclog.brief(reason, 60), "spread": {}}
+        LOG.warning("[%s] [rag] 挑证空 pick 且 reason 未说明（%s），回退规则序", rid or "-", qclog.brief(reason, 30))
+        return None, {"reason": "空 pick 无说明"}
+    backfill = 0
+    if len(picked) < want and "不足" not in reason:
+        rest = sorted((it for it in items or [] if it.get("id") not in seen),
+                      key=_pick_score, reverse=True)
+        for it in rest[:want - len(picked)]:
+            picked.append(it["id"])
+            seen.add(it["id"])
+            backfill += 1
+        if backfill:
+            LOG.info("[%s] [rag] 挑证 %d 段不足且 reason 未说明「不足」，按分数补 %d 段",
+                     rid or "-", len(picked) - backfill, backfill)
+    by_id = {it.get("id"): it for it in items or []}
+    info = {"reason": qclog.brief(reason, 60), "spread": _spread_of(items, picked),
+            "backfill": backfill, "elapsed": round(time.time() - t0, 2)}
+    return [by_id[i] for i in picked], info
+
+
+def _pointed_cats(question):
+    """问题词表指向的类别（兜底 1 判定）：职业/干什么→D|I；政策/赋分/选科→C
+    （复用 POLICY_WORDS）；方法/规划→P。按 D/I/C/P 固定序去重。"""
+    q = str(question or "")
+    out = []
+    for cats, words in PICK_CAT_WORDS.items():
+        if any(w in q for w in words):
+            out.extend(cats)
+    if any(w in q for w in POLICY_WORDS):
+        out.append("C")
+    return [c for c in ("D", "I", "C", "P") if c in out]
+
+
+def _ensure_category_presence(question, picked, pool, rid, final_k):
+    """兜底 1（类目不缺席，触发式）：挑证结果某类为 0 且问题词表指向该类 →
+    补 1 段该类最高分，替换全局分最低的一段；不足 final_k 时改为追加不替换。
+    返回 (新列表, 补位记录)。"""
+    picked = list(picked or [])
+    if not picked:
+        return picked, []
+    final_k = max(1, int(final_k or 8))
+    picked_keys = {_ev_key(it) for it in picked}
+    injected = set()
+    fixed = []
+    for cat in _pointed_cats(question):
+        have = sum(1 for it in picked if str(it.get("category") or "?") == cat)
+        if have:
+            continue
+        cands = sorted((it for it in pool or []
+                        if str(it.get("category") or "?") == cat
+                        and _ev_key(it) not in picked_keys),
+                       key=_pick_score, reverse=True)
+        if not cands:
+            LOG.info("[%s] [rag] 兜底1 | 问题指向 %s 类但候选池没有该类段落，跳过", rid or "-", cat)
+            continue
+        add = cands[0]
+        if len(picked) < final_k:
+            picked.append(add)
+            injected.add(len(picked) - 1)
+            fixed.append({"cat": cat, "add": add.get("title"), "drop": ""})
+            LOG.info("[%s] [rag] 兜底1 | %s 类为 0（问题指向），补「%s」（未满 %d 段，追加不替换）",
+                     rid or "-", cat, qclog.brief(add.get("title"), 30), final_k)
+        else:
+            drop_idx = None
+            for i in range(len(picked)):
+                if i in injected:
+                    continue
+                if drop_idx is None or _pick_score(picked[i]) < _pick_score(picked[drop_idx]):
+                    drop_idx = i
+            if drop_idx is None:
+                LOG.info("[%s] [rag] 兜底1 | %s 类为 0，但无不可替换段（全为兜底注入），跳过", rid or "-", cat)
+                continue
+            dropped = picked[drop_idx]
+            picked[drop_idx] = add
+            injected.add(drop_idx)
+            fixed.append({"cat": cat, "add": add.get("title"), "drop": dropped.get("title")})
+            LOG.info("[%s] [rag] 兜底1 | %s 类为 0（问题指向），补「%s」，替换分最低的「%s」",
+                     rid or "-", cat, qclog.brief(add.get("title"), 30),
+                     qclog.brief(dropped.get("title"), 30))
+        picked_keys.add(_ev_key(add))
+    return picked, fixed
+
+
+def _pick_evidence(question, items, coverage, rag, cfg, rid, final_k):
+    """挑证主入口（R2）：模型挑证 → 合法性校验/分数补足 → 兜底 1 → 重编号。
+
+    返回 (evidence, pick_info)：pick_info 随 coverage["pick"] 下发，含
+    mode=model/rule（回退或 B 组口径时为 rule）、n、reason、spread、backfill、
+    bottom1（兜底 1 记录）。超时/异常/JSON 失败一律回退规则序。
+    """
+    pick_cfg = rag.get("pick") or {}
+    want = max(1, int(final_k or 8))
+    info = {"mode": "rule", "n": 0, "reason": "", "spread": {},
+            "backfill": 0, "bottom1": []}
+    mode = str(pick_cfg.get("mode") or "model").strip().lower()
+    picked = None
+    if mode != "rule":
+        picked, minfo = _model_pick(question, items, coverage, pick_cfg, cfg, rid, want)
+        if picked is not None:
+            info.update(minfo or {})
+            info["mode"] = "model"
+    if picked is None:
+        # 回退：超时/异常/JSON 失败/未配置/空 pick 无说明 → 规则序（类目交错+分数序）；
+        # mode=rule（B 组对照口径）不发起模型调用，直接规则序
+        picked = _rule_pick(items, want)
+        info.update({"mode": "rule", "n": len(picked),
+                     "reason": "" if mode == "rule" else "规则序回退（%s）" % (info.get("reason") or "模型失败")})
+    picked, bottom1 = _ensure_category_presence(question, picked, items, rid, want)
+    info["bottom1"] = bottom1
+    info["n"] = len(picked)
+    evidence = []
+    for i, it in enumerate(picked, start=1):
+        ev = dict(it)
+        ev["id"] = i
+        evidence.append(ev)
+    return evidence, info
 
 
 # 总览页兜底清单（data/kb_core.json）：只在检索没召回这些页时由桥接定向补位，

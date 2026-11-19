@@ -58,7 +58,26 @@
       "career": "hybrid",
       "_note": "按官分流（ADR-0023 基线：hybrid 在文号/专名题更稳，软问题方向保持 vector）。回退：删掉对应项即回退到 retrieval_mode。"
     },
-    "core_boost": true
+    "core_boost": true,
+    "category_recall": {
+      "enabled": false,
+      "quotas": {
+        "C": 24,
+        "P": 12,
+        "D": 12,
+        "I": 8
+      },
+      "_note": "R1 分类召回（v9 §4/ADR-0024）：仅 admission/career 下发配额，learning/talent 及其他官永不下发（按官隔离不拆）。enabled=false 或非 admission/career 时请求不带 category_recall，链路与旧版一致。quotas=各类取样配额（C 选科/P 规划/D 大典/I 集成电路），池=配额和+核心页补位段。"
+    },
+    "pick": {
+      "enabled": false,
+      "mode": "model",
+      "model": "glm-4-flash",
+      "temperature": 0,
+      "timeout": 12,
+      "max_tokens": 700,
+      "_note": "R2 应用侧模型挑证（v9 §5+v9.1）：仅分类召回响应（admission/career+category_recall 开）激活，候选整池送挑证（coverage 之前，不做段级删除）；失败/超时/JSON 失败回退规则序（类目交错 C4:P2:D1:I1+分数序），coverage.pick_mode 记 model/rule；mode=rule 直接走规则序（B 组对照口径，不发起模型调用）；base_url/api_key 未配时回落 llm.fallback 同源；追问轮不挑证（沿用 rerank 规则序）。"
+    }
   },
   "routing": {
     "agents": [
