@@ -9,6 +9,9 @@ import sys
 import time
 import urllib.request
 
+sys.stdout.reconfigure(encoding="utf-8", errors="replace")  # GBK 控制台坑（纪律 6）
+OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))  # 系统代理会劫持 127.0.0.1
+
 BASE = "http://127.0.0.1:8779"  # worktree 端口（主仓版为 8777）
 
 

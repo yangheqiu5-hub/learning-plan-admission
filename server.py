@@ -485,11 +485,11 @@ class Handler(BaseHTTPRequestHandler):
                 trace.append({"code": "E-08", "text": "证据挑选：%s模式挑 %d 段（%s）%s" % (
                     "模型" if p.get("mode") == "model" else "规则序",
                     p.get("n") or 0, p.get("reason") or "-",
-                    "；类目兜底 %d 处" % len(p.get("bottom1") or []) if p.get("bottom1") else "")})
+                    "；类目兜底 %d 处" % len(p.get("category_fallback") or []) if p.get("category_fallback") else "")})
                 LOG.info("[%s] E-08 挑证 | mode=%s | 挑=%d 段 | spread=%s | 分数补足=%d | 兜底1=%d 处",
                          rid, p.get("mode"), p.get("n") or 0,
                          json.dumps(p.get("spread") or {}, ensure_ascii=False),
-                         p.get("backfill") or 0, len(p.get("bottom1") or []))
+                         p.get("backfill") or 0, len(p.get("category_fallback") or []))
             # E-09 核心页补位命中（R4 兜底 2）：core_boost 补位单独记账，不混入自然召回
             if ret.get("core_added"):
                 core_hits = sum(1 for e in (evidence or [])

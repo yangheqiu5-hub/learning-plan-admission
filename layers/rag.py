@@ -542,7 +542,7 @@ def rag_search(question, cfg, rid=None, hint=None, skip_coverage=False,
                      rid or "-", pinfo.get("mode"), len(evidence), len(items),
                      json.dumps(pinfo.get("spread") or {}, ensure_ascii=False),
                      pinfo.get("reason") or "-", pinfo.get("backfill") or 0,
-                     len(pinfo.get("bottom1") or []))
+                     len(pinfo.get("category_fallback") or []))
             # R3 摘要区（v9 §6）：只挑证路径产生——池中未挑中的条目按分数取 top
             # digest_k（rag.evidence.digest_k，0=关），随 coverage["digest"] 带出；
             # 开关关/非挑证路径/挑空时不带该键，行为与 C 组完全一致（回归底线）
@@ -897,12 +897,12 @@ def _pick_evidence(question, items, coverage, rag, cfg, rid, final_k):
 
     返回 (evidence, pick_info)：pick_info 随 coverage["pick"] 下发，含
     mode=model/rule（回退或 B 组口径时为 rule）、n、reason、spread、backfill、
-    bottom1（兜底 1 记录）。超时/异常/JSON 失败一律回退规则序。
+    category_fallback（兜底 1 记录）。超时/异常/JSON 失败一律回退规则序。
     """
     pick_cfg = rag.get("pick") or {}
     want = max(1, int(final_k or 8))
     info = {"mode": "rule", "n": 0, "reason": "", "spread": {},
-            "backfill": 0, "bottom1": []}
+            "backfill": 0, "category_fallback": []}
     mode = str(pick_cfg.get("mode") or "model").strip().lower()
     picked = None
     if mode != "rule":
@@ -916,8 +916,8 @@ def _pick_evidence(question, items, coverage, rag, cfg, rid, final_k):
         picked = _rule_pick(items, want)
         info.update({"mode": "rule", "n": len(picked),
                      "reason": "" if mode == "rule" else "规则序回退（%s）" % (info.get("reason") or "模型失败")})
-    picked, bottom1 = _ensure_category_presence(question, picked, items, rid, want)
-    info["bottom1"] = bottom1
+    picked, category_fallback = _ensure_category_presence(question, picked, items, rid, want)
+    info["category_fallback"] = category_fallback
     info["n"] = len(picked)
     evidence = []
     for i, it in enumerate(picked, start=1):
