@@ -120,6 +120,7 @@ def _stream_once(llm, messages, first_token_timeout):
     resp = _post_chat(llm, messages, stream=True)
     try:
         got = False
+        finish = None
         for raw in resp:
             if not got and time.time() - started > first_token_timeout:
                 raise TimeoutError("首字等待超过 %d 秒" % first_token_timeout)
@@ -138,6 +139,10 @@ def _stream_once(llm, messages, first_token_timeout):
                     continue
                 delta = choices[0].get("delta") or {}
                 piece = delta.get("content") or ""
+                # R6 监控：放开的正文字数撞上 max_tokens 会静默截断，
+                # 最后一个 chunk 的 finish_reason=length 是唯一线索（v9 §9）。
+                if choices[0].get("finish_reason"):
+                    finish = choices[0]["finish_reason"]
             except Exception:
                 continue
             if piece:
@@ -145,6 +150,10 @@ def _stream_once(llm, messages, first_token_timeout):
                 yield piece
     finally:
         resp.close()
+    if finish == "length":
+        LOG.warning("[G-08] 流式输出被截断：finish_reason=length | 模型=%s | max_tokens=%s |"
+                    " R6 监控：实测截断则把 llm.max_tokens 提到 6000（v9 §9）",
+                    llm.get("model"), llm.get("max_tokens"))
 
 
 def llm_stream_iter(cfg, messages, first_token_timeout=90):
@@ -186,6 +195,12 @@ def _complete_with(llm, messages, max_tokens=1200, temperature=0.3, timeout=None
         choices = obj.get("choices") or []
         if not choices:
             return ""
+        # R6 监控：判定/挑证类调用被 max_tokens 截断时正文半截或为空（思考吃 token），
+        # finish_reason=length 留一行日志方便归因（v9 §9）。
+        if (choices[0].get("finish_reason") or "") == "length":
+            LOG.warning("[llm] 非流式输出被截断：finish_reason=length | 模型=%s | max_tokens=%s |"
+                        " 思考吃 token 时正文会半截或为空",
+                        llm.get("model"), max_tokens or llm.get("max_tokens", 2000))
         return (choices[0].get("message") or {}).get("content") or ""
     finally:
         resp.close()

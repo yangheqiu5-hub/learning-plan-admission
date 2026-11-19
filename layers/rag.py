@@ -440,6 +440,10 @@ def rag_search(question, cfg, rid=None, hint=None, skip_coverage=False,
             if agent:
                 # 范围由桥接按 kb_scope.json 收敛；这里只做透传，不在应用侧猜语料归属
                 payload["agent"] = str(agent)
+            if rag.get("core_boost", True):
+                cores = core_pages(agent)
+                if cores:
+                    payload["core_files"] = cores
             if skip_coverage:
                 payload["skip_coverage"] = True
         limit = int(payload.get("top_k") or 8) if isinstance(payload, dict) else 8
@@ -500,6 +504,30 @@ POLICY_WORDS = ["入学", "升学", "政策", "派位", "学区", "划片", "招
                 "中考", "小升初", "选科", "志愿", "高考", "选考", "等级考", "合格考", "学考",
                 "赋分", "批次", "投档", "位次", "一分一段", "再选科目", "首选科目",
                 "必选", "科目要求"]
+
+
+# 总览页兜底清单（data/kb_core.json）：只在检索没召回这些页时由桥接定向补位，
+# 不改变 agent 的可检索范围。按 mtime 热重载，改完下次检索即生效。
+_CORE = {"mtime": None, "map": {}}
+
+
+def core_pages(agent):
+    path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                        "data", "kb_core.json")
+    try:
+        mt = os.path.getmtime(path)
+    except OSError:
+        return []
+    if _CORE["mtime"] != mt:
+        try:
+            with open(path, encoding="utf-8") as f:
+                decl = json.load(f)
+            _CORE.update(mtime=mt, map={k: [x for x in (v or []) if isinstance(x, str)]
+                                     for k, v in decl.items() if not k.startswith("_")})
+        except (OSError, ValueError):
+            return []
+    m = _CORE["map"]
+    return m.get(str(agent or "")) or m.get("default") or []
 
 
 def validity_gate(question, evidence):

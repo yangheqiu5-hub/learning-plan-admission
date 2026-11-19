@@ -38,7 +38,7 @@ from layers.compose.report import build_report, build_report_consult
 from layers.dispatch import route_agent
 from layers.intake import consult
 from layers.intake.conditions import checklist_from_model, condition_mode
-from layers.intake.intent import ask_next, detect_intent, intent_postcheck
+from layers.intake.intent import ask_next, detect_intent, intent_postcheck, set_length_policy
 from core import refcheck
 from layers.intake.slots import _apply_conflict, ask_conflict, judge_slots, plan_clarify
 from layers import occupation
@@ -277,6 +277,9 @@ class Handler(BaseHTTPRequestHandler):
         qclog.unbind()
         path = self.path.split("?")[0]
         cfg = load_config()
+        # R6 字数开关：intent_block / intent_postcheck（含 prompt.py 的 criteria/gap 分支）
+        # 是纯函数拿不到 cfg，随每次请求热注入；缺 length_policy 段时回落环境变量版语义。
+        set_length_policy(cfg)
 
         if path == "/api/profile":
             data = self._body()

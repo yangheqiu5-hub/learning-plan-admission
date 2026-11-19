@@ -6,7 +6,15 @@
 回答骨架（sections / rules / 字数配额）也在这里拼成提示词片段。
 """
 import json
+import os
 import re
+
+# 字数放开（R6，config 开关 intent.length_policy = {"enforce": false, "record": true}）：
+# enforce=false 不下发每节字数标注、G-12 只记录不判定；enforce=true 恢复配额与达标校验。
+# 缺 length_policy 段时回落环境变量版（LEN_CAP_ALL=0 恢复按类型配额；LEN_ENFORCE=1 恢复达标校验）。
+_LEN_CAP_ALL = str(os.environ.get("LEN_CAP_ALL", "1")).strip().lower() not in ("0", "false", "no")
+_LEN_ENFORCE = str(os.environ.get("LEN_ENFORCE", "0")).strip().lower() in ("1", "true", "yes")
+_LENGTH_POLICY = None  # None = server 未注入 config，按环境变量版语义走（放开 + 只记录）
 import threading
 
 import qclog
@@ -14,6 +22,47 @@ from core.child import expert_line, profile_line
 from core.llm import _complete_with, _intent_model
 
 LOG = qclog.get("app")
+
+
+def set_length_policy(cfg):
+    """把 config 的 intent.length_policy 注入模块级状态（server.py 加载 config 后调用）。
+
+    intent_block / intent_postcheck 是纯函数，调用点（prompt.py 的提示词拼装、
+    server.py 的 G-12 后验）拿不到 cfg，只能经这里取口径。缺 length_policy 段
+    返回 None（回落环境变量版语义：放开 + 只记录），部分字段缺省按默认值补。
+    """
+    global _LENGTH_POLICY
+    try:
+        lp = ((cfg or {}).get("intent") or {}).get("length_policy")
+        if isinstance(lp, dict):
+            _LENGTH_POLICY = {"enforce": bool(lp.get("enforce", False)),
+                              "record": bool(lp.get("record", True))}
+        else:
+            _LENGTH_POLICY = None
+    except Exception:
+        _LENGTH_POLICY = None
+    return _LENGTH_POLICY
+
+
+def length_enforce():
+    """字数校验开关：config 优先；缺段回落环境变量（LEN_ENFORCE 默认关=只记录）。"""
+    if _LENGTH_POLICY is not None:
+        return _LENGTH_POLICY["enforce"]
+    return _LEN_ENFORCE
+
+
+def length_record():
+    """字数记录开关：enforce=false 时 G-12 是否仍留「字数=NNNN（仅记录）」的 INFO 行。"""
+    if _LENGTH_POLICY is not None:
+        return _LENGTH_POLICY["record"]
+    return True
+
+
+def _len_cap_all():
+    """每节/全文字数上限是否全面放开：config enforce=true 恢复按类型配额；缺段回落环境变量。"""
+    if _LENGTH_POLICY is not None:
+        return not _LENGTH_POLICY["enforce"]
+    return _LEN_CAP_ALL
 
 CN_NUM = ["一", "二", "三", "四", "五", "六"]
 
@@ -686,7 +735,8 @@ def intent_block(intent):
     lines.append("## 下一步可以问")
     # 配额单独成段、按节编号，绝不能写进标题行：写进去模型会把括号原样抄成标题
     # 策略模式（ADR-0018）下正文小节不定，节配额无从挂靠，同 no_length_cap 处理
-    no_cap = bool(intent.get("no_length_cap")) or bool(intent.get("strategy"))
+    # length_policy.enforce=false（默认）：不设每节/全文字数上限（放开只管正文，尾章配额仍在）。
+    no_cap = _len_cap_all() or bool(intent.get("no_length_cap")) or bool(intent.get("strategy"))
     quota_lines = "；".join("%s 不少于 50 字、不超过 %d 字" % ((CN_NUM[i] if i < len(CN_NUM) else str(i + 1)), per)
                             for i in range(len(secs)))
     if intent.get("action"):
@@ -775,37 +825,50 @@ def intent_block(intent):
 def intent_postcheck(rid, intent, text, mode=None):
     """G-12 后验：章节完整性 + 字数达标。纯日志记录，不阻断流式、不提示用户。
 
+    字数走 length_policy（R6）：enforce=false 只记录（record=false 连记录也不留），
+    enforce=true 恢复达标判定；章节完整性与尾章点名不受该开关影响，照常校验。
     同时报出最长的一节：超字数往往是某一节写成了小作文，
     只看总数看不出该削哪一章。
     criteria 模式的骨架与类型骨架不同，单独按四章 / 400—700 字核对。
     """
     if not intent:
         return
+    enforce = length_enforce()
+    record = length_record()
     if mode == "criteria":
         heads = len(re.findall(r"(?m)^## ", text))
         n = len(text.strip())
         if heads != 4:
             verdict = "章节不符"
+        elif not enforce:
+            verdict = "仅记录"
         elif n > 700:
             verdict = "超 %d 字" % (n - 700)
         elif n < 400:
             verdict = "少 %d 字" % (400 - n)
         else:
             verdict = "达标"
-        (LOG.info if verdict == "达标" else LOG.warning)(
-            "[%s] G-12 后验（criteria）| 章节 %d/4 | 字数 %d（要求 400—700）| %s",
-            rid, heads, n, verdict)
+        if verdict == "仅记录" and not record:
+            return
+        (LOG.info if verdict in ("达标", "仅记录") else LOG.warning)(
+            "[%s] G-12 后验（criteria）| 章节 %d/4 | 字数 %d（%s）| %s",
+            rid, heads, n, "仅记录" if not enforce else "要求 400—700", verdict)
         return
     if mode == "gap":
         n = len(text.strip())
-        if n > 600:
+        if not enforce:
+            verdict = "仅记录"
+        elif n > 600:
             verdict = "超 %d 字" % (n - 600)
         elif n < 300:
             verdict = "少 %d 字" % (300 - n)
         else:
             verdict = "达标"
-        (LOG.info if verdict == "达标" else LOG.warning)(
-            "[%s] G-12 后验（gap）| 字数 %d（要求 300—600）| %s", rid, n, verdict)
+        if verdict == "仅记录" and not record:
+            return
+        (LOG.info if verdict in ("达标", "仅记录") else LOG.warning)(
+            "[%s] G-12 后验（gap）| 字数 %d（%s）| %s",
+            rid, n, "仅记录" if not enforce else "要求 300—600", verdict)
         return
     secs = intent.get("sections") or []
     heads = len(re.findall(r"(?m)^## ", text))
@@ -834,13 +897,19 @@ def intent_postcheck(rid, intent, text, mode=None):
     expect = len(secs) + (1 if intent.get("action") else 0) + 2
     if heads != expect:
         verdict = "章节不符"
+    elif not enforce:
+        verdict = "仅记录"
     elif n > hi:
         verdict = "超 %d 字" % (n - hi)
     elif n < lo:
         verdict = "少 %d 字" % (lo - n)
     else:
         verdict = "达标"
-    msg = ("[%s] G-12 后验 | 章节 %d/%d | 字数 %d（要求 %d—%d）| 最长节 %s | %s"
-           % (rid, heads, expect, n, lo, hi, longest, verdict))
+    if verdict == "仅记录" and not record:
+        return
+    msg = ("[%s] G-12 后验 | 章节 %d/%d | 字数 %d（%s）| 最长节 %s | %s"
+           % (rid, heads, expect, n, "仅记录" if not enforce else "要求 %d—%d" % (lo, hi),
+              longest, verdict))
     # 不达标进 WARNING：字数失控和模型漏章节是两类不同的问题，翻 info 日志看不出来
-    (LOG.info if verdict == "达标" else LOG.warning)(msg)
+    # （enforce=false 时字数不再判定，只有章节不符仍会进 WARNING）
+    (LOG.info if verdict in ("达标", "仅记录") else LOG.warning)(msg)

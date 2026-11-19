@@ -7,7 +7,7 @@
 import json
 
 from core.child import child_brief, loc_of
-from layers.intake.intent import intent_block
+from layers.intake.intent import intent_block, length_enforce
 
 def profile_facts(child):
     """给模型看的档案事实：换算好的时间轴 + 有值的结构化字段。
@@ -168,7 +168,14 @@ def build_messages(question, agent, child, slots, evidence, gate, kind, intent=N
     # criteria 模式不注入类型骨架，避免两套章节结构打架。
     mode_block = ""
     status_block = ""
+    # R6 字数放开：criteria/gap 的全文硬区间由 length_policy.enforce 控制——
+    # enforce=false（默认）删「400—700 字」「300—600 字」，改讲完即收口并统一禁注水；
+    # enforce=true 恢复原字数硬指令。
+    no_pad_rule = "不许为凑长度扩写、不许复述家长的问题原句、不许注水；资料里没有的信息不补。"
     if mode == "criteria":
+        len_rule = ("全文严格 400—700 字，超过就删细节，不许靠加章节凑内容；除这四章外不另开章节。\n"
+                    if length_enforce() else
+                    "篇幅按内容需要，把该讲的讲完就收口；除这四章外不另开章节。%s\n" % no_pad_rule)
         mode_block = (
             "\n【本轮任务：先把标准讲全，正文不反问】\n"
             "家长问的是条件/资格/材料，这一轮只给完整标准；核对他的现状是下一轮的事。\n"
@@ -178,13 +185,18 @@ def build_messages(question, agent, child, slots, evidence, gate, kind, intent=N
             "## 办理流程\n"
             "## 常见卡点\n"
             "「所需材料」必须用表格，四列：材料 / 要求 / 依据 / 时间节点；依据只写资料里出现过的文件名或部门，没有就写「以当年简章为准」。\n"
-            "全文严格 400—700 字，超过就删细节，不许靠加章节凑内容；除这四章外不另开章节。\n"
+            "%s"
             "正文不出现反问句，不出现「您可以告诉我」「您方便的话」这类索要信息的句子，也不写「下一步可以问」。\n"
             "档案里的年份是按孩子年级推算的升学节点，不是本题学段的前提：问题问哪个学段就按哪个学段的口径答，"
             "不要把推算年份写成「该年政策未发布」这类免责开头。\n"
             "全文最后一句固定写：「您核对一下自己现在的情况，我再帮您看缺哪几项、怎么补」。\n"
+            % len_rule
         )
     elif mode == "gap":
+        len_rule = ("不重复列标准清单，不再问新问题，不写「下一步可以问」。全文 300—600 字。\n"
+                    if length_enforce() else
+                    "不重复列标准清单，不再问新问题，不写「下一步可以问」。篇幅按内容需要，把该讲的讲完就收口。%s\n"
+                    % no_pad_rule)
         mode_block = (
             "\n【本轮任务：对照家长现状给缺口，不重复列标准】\n"
             "家长已经逐项核对过自己的情况，见下方【家长现状核对】。\n"
@@ -195,8 +207,9 @@ def build_messages(question, agent, child, slots, evidence, gate, kind, intent=N
             "表格四列：缺什么 / 找谁办 / 带什么 / 多久。只列结论为缺少或需确认的条目。\n"
             "## 最优先动作\n"
             "只给一条，写清这一步先做什么、什么时候做完。确实补不了的，在这一块下面用一句给替代路径。\n"
-            "不重复列标准清单，不再问新问题，不写「下一步可以问」。全文 300—600 字。\n"
+            "%s"
             "档案年份是按孩子年级推算的升学节点，不是本题学段的前提，不要拿它当缺口或时限。\n"
+            % len_rule
         )
         lines = ["- %s：%s" % (k[len("条件："):], v)
                  for k, v in slots.items() if k.startswith("条件：") and v]

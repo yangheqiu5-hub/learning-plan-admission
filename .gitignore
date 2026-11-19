@@ -6,9 +6,12 @@ config.json
 _old_intent.json
 
 # ---- 运行时数据 ----
-data/
+# data/* 而非 data/：目录本身被排除时 ! 白名单穿不透，git 不会进目录里看
+data/*
 # 例外：kb_scope 是 agent→语料映射声明（桥接读取的配置，无密钥），必须进版本控制
 !data/kb_scope.json
+# 例外：kb_core 是总览页兜底清单（R4，桥接 _ensure_core 精确匹配的文件名，无密钥），必须进版本控制
+!data/kb_core.json
 
 # ---- Python ----
 __pycache__/

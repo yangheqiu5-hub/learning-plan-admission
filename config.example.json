@@ -57,7 +57,8 @@
       "admission": "hybrid",
       "career": "hybrid",
       "_note": "按官分流（ADR-0023 基线：hybrid 在文号/专名题更稳，软问题方向保持 vector）。回退：删掉对应项即回退到 retrieval_mode。"
-    }
+    },
+    "core_boost": true
   },
   "routing": {
     "agents": [
@@ -471,6 +472,11 @@
   },
   "intent": {
     "enabled": true,
+    "length_policy": {
+      "enforce": false,
+      "record": true,
+      "_note": "R6 字数放开总开关。enforce=false：不下发每节字数标注（criteria/gap 也不下发全文区间硬指令），G-12 字数只记录不判定；enforce=true：恢复每节配额标注与达标校验。record：enforce=false 时是否保留 G-12 字数 INFO 记录。缺本段时回落环境变量版语义（LEN_CAP_ALL 默认开=放开、LEN_ENFORCE 默认关=只记录）。"
+    },
     "llm": {
       "enabled": true,
       "mode": "on",
