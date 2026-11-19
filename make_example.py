@@ -17,6 +17,21 @@ TIP = (
     "密钥只写在 config.json（已被 .gitignore 排除）。"
 )
 
+# 本机差异不进模板：worktree 试验田端口（8779）与主仓（8777）不同，
+# 全量快照会把试验田端口带回模板（ticket 02 实施时实测踩过）。在此回填模板口径。
+TEMPLATE_OVERRIDE = {"app": {"port": 8777}}
+
+
+def keep_notes(cfg, template):
+    """_note 是给人看的注释：本机改短/改写不该回传模板——模板已有时保留模板现值。"""
+    if not isinstance(template, dict) or not isinstance(cfg, dict):
+        return
+    for k in list(cfg):
+        if k == "_note" and k in template:
+            cfg[k] = template[k]
+        else:
+            keep_notes(cfg[k], template.get(k))
+
 
 def main():
     if not os.path.exists(SRC):
@@ -28,6 +43,13 @@ def main():
     if isinstance(cfg["llm"].get("fallback"), dict):
         cfg["llm"]["fallback"]["api_key"] = ""
     cfg["rag"]["enabled"] = False
+    if os.path.exists(DST):
+        keep_notes(cfg, json.load(open(DST, encoding="utf-8")))
+    for section, vals in TEMPLATE_OVERRIDE.items():
+        if isinstance(cfg.get(section), dict):
+            for k, v in vals.items():
+                if k in cfg[section]:
+                    cfg[section][k] = v
 
     out = {"_comment": TIP}
     for k, v in cfg.items():
