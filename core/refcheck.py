@@ -36,6 +36,45 @@ def codes_in(text):
     return set(_CODE_RE.findall(text or ""))
 
 
+# 数字溯源（G-14）：正文里每个数字都该能在本轮资料（含 src/年份等元数据）里逐字
+# 找到。实测 5 题政策问答 107 个数字里 27 个查无出处（专业数、年份、电话号都有），
+# 提示词写了「不许编」也拦不住——数字可枚举，用代码核最便宜。
+# 只比数字串：资料里「010-89193989」「2018-05-18」与正文的写法分隔符不同，逐字符
+# 比对会把它们误判成自造。编号 [3] 不算数字（那归 check() 管）。
+_NUM_RE = re.compile(r"\d+(?:\.\d+)?%?")
+_REF_STRIP_RE = re.compile(r"\[\d{1,2}\]")
+# 小于 10 的纯数字（「3 门」「6 选 3」里的 3、6）单独出现太容易撞车，不作为违规；
+# 但带单位/百分号的（「3 门」「6 选 3」）由正文语境决定，仍按数字处理——这里只放过
+# 孤立的 1 位数标记，避免把「第一、第二」这类序号误判。
+_ONE_DIGIT = re.compile(r"^\d$")
+
+
+def _digits(text):
+    return re.sub(r"[^0-9]", "", text or "")
+
+
+def number_check(answer, evidence, extra=""):
+    """返回正文里在资料中找不到的数字（含百分比）。extra 放档案等合法补充来源。"""
+    text = _REF_STRIP_RE.sub(" ", answer or "")
+    hay = _digits("\n".join(
+        " ".join(str(e.get(k) or "") for k in
+                 ("content", "title", "src", "doc_no", "publish_date", "year", "org",
+                  "section_title", "credibility"))
+        for e in evidence or [])) + _digits(extra)
+    seen, miss = set(), []
+    for tok in _NUM_RE.findall(text):
+        if tok in seen:
+            continue
+        seen.add(tok)
+        d = _digits(tok)
+        if not d or d in hay:
+            continue
+        if _ONE_DIGIT.match(tok):
+            continue
+        miss.append(tok)
+    return {"numbers": len(seen), "untraceable": miss}
+
+
 def _is_occ(e):
     """这条证据是不是职业类（大典条目或相近职业候选集）。"""
     src = str(e.get("source") or "")
@@ -156,9 +195,23 @@ def correction(rid, r, evidence):
     return "\n\n> **依据更正**：" + "".join(bits) + "上文涉及无依据编码的部分请忽略。\n"
 
 
-def report(rid, answer, evidence, career=False):
-    """记一条 G-13 日志，返回 check() 的结果。违规时用 warning，便于 grep 统计。"""
+def report(rid, answer, evidence, career=False, extra=""):
+    """记一条 G-13 日志，返回 check() 的结果。违规时用 warning，便于 grep 统计。
+
+    G-14 数字溯源搭同一班车：只记录，不改 ok（ok 的语义仍是「编号/编码自洽」，
+    qc_refs.py 的 18 条断言依赖这个语义）。
+    """
     r = check(answer, evidence, career=career)
+    nc = number_check(answer, evidence, extra=extra)
+    r["numbers"] = nc["numbers"]
+    r["untraceable"] = nc["untraceable"]
+    if nc["untraceable"]:
+        if LOG:
+            LOG.warning("[%s] G-14 数字溯源 | %d 个数字里 %d 个在资料里找不到：%s",
+                        rid, nc["numbers"], len(nc["untraceable"]),
+                        "、".join(nc["untraceable"][:8]))
+    elif nc["numbers"] and LOG:
+        LOG.info("[%s] G-14 数字溯源 | %d 个数字全部能在资料里对上", rid, nc["numbers"])
     if r["ok"]:
         if LOG:
             LOG.info("[%s] G-13 依据自洽 | 编号 %d 处 | 职业编码 %d 个 | 全部落在本轮证据内",

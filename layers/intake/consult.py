@@ -189,6 +189,21 @@ def _medical_rule(kind):
     return ""
 
 
+def _no_evidence_rule(evidence):
+    """本轮零资料时的口径（提示词驱动，不写死输出格式）。
+
+    实测：『北京3+3模式下六选三有哪些组合』被路由到只有 5 份语料的官，
+    覆盖判定 none 把 12 段全剔掉，模型仍然写了 1031 字、带数字和文号——
+    这类内容家长查不到出处，等于把常识冒充资料。这里只约束「不能说什么」。
+    """
+    if evidence:
+        return ""
+    return ("【本轮没有任何参考资料】检索没有返回可用资料。这一轮只能说两件事："
+            "说明这次没查到可用资料、需要什么信息才能查；或者追问家长。"
+            "不得陈述任何政策条文、比例、分值、年份、文号或专业要求——"
+            "这些一律属于「资料没有」，不许用常识补。")
+
+
 def build_messages(cfg, agent, child, question, slots, evidence, gate, kind, coverage,
                    history, ask_round, note="", pending=""):
     """问诊轮消息组装：剧本（system）+ 档案 + 已知 + 资料 + 对话历史（实验台同构）。"""
