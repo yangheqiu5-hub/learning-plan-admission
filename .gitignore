@@ -12,6 +12,10 @@ data/*
 !data/kb_scope.json
 # 例外：kb_core 是总览页兜底清单（R4，桥接 _ensure_core 精确匹配的文件名，无密钥），必须进版本控制
 !data/kb_core.json
+# 例外：kb_files 是文件级清单表（F1，应用侧短名单读取；确定性生成，无密钥），随分支提交
+!data/kb_files.jsonl
+# 例外：kb_alias 是同义词表（家长口语 -> 资料术语，短名单用；纯词表，无密钥），随分支提交
+!data/kb_alias.json
 
 # ---- Python ----
 __pycache__/

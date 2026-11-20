@@ -19,6 +19,13 @@ rag.evidence.digest_k 条（0=关，缺省），裁成「文件名（或章节�
 digest_clip 字」，随 coverage["digest"] 带出；渲染层（prompt.py digest_block）
 负责「不参与引用编号」标注与引用范围硬约束。非挑证路径与开关关时都不带该键，
 行为与现状完全一致（回归底线）。
+
+F1+F2 文件级检索（实验分支 exp/spec-file-catalog）：rag.file_select.enabled 时，
+检索前先按 data/kb_files.jsonl 的规则短名单（layers/file_catalog.py）挑 ≤20 份
+文件，随请求下发 bridge 的 files 参数，只在这些文件里召回；与分类召回/核心页
+补位互斥（两种相反的召回策略）。短名单为空或桥接零命中时显式回退 v9 路径
+（E-11 日志 + coverage.file_select.mode=fallback），只重试一次。追问轮
+（skip_coverage 或 pick=False）不启用文件模式。
 """
 import json
 import os
@@ -441,6 +448,11 @@ def rag_search(question, cfg, rid=None, hint=None, skip_coverage=False,
         return mock_evidence(question), "mock", {"status": "skipped"}, []
     query = question if not hint else "%s（已知条件：%s）" % (question, hint)
     final_k = max(1, int(rag.get("final_k") or 6))
+    # 文件级检索（F2）配置：enabled/catalog/shortlist/min_files。开关关 = 完全走
+    # v9 现路径（分类召回 + 核心页补位），一个字节都不变。
+    fs_cfg = rag.get("file_select") or {}
+    file_mode = False
+    file_info = {}
     try:
         payload = fill_tpl(rag.get("request_template") or {"query": "{query}"}, query)
         if isinstance(payload, dict):
@@ -458,7 +470,26 @@ def rag_search(question, cfg, rid=None, hint=None, skip_coverage=False,
             if agent:
                 # 范围由桥接按 kb_scope.json 收敛；这里只做透传，不在应用侧猜语料归属
                 payload["agent"] = str(agent)
-            if rag.get("core_boost", True):
+            # 文件级检索（F2）：先挑文件、再在文件内取段。与分类召回/核心页补位
+            # 互斥——“全库按类取样”和“收窄到 ≤20 份文件”是相反的召回策略，
+            # 同时下发只会互相打架（桥接见 files 也会丢掉 category_recall）。
+            if fs_cfg.get("enabled") and not skip_coverage and pick is not False:
+                from layers.file_catalog import shortlist
+                selected = shortlist(question, agent, cfg)
+                if selected:
+                    payload["files"] = selected
+                    file_mode = True
+                    cores = set(core_pages(agent))
+                    file_info = {"enabled": True, "mode": "rule", "n": len(selected),
+                                 "files": selected}
+                    LOG.info("[%s] [rag] E-11 文件短名单 | 选中=%d | 核心=%d",
+                             rid or "-", len(selected),
+                             sum(1 for f in selected if f in cores))
+                else:
+                    file_info = {"enabled": True, "mode": "fallback",
+                                 "reason": "shortlist empty"}
+                    LOG.info("[%s] [rag] E-11 文件短名单回退 | reason=shortlist empty", rid or "-")
+            if not file_mode and rag.get("core_boost", True):
                 cores = core_pages(agent)
                 if cores:
                     payload["core_files"] = cores
@@ -466,27 +497,54 @@ def rag_search(question, cfg, rid=None, hint=None, skip_coverage=False,
             # learning/talent/其他官永不下发（按官隔离不拆）。不带该参数的桥接
             # 请求路径与现状完全一致。
             quotas = _category_quotas(rag.get("category_recall"))
-            if quotas and str(agent or "") in _CATEGORY_AGENTS:
+            if not file_mode and quotas and str(agent or "") in _CATEGORY_AGENTS:
                 payload["category_recall"] = quotas
             if skip_coverage:
                 payload["skip_coverage"] = True
         limit = int(payload.get("top_k") or 8) if isinstance(payload, dict) else 8
-        body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
         headers = {"Content-Type": "application/json"}
         headers.update(rag.get("headers") or {})
-        req = urllib.request.Request(rag["url"], data=body, headers=headers, method=rag.get("method", "POST"))
-        with urllib.request.urlopen(req, timeout=rag.get("timeout", 30)) as resp:
-            raw = json.loads(resp.read().decode("utf-8", "ignore"))
-        arr = get_path(raw, rag.get("response_path")) if rag.get("response_path") else None
-        if not isinstance(arr, list):
-            arr = first_list(raw) or []
-        coverage = raw.get("coverage") if isinstance(raw, dict) else None
-        if not isinstance(coverage, dict):
-            coverage = {"status": "skipped"}
-        stats = raw.get("stats") if isinstance(raw, dict) else None
-        if isinstance(stats, dict):
-            # 桥接侧的检索账本（宽召回/配额/文件数/限流删除数）原样带回，供上层记账
-            coverage["retrieval"] = stats
+
+        def _send(p):
+            """发一次请求，返回解析后的 dict（不含 arr/coverage 的二次加工）。"""
+            body = json.dumps(p, ensure_ascii=False).encode("utf-8")
+            req = urllib.request.Request(rag["url"], data=body, headers=headers,
+                                         method=rag.get("method", "POST"))
+            with urllib.request.urlopen(req, timeout=rag.get("timeout", 30)) as resp:
+                return json.loads(resp.read().decode("utf-8", "ignore"))
+
+        def _unpack(raw_obj):
+            """dict -> (arr, coverage, stats)；三者的缺省口径与旧版逐字段一致。"""
+            a = get_path(raw_obj, rag.get("response_path")) if rag.get("response_path") else None
+            if not isinstance(a, list):
+                a = first_list(raw_obj) or []
+            cov = raw_obj.get("coverage") if isinstance(raw_obj, dict) else None
+            if not isinstance(cov, dict):
+                cov = {"status": "skipped"}
+            st = raw_obj.get("stats") if isinstance(raw_obj, dict) else None
+            if isinstance(st, dict):
+                # 桥接侧的检索账本（宽召回/配额/文件数/限流删除数）原样带回，供上层记账
+                cov["retrieval"] = st
+            return a, cov, st
+
+        raw = _send(payload)
+        arr, coverage, stats = _unpack(raw)
+        if file_mode and not arr:
+            # 文件短名单零命中：显式回退 v9 的分类召回（只重试一次，不循环）。
+            # 桥接对 0 命中返回空而不是扩范围，回退的决定权在这里。
+            LOG.warning("[%s] [rag] E-11 文件短名单零命中，回退 v9 分类召回", rid or "-")
+            payload.pop("files", None)
+            file_mode = False
+            file_info.update({"mode": "fallback", "reason": "empty result"})
+            if rag.get("core_boost", True):
+                cores = core_pages(agent)
+                if cores:
+                    payload["core_files"] = cores
+            quotas = _category_quotas(rag.get("category_recall"))
+            if quotas and str(agent or "") in _CATEGORY_AGENTS:
+                payload["category_recall"] = quotas
+            raw = _send(payload)
+            arr, coverage, stats = _unpack(raw)
         # 挑证路径判定（v9.1）：桥接响应带分类召回标记（items 带 category /
         # stats 带 category_recall）且 rag.pick 开 → 候选池整段送挑证（coverage
         # 之前，不做段级删除）。追问轮（skip_coverage=True 或 pick=False）与
@@ -497,12 +555,20 @@ def rag_search(question, cfg, rid=None, hint=None, skip_coverage=False,
             and any(isinstance(it, dict) and "category" in it for it in arr))
         use_pick = (pick is not False
                      and bool((rag.get("pick") or {}).get("enabled"))
-                     and pick_marked and not skip_coverage and bool(arr))
+                     and (pick_marked or file_mode)
+                     and not skip_coverage and bool(arr))
         # 挑证要把约 56 条候选（配额和+补位段）整池带上：normalize 的 top_k 截断
         # 只对原路径生效
         items = normalize_items(arr, rag.get("field_map") or {},
                                 limit=max(limit, len(arr)) if use_pick else limit,
                                 keep_category=use_pick)
+        if file_mode:
+            # 文件模式的类目不来自桥接（桥接只按类目表给 category），这里按
+            # 目录表补 C/P/D/I：挑证的 spread 与兜底 1 全靠这个字段。
+            from layers.file_catalog import category_of
+            for it in items:
+                name = str(it.get("file_name") or it.get("source") or "")
+                it["category"] = category_of(name.replace("\\", "/").rsplit("/", 1)[-1])
         # 向量支路空手时的降级，两层保险：
         # ① 新桥接会显式打 degraded 标志并置空 items；② 旧桥接没有标志，
         #    这里按「分数全 -1 且模式非 text」自查——那是向量检索空转、
@@ -551,6 +617,8 @@ def rag_search(question, cfg, rid=None, hint=None, skip_coverage=False,
                 coverage["digest"] = digest
                 LOG.info("[%s] [rag] 摘要区 | 资料线索 %d 条（库内相关但未展开，不参与引用编号）",
                          rid or "-", len(digest))
+            if file_info:
+                coverage["file_select"] = file_info
             return evidence, "rag", coverage, items
         kept, dropped = filter_by_coverage(items, coverage)
         if dropped:
@@ -565,6 +633,9 @@ def rag_search(question, cfg, rid=None, hint=None, skip_coverage=False,
             coverage["status"] = "none"
             LOG.warning("[%s] [rag] 检索到的 %d 段都与问题无关，按「无资料」作答", rid or "-", len(items))
         final_per_doc = max(1, int(rag.get("final_per_doc_cap") or 2))
+        if file_info:
+            coverage = dict(coverage)
+            coverage["file_select"] = file_info
         return _pick_diverse(kept, final_k, final_per_doc), "rag", coverage, items
     except Exception as exc:
         LOG.warning("[%s] [rag] 调用失败：%s: %s | 已降级为内置示例资料", rid or "-", type(exc).__name__, exc)
