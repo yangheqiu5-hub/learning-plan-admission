@@ -257,6 +257,35 @@ class Handler(BaseHTTPRequestHandler):
                 for i in range(0, len(text0), 8):
                     self._sse_send({"t": text0[i:i + 8]})
             text = "".join(out)
+            _hay = json.dumps(child_for_prompt or {}, ensure_ascii=False)
+            if not evidence:
+                # E-13 零证据护栏：提示词已禁止陈述政策事实，但模型可能照写。
+                # 这里只做「已经发生的输出」的兜底标注，不改原文、不阻断。
+                _n = refcheck.number_check(text, evidence)
+                if _n["untraceable"] or len(text) > 300:
+                    _msg = ("\n\n> **资料提示**：这一轮没有检索到可用资料，上文涉及的具体政策条文、"
+                            "数字与文号没有依据，请以官方公布为准。\n")
+                    out.append(_msg)
+                    self._sse_send({"t": _msg})
+                    LOG.warning("[%s] E-13 零证据成段 | %d字 | 查不到出处的数字 %d 处",
+                                rid, len(text), len(_n["untraceable"]))
+                else:
+                    LOG.info("[%s] E-13 零证据但未陈述政策事实 | %d字", rid, len(text))
+            else:
+                # G-14 数字溯源在问诊流同样要跑：政策题的答案正是从这条路径出的
+                # （admission 是问诊官），只挂在标准流上等于没挂。
+                _nc = refcheck.number_check(text, evidence, extra=_hay)
+                if _nc["untraceable"]:
+                    LOG.warning("[%s] G-14 数字溯源 | %d 个数字里 %d 个在资料里找不到：%s",
+                                rid, _nc["numbers"], len(_nc["untraceable"]),
+                                "、".join(_nc["untraceable"][:8]))
+                    _nfix = refcheck.number_correction(rid, _nc, evidence)
+                    if _nfix:
+                        out.append(_nfix)
+                        self._sse_send({"t": _nfix})
+                elif _nc["numbers"]:
+                    LOG.info("[%s] G-14 数字溯源 | %d 个数字全部能在资料里对上",
+                             rid, _nc["numbers"])
             closed = consult.is_closed(text)
             tail = append_official_links(text, evidence)
             if tail:
@@ -974,13 +1003,19 @@ class Handler(BaseHTTPRequestHandler):
                 # G-13：先校后报。不自洽就当场补一段确定性更正——
                 # 流式已经把话说出去了，收不回来；但不能让一句「大典就是这么写的」
                 # 带着不存在的编码留在页面上。没有依据就直说没有。
+                _hay = json.dumps(child_for_prompt or {}, ensure_ascii=False)
                 _r = refcheck.report(rid, "".join(out_text), evidence,
-                                     career=(agent.get("id") == "career"))
+                                     career=(agent.get("id") == "career"), extra=_hay)
                 fix = refcheck.correction(rid, _r, evidence)
                 if fix:
                     out_chars[0] += len(fix)
                     out_text.append(fix)
                     self._sse_send({"t": fix})
+                nfix = refcheck.number_correction(rid, _r, evidence)
+                if nfix:
+                    out_chars[0] += len(nfix)
+                    out_text.append(nfix)
+                    self._sse_send({"t": nfix})
                 self._sse_send({"done": True})
                 LOG.info("[%s] G-10 生成完成 | 首字=%s | 总耗时=%.1fs | 输出=%d字",
                          rid, ("%.1fs" % first_at[0]) if first_at[0] else "-",

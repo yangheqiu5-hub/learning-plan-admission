@@ -229,3 +229,20 @@ def report(rid, answer, evidence, career=False, extra=""):
     if LOG:
         LOG.warning("[%s] G-13 依据不自洽 | %s", rid, " | ".join(bits))
     return r
+
+
+def number_correction(rid, r, evidence):
+    """G-14 的可见出口：正文数字查无出处时，末尾补一句确定性提示（不改原文）。
+
+    为什么补在最末而不是回炉重写：流式已经输出，重写要再花一次模型调用且不保证
+    不再编（F5 的范围）。这里只做「告诉家长这处数字没能核对」，比让它混在正文里
+    更安全——与 G-13 的更正块同一套取舍。
+    """
+    miss = list((r or {}).get("untraceable") or [])
+    if not miss or not evidence:
+        return ""
+    if LOG:
+        LOG.warning("[%s] G-14 追加数字提示 %d 处", rid, len(miss))
+    return ("\n\n> **数字核对提示**：上文出现的 %s 在本次资料里没能逐字找到出处，"
+            "涉及这些数字的判断请以当年官方公布为准。\n"
+            % "、".join(miss[:5]) + ("等 %d 处" % len(miss) if len(miss) > 5 else ""))
