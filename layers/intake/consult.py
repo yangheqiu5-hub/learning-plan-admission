@@ -221,6 +221,8 @@ def build_messages(cfg, agent, child, question, slots, evidence, gate, kind, cov
             "- %s：%s" % (label_of.get(k, k), v) for k, v in slots.items()))
     if evidence:
         blocks.append("【参考资料】\n" + _ev_block(evidence))
+    else:
+        blocks.append(_no_evidence_rule(evidence))
     # R3 摘要区（v9 §6）：紧接【参考资料】之后；无资料线索时不追加（与标准流同文案）
     dg = digest_block(coverage)
     if dg:
