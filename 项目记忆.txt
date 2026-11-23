@@ -660,3 +660,46 @@ doc/企微问答知识库.xlsx  394 条阿留/e生涯实测问答（字数基准
 - 反面教训（别做）：照抄网页模型的排版不解决「证据没进 8 段」；三家模型的档位区间
   4 处错 3 处，说明框架越完整、证据越松，错得越整齐。
 - 回归：qc_refs.py 18 断言全过（ok 语义未改，数字检查另立 G-14 字段）。
+
+====================================================================
+九、2026-11-23 内网分享周（feat/lan-share）：安全门+轻账号+管理台+看门狗+
+    学科规划 20 题+聚合代理备用+联网兜底（ADR-0028/0029；SPEC .scratch/lan-share/）
+====================================================================
+- 背景拍板：本周把两官（高中选科=admission、学科规划=learning）发同事内网测试
+  （周四冻结、周五发链接）；三轮对齐 SPEC 与票 01-07 在 .scratch/lan-share/。
+- 票01 安全门：do_GET 静态白名单 _STATIC_FILES（/, /index.html, /app.js, /admin），
+  白名单外一律 404（原整仓可 GET——config.json 带密钥可被直接下载）；
+  config 新增 app.host（默认 127.0.0.1，分享机 0.0.0.0+横幅印内网地址）。
+- 票02 轻账号（ADR-0028）：app.share_pin 为总开关（空=单人模式现状不变）；
+  X-QC-Token 鉴权（豁免 health/login/静态/本机 admin）；tokens.json 落盘重启
+  不掉线；每账号档案 data/accounts/<手机号>/profile.json（治共享单槽互相覆盖）；
+  登录自助建号（400/403/200）；每题日志「账号：」归因行；前端登录页+
+  档案跟账号走（qc_synced_acc 按账号标记）。
+- 票03 管理台：/admin 仅本机（_local_admin 回环+免令牌）；adminview.py 宽容解析
+  单题日志；C-04/G-15 回答全文入日志（ensure_ascii=True 防 U+2028 截断）。
+- 票04 看门狗：watchdog.py 30s 双探活（probe_app/probe_bridge 纯函数，
+  vector_ok 口径同 bridge_status）；弹窗+响铃+恢复消警+WARMUP 3 轮宽限；
+  restart_all.bat 一键杀残+重启（杀端口只杀 LISTENING）；start_all 随起看门狗。
+- 票05 学科规划 20 题：首轮 15 题 B 档（先问后答设计）+5 题 C 档三类根因：
+  ①制度词抢占让路段（语数外=必考科目+学习行为词→learning；选考科目不进让路段）
+  ②learning manifest 词表 64→87（词表正身在 manifest，config routing.agents 是
+  死数据）；talent 删「培养」③段级挑证 files 模式挑空兜底按分数补（Q5 证据 0→8）。
+  路由回归 40/40 零回归；复测 5/5 归位。
+- 代码审查修复（eaa4090）：P0 浏览器流式 fetch 不带令牌（authHeaders() 统一，
+  账号模式必 401 的雷——验收脚本自带令牌测不出）；密钥卫生（.scratch 入
+  .gitignore）；store 并发读写重试+唯一 tmp 名；口令爆破节流。
+- 聚合代理备用（2026-11-23 拍板）：llm.fallback → 本机 api-key-lb（127.0.0.1:4577，
+  sensenova 池 9 key 轮询）+sensenova-6.8-flash；thinking 只认 enabled（不配会
+  继承主段 disabled 直接 400）；file_select/pick 钉智谱不随备切换（12s 超时对
+  思考模型会挑空）；主挂全链真测 15.8s/694 字接住。代理由桌面 start.bat 单独
+  启动（不在 start_all 链路）。
+- 票07 联网兜底层（ADR-0029）：Tavily 只读适配；双信号触发=E-05 none+文件挑选
+  LLM 明确挑 0 份（两段式下 files 模式覆盖恒 skipped、E-05 none 几乎绝迹，
+  llm_zero 才是诚实的「本地未覆盖」；「挑选 1-2 份」=部分相关不触发）；
+  web 结果并入证据继续编号+来源分级（官方域名白名单打标）；prompt web 分支
+  （首句明示网络来源/官方优先/年份先核对/冲突两口径都摆）；失败 W-02 不阻塞
+  主链路；回退 web_search.enabled=false。验证四题全过（覆盖题零误触发）。
+- 待办（周四）：ADR/项目记忆随 docs 提交；合 main（stash-pop 归还那边 WIP）；
+  career/path/talent/abroad 四官 manifest 关（general 留兜底）；主仓 config 四同步
+  （host=0.0.0.0/share_pin/聚合代理/web_search）；同事指引替换占位（链接+口令）。
+  周五：浏览器人工全流程复验（登录→提问→收答——P0 修复真机验证）+发链接。
