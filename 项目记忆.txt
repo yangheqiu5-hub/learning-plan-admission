@@ -48,7 +48,32 @@
 
 
 ====================================================================
-三、当前进度（截至 2026-11-19）
+三、当前进度（截至 2026-11-23）
+
+[~] 回答框架对照 + F1+F2 两级挑选（两段式）——已落地待合 main（2026-11-23，worktree feat/kb-file-recall，基于 main e3442ca）：
+      病根链（三层确诊，2026-11-20）：①编排层——三家网页模型同题分析出「一总五分」骨架，
+      8777 旧剧本 842 字零数字（02-012 表格在证据第 1 位被描述性转述跳过）。②检索层——
+      池诊断确诊四类弹药（750 计分/赋分 21 级/覆盖率/20 种组合）连 56 条候选池都不进。
+      ③「物理加偏文覆盖面宽」方向性编造——无据区自由发挥实证。
+      剧本融合版：main 思路驱动版（ADR-0026）为底+数字骨架第一句/防混淆/表格数字优先/
+      序列分点/追问三选——967 字四分点；提示词门 10.5k→10.75k 拍板放宽（护栏注入 +100 字）。
+      F2 两段式（用户 11-23 拍板：wt-spec 规则短名单 + 本线 LLM 精挑）：
+      第一段=layers/file_catalog.py 规则短名单（wt-spec exp/spec-file-catalog 两笔
+      cherry-pick：清单表 kb_files.jsonl+同义词表 kb_alias.json+22 题金标，那边 A/B 验证口径）；
+      第二段=rag.py _pick_files_llm（LLM 从短名单挑 min_files~top_files 份，失败发全名单
+      兜底）；use_pick 门扩「文件级成功也激活」；E-11 两级账本（rule_n/llm_mode/n）；
+      kb_core 核心页由第一段强制补进名单（不占名额）；开关 rag.file_select
+      {enabled, llm:{enabled,...}}，模板默认全关。
+      三臂串行回归（22 题金标，test_results/three-arm-v3-20261123.md）：两段式 final 19/
+      Top1 15/Top3 19/中位 7.27s vs v9（20/11/16/10.42s）vs 纯规则（18/14/18/4.96s）——
+      Top1 +4、Top3 +3、耗时快 3.2s，硬门 6/6。三轮迭代实证：min_files=3 打脸
+      （LLM 挑太窄伤覆盖 17/15），门槛 6 是覆盖保护；兜底发全短名单治丢弹药。
+      端到端北京政策题 957 字零编造：「20 种组合」首次直引+2027 实测数据进正文。
+      code-review 两轴已跑（review-standards/review-spec.md）：密钥清理/E-11 归因/
+      D12-D13 健康检查（kb_files 一致性报警）/死代码删除/README trace 表全修。
+      待拍板：①rag 仓 rag_bridge.py files 半成品提交（另一会话 11-19 的活，两线共用依赖）
+      ②8777 要不要开 file_select ③feat/kb-file-recall 合 main（含剧本融合版+ADR-0027 起草）。
+====================================================================
 
 [✓] v9 检索线全部落地（2026-11-19，ADR-0024/0025，worktree feat/qicheng-retrieval-v9）：
       病根（四环归因）=核心文档进得了候选池但排序排不进最终 8 段（04-029 第 21 名）
@@ -278,9 +303,13 @@
 [✓] P1 THEFLOW_TEMP_PATH 固化进 start_rag.bat 已完成（2026-11-19，rag 仓 9a91d34）：
         start_all.bat 正常启动即绕开锁坑（%~dp0 相对拼接，脚本保持 ASCII+CRLF）。
         幽灵进程 PID 29168 仍在机器里（权限不足杀不掉）——bat 启动已绕开，根除待重启机器
-[ ] P1 8777 检索三开关（category_recall/pick/evidence）：用户拍板 2026-11-19 先不开，
-        明天在 8779/8777 实测效果后再定；要开按 config.example 模板补三段主仓 config
-        （重启生效；字数放开与 core_boost 已自动生效无需配置）
+[ ] P1 8777 检索开关（category_recall/pick/evidence/file_recall）：用户拍板 2026-11-19
+        三开关先不开；11-20 插队做 F1+F2 未及实测拍板——F1+F2 收尾后按 04 回归报告数据一起定；
+        要开按 config.example 模板补段主仓 config（重启生效；字数放开与 core_boost 已自动生效无需配置）
+[ ] P1 F1+F2 两级挑选收尾（2026-11-20 实施中，见进度区条目）：03 冒烟五用例+make_example
+        模板同步 → 重启 8779 端到端四数字 → 04 回归（18 题不劣化 vs C 组）→ code-review
+        → 拍板清单（rag 仓 rag_bridge.py files 半成品提交、剧本融合版+清单+应用侧合 main）；
+        注意 worktree 现有 03 半成品（可编译未验证）与主仓 M server.py（另一会话的活，不碰）
 [✓] P2 主仓半成品清理已完成（2026-11-19 用户确认）：5 个改动文件 git checkout
         恢复、2 个未跟踪脚本副本删除（内容已全部进 worktree 并随 v9 合进 main）
 [ ] P2 挑证模型速度观察：glm-4-flash 经 Agnes 网关响应 2—7s 波动、偶发 25s+
