@@ -407,7 +407,9 @@ class Handler(BaseHTTPRequestHandler):
                      time.time() - t_gen, len(text), "是" if closed else "否")
             # C-04 回答全文（lan-share 03）：测试台要展示家长实际收到的原话，
             # 原日志只记字数。JSON 转义压成单行，多行文本不打散日志行结构。
-            LOG.info("[%s] C-04 回答全文｜%s", rid, json.dumps("".join(out), ensure_ascii=False))
+            # ensure_ascii=True：U+2028/2029 这类行分隔符也要转义，否则
+            # splitlines 会把这一行切成多段、管理台全文截断（code-review P3）。
+            LOG.info("[%s] C-04 回答全文｜%s", rid, json.dumps("".join(out), ensure_ascii=True))
             consult.postcheck(rid, text, ask_round + 1, closed)
         except (BrokenPipeError, ConnectionResetError):
             LOG.warning("[%s] G-11 客户端断开，问诊轮中断 | 已输出=%d字", rid,
@@ -1183,8 +1185,9 @@ class Handler(BaseHTTPRequestHandler):
                          rid, ("%.1fs" % first_at[0]) if first_at[0] else "-",
                          time.time() - t_gen, out_chars[0])
                 # G-15 回答全文（lan-share 03）：同问诊流 C-04——测试台展示用，
-                # 含官方链接尾巴与更正段，家长看到什么这里记什么。
-                LOG.info("[%s] G-15 回答全文｜%s", rid, json.dumps("".join(out_text), ensure_ascii=False))
+                # 含官方链接尾巴与更正段，家长看到什么这里记什么（ensure_ascii
+                # 同 C-04：行分隔符转义保单行）。
+                LOG.info("[%s] G-15 回答全文｜%s", rid, json.dumps("".join(out_text), ensure_ascii=True))
                 intent_postcheck(rid, intent, "".join(out_text), mode=answer_mode)
             except (BrokenPipeError, ConnectionResetError):
                 LOG.warning("[%s] G-11 客户端断开，生成中断 | 已输出=%d字 | %.1fs",

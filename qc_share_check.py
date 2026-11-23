@@ -190,9 +190,11 @@ def main():
             if t1:
                 minted.append(t1)
 
-            st, _ = http(base, "POST", "/api/auth/login",
-                         {"phone": P1, "name": "测试甲", "pin": PIN_TEST})
+            st, body = http(base, "POST", "/api/auth/login",
+                            {"phone": P1, "name": "测试甲", "pin": PIN_TEST})
             ck.case("登录：同手机号二次登录（不建新档，发新令牌）", st == 200, "status=%s" % st)
+            if st == 200 and (body or {}).get("token"):
+                minted.append(body["token"])  # 二次登录的令牌也要清理（不留孤儿）
 
             # 每账号档案隔离：甲写档案，乙读不到
             prof_a = {"activeId": "ka", "children": [

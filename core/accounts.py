@@ -19,12 +19,17 @@ import threading
 import time
 import uuid
 
+import qclog
 from core.config import DATA
 from core.store import read_json, write_json
+
+LOG = qclog.get("app")
 
 _LOCK = threading.Lock()
 _PHONE_RE = re.compile(r"^\d{6,15}$")  # 内网归因用，宽进：纯数字即可，不校验运营商号段
 _NAME_MAX = 20
+_PIN_FAILS = 0     # 口令失败计数（P2-7 节流）：错一次多睡 0.3s，封顶 3s
+_TOUCHED = {}      # touch 分钟级去重（P1-3 写频治理）：每账号每分钟最多刷一次盘
 
 ACCOUNTS_PATH = os.path.join(DATA, "accounts.json")
 TOKENS_PATH = os.path.join(DATA, "tokens.json")
@@ -56,8 +61,10 @@ def login(phone, name, pin, cfg):
     """登录/建号一体：口令对 → 已有号登录、没有号建号，签发新令牌。
 
     返回 (ok, payload)；失败时 payload 带 error 与 code（400 格式错 / 403 口令错），
-    成功时带 ok/token/phone/name。
+    成功时带 ok/token/phone/name。口令连续错时按失败次数递增延迟（P2-7 节流），
+    内网 4-6 位数字口令不至于被分钟级爆破。
     """
+    global _PIN_FAILS
     phone = str(phone or "").strip()
     name = str(name or "").strip()
     if not _PHONE_RE.match(phone):
@@ -65,19 +72,27 @@ def login(phone, name, pin, cfg):
     if not name or len(name) > _NAME_MAX:
         return False, {"error": "请填写姓名（20 字内）", "code": 400}
     if str(pin or "").strip() != auth_pin(cfg):
+        _PIN_FAILS += 1
+        time.sleep(min(0.3 * _PIN_FAILS, 3.0))
         return False, {"error": "口令不对", "code": 403}
+    _PIN_FAILS = 0
     now = time.strftime("%Y-%m-%d %H:%M:%S")
     token = uuid.uuid4().hex
-    with _LOCK:
-        accs = _accounts()
-        rec = accs.get(phone) or {"phone": phone, "created": now}
-        rec["name"] = name
-        rec["last_seen"] = now
-        accs[phone] = rec
-        write_json(ACCOUNTS_PATH, accs)
-        toks = read_json(TOKENS_PATH, {}) or {}
-        toks[token] = {"phone": phone, "created": now}
-        write_json(TOKENS_PATH, toks)
+    try:
+        with _LOCK:
+            accs = _accounts()
+            rec = accs.get(phone) or {"phone": phone, "created": now}
+            rec["name"] = name
+            rec["last_seen"] = now
+            accs[phone] = rec
+            write_json(ACCOUNTS_PATH, accs)
+            toks = read_json(TOKENS_PATH, {}) or {}
+            toks[token] = {"phone": phone, "created": now}
+            write_json(TOKENS_PATH, toks)
+    except Exception as exc:
+        # 写失败不静默（显式降级铁律）：登录失败让用户重试，不把半截状态当成功
+        LOG.warning("[auth] A-01 登录写账号/令牌失败（%s）：%s", phone, exc)
+        return False, {"error": "账号存储暂时不可用，请稍后重试", "code": 500}
     return True, {"ok": True, "token": token, "phone": phone, "name": name}
 
 
@@ -100,15 +115,28 @@ def read_profile(phone):
 
 def write_profile(phone, data):
     os.makedirs(os.path.dirname(profile_path(phone)), exist_ok=True)
-    write_json(profile_path(phone), data)
+    try:
+        write_json(profile_path(phone), data)
+    except Exception as exc:
+        LOG.warning("[auth] A-01 档案写失败（%s）：%s", phone, exc)
+        raise
 
 
 def touch(phone):
-    """更新最近活跃。只在登录与档案读写时调——不逐请求刷盘。"""
-    with _LOCK:
-        accs = _accounts()
-        rec = accs.get(phone)
-        if not rec:
-            return
-        rec["last_seen"] = time.strftime("%Y-%m-%d %H:%M:%S")
-        write_json(ACCOUNTS_PATH, accs)
+    """更新最近活跃。分钟级去重——同账号同一分钟内不重复刷盘（P1-3 写频治理：
+    原先每次开页/每次读档案都写一次，多账号在线时写频无谓放大共享冲突窗口）。"""
+    minute = time.strftime("%Y%m%d%H%M")
+    if _TOUCHED.get(phone) == minute:
+        return
+    try:
+        with _LOCK:
+            accs = _accounts()
+            rec = accs.get(phone)
+            if not rec:
+                return
+            rec["last_seen"] = time.strftime("%Y-%m-%d %H:%M:%S")
+            write_json(ACCOUNTS_PATH, accs)
+    except Exception as exc:
+        LOG.warning("[auth] A-01 账号表写失败（touch %s）：%s", phone, exc)
+        return
+    _TOUCHED[phone] = minute

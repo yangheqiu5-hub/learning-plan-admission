@@ -52,11 +52,16 @@ function toast(msg) {
   toastTimer = setTimeout(() => t.classList.remove('on'), 2200);
 }
 
+/* 轻账号令牌头（lan-share 02）：所有请求统一走这里——api() 与流式 fetch 共用，
+   漏一处就是「登录一切正常、点发送 401」（code-review P0-1 实测教训） */
+function authHeaders() {
+  return S.token ? { 'X-QC-Token': S.token } : {};
+}
+
 async function api(path, body, signal) {
   const res = await fetch(path, {
     method: body ? 'POST' : 'GET',
-    headers: Object.assign({ 'Content-Type': 'application/json' },
-                           S.token ? { 'X-QC-Token': S.token } : {}),
+    headers: Object.assign({ 'Content-Type': 'application/json' }, authHeaders()),
     body: body ? JSON.stringify(body) : undefined,
     signal: signal || undefined,
   });
@@ -932,7 +937,9 @@ async function runTurn(m, question, extra, keepText, skipForm, touched, retry) {
   try {
     const res = await fetch('/api/chat/stream', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      // 流式也带令牌（code-review P0-1）：这是唯一不走 api() 的请求，
+      // 账号模式下漏带头 = 每次发消息必 401
+      headers: Object.assign({ 'Content-Type': 'application/json' }, authHeaders()),
       signal: ctrl.signal,
       body: JSON.stringify({
         qid: qid,
@@ -946,6 +953,12 @@ async function runTurn(m, question, extra, keepText, skipForm, touched, retry) {
         consult_pending: m.pendingConflict || '',
       }),
     });
+    if (res.status === 401) {
+      // 令牌失效（code-review P0-1）：清登录态弹登录页，不让 401 只内联报错
+      S.token = null; save(LS.token, null);
+      showLogin();
+      throw new Error('登录已过期，请重新登录');
+    }
     if (!res.ok || !res.body) throw new Error('生成失败（' + res.status + '）');
     const reader = res.body.getReader();
     const dec = new TextDecoder();
