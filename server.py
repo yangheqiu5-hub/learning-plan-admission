@@ -106,6 +106,38 @@ def bridge_status(cfg):
         return "未启动"
 
 
+def kb_files_status(cfg):
+    """文件清单表一致性（spec D12/D13）：表行数 vs 桥接索引文件数。
+
+    表悄悄过期时第一段筛选会按旧账挑文件（项目踩过库与盘漂移的坑），这里
+    在健康面报警：不一致打 WARNING + consistent=false；桥接未起/清单缺失时
+    返回 null 不误报。
+    """
+    try:
+        from layers.file_catalog import load_catalog
+        rows = len(load_catalog())
+    except Exception as exc:
+        return {"rows": None, "bridge_docs": None, "consistent": None,
+                "error": str(exc)[:120]}
+    docs = None
+    rag = cfg.get("rag") or {}
+    if rag.get("enabled") and rag.get("url"):
+        try:
+            from urllib.parse import urlparse
+
+            u = urlparse(rag["url"])
+            with urllib.request.urlopen("%s://%s/health" % (u.scheme or "http", u.netloc),
+                                         timeout=2) as r:
+                docs = (json.loads(r.read().decode("utf-8", "ignore")) or {}).get("docs")
+        except Exception:
+            docs = None
+    consistent = None if (not rows or docs is None) else (rows == docs)
+    if consistent is False:
+        LOG.warning("[health] kb_files 一致性报警：清单 %d 行 vs 桥接索引 %d 份——"
+                    "语料入库后需重跑 tools/build_kb_files.py 再同步桥接", rows, docs)
+    return {"rows": rows, "bridge_docs": docs, "consistent": consistent}
+
+
 class Handler(BaseHTTPRequestHandler):
     server_version = "QichengLocal/1.0"
     protocol_version = "HTTP/1.1"
@@ -183,7 +215,8 @@ class Handler(BaseHTTPRequestHandler):
                     "active": LLM_STATE.get("last_used"),
                     "cooling": time.time() < LLM_STATE.get("cooldown_until", 0),
                 },
-                "rag": {"enabled": bool(cfg["rag"].get("enabled")), "url": cfg["rag"].get("url")},
+                "rag": {"enabled": bool(cfg["rag"].get("enabled")), "url": cfg["rag"].get("url"),
+                        "kb_files": kb_files_status(cfg)},
                 "occupation": occupation.status(),
                 "app": cfg.get("app", {}),
                 "mode": "real" if (llm_ready(cfg) or cfg["rag"].get("enabled")) else "mock",
@@ -508,6 +541,34 @@ class Handler(BaseHTTPRequestHandler):
                          json.dumps(ret["category"], ensure_ascii=False),
                          json.dumps(ret.get("category_recall") or {}, ensure_ascii=False),
                          json.dumps(ret.get("category_raw") or {}, ensure_ascii=False))
+            # E-11 文件级检索（F2 两段式，2026-11-23 拍板）：coverage.file_select 记
+            # 两级信息——rule_n=规则短名单份数，llm_mode=model（LLM 精挑）/
+            # fallback（LLM 失败→短名单兜底）/ off（纯规则）。桥接侧账本
+            # coverage.retrieval.files 带 files 请求时是 {requested,matched,unknown}、
+            # 不带时是 int——同键双态，E-06 账本行顺带可见。
+            if coverage.get("file_select"):
+                fp = coverage.get("file_select") or {}
+                llm_mode = fp.get("llm_mode") or "off"
+                if fp.get("mode") == "fallback":
+                    # 归因要如实（spec 轴 review 2026-11-23）：两种回退原因不同——
+                    # shortlist empty=规则没认出该题；empty result=规则选出了、桥接零命中
+                    _why = ("规则未认出该题" if fp.get("reason") == "shortlist empty"
+                            else "范围收敛零命中")
+                    trace.append({"code": "E-11", "text": "文件短名单：%s，回退分类召回（%s）" % (
+                        _why, fp.get("reason") or "-")})
+                    LOG.info("[%s] E-11 文件级检索 | mode=fallback | %s | reason=%s",
+                             rid, _why, fp.get("reason") or "-")
+                else:
+                    _mode_txt = (" → LLM 精挑" if llm_mode == "model"
+                                 else "（LLM 失败已用全名单兜底）" if llm_mode == "fallback"
+                                 else "（纯规则，核心页已含名单内）")
+                    _core = "，核心页并入 %d" % fp["core_added"] if fp.get("core_added") else ""
+                    trace.append({"code": "E-11", "text": "文件短名单 %d 份%s，下发 %d 份%s" % (
+                        fp.get("rule_n") or 0, _mode_txt, fp.get("n") or 0, _core)})
+                    LOG.info("[%s] E-11 文件级检索 | llm_mode=%s | 短名单=%s 份 | LLM选=%s | 核心页并入=%s | 下发=%d 份 | files=%s",
+                             rid, llm_mode, fp.get("rule_n", "-"), fp.get("picked", "-"),
+                             fp.get("core_added", "-"), fp.get("n") or 0,
+                             "、".join(fp.get("files") or []))
             # E-08 挑证（R2）：mode=model 模型挑证 / mode=rule 规则序（回退或 B 组对照口径）
             if coverage.get("pick"):
                 p = coverage.get("pick") or {}

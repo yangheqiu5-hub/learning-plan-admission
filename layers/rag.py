@@ -477,14 +477,39 @@ def rag_search(question, cfg, rid=None, hint=None, skip_coverage=False,
                 from layers.file_catalog import shortlist
                 selected = shortlist(question, agent, cfg)
                 if selected:
+                    # 两段式第二段（rag.file_select.llm，用户拍板 2026-11-23）：
+                    # LLM 从短名单精挑 ≤top_files 份；失败发全短名单兜底
+                    # ——两段式的下限=第一段短名单，不回退全范围。
+                    short_n = len(selected)
+                    picked2, llm_info = _pick_files_llm(question, agent, selected,
+                                                        rag, cfg, rid)
+                    if picked2:
+                        selected = picked2
+                    llm_mode = (llm_info or {}).get("llm_mode") or "off"
                     payload["files"] = selected
                     file_mode = True
                     cores = set(core_pages(agent))
-                    file_info = {"enabled": True, "mode": "rule", "n": len(selected),
-                                 "files": selected}
-                    LOG.info("[%s] [rag] E-11 文件短名单 | 选中=%d | 核心=%d",
-                             rid or "-", len(selected),
-                             sum(1 for f in selected if f in cores))
+                    file_info = {"enabled": True, "n": len(selected),
+                                 "rule_n": short_n, "llm_mode": llm_mode,
+                                 "files": list(selected)}
+                    for _k in ("picked", "core_added", "reason", "elapsed"):
+                        if (llm_info or {}).get(_k) is not None:
+                            file_info[_k] = llm_info[_k]
+                    if llm_mode == "model":
+                        LOG.info("[%s] [rag] E-11 两段式 | 短名单=%d 份 | LLM 选=%d 份 | 核心页并入=%d | 下发=%d 份 | reason=%s | elapsed=%s",
+                                 rid or "-", short_n, llm_info.get("picked") or 0,
+                                 llm_info.get("core_added") or 0, len(selected),
+                                 llm_info.get("reason") or "-",
+                                 llm_info.get("elapsed"))
+                    elif llm_mode == "fallback":
+                        LOG.info("[%s] [rag] E-11 两段式 | 短名单=%d 份 | LLM 段失败（%s）→ 规则兜底全名单 %d 份",
+                                 rid or "-", short_n,
+                                 llm_info.get("reason") or "-",
+                                 llm_info.get("picked") or 0)
+                    else:
+                        LOG.info("[%s] [rag] E-11 文件短名单（纯规则）| 选中=%d | 核心=%d",
+                                 rid or "-", len(selected),
+                                 sum(1 for f in selected if f in cores))
                 else:
                     file_info = {"enabled": True, "mode": "fallback",
                                  "reason": "shortlist empty"}
@@ -1001,6 +1026,163 @@ def _pick_evidence(question, items, coverage, rag, cfg, rid, final_k):
         ev["id"] = i
         evidence.append(ev)
     return evidence, info
+
+
+# ── F2 两段式第二段：LLM 从规则短名单精挑（spec D2；两段式合并票
+# .scratch/kb-file-recall/issues/05-two-stage-merge.md，用户拍板 2026-11-23）──
+# 第一段=规则短名单（layers/file_catalog.py，exp/spec-file-catalog 的 22 题
+# A/B 验证口径）；本段只做「短名单 ≤20 份 → LLM 挑 min_files~top_files 份」。
+# LLM 失败/超时/非 JSON/不足 min_files → 发全短名单兜底（与纯规则臂同口径）——
+# 两段式的下限就是第一段的短名单，不回退全范围。核心页并入去重随两路同构。
+
+
+def _int_or(d, key, default):
+    """配置取整数：坏值/缺值给默认。配置错不当异常炸整条检索链（回退规则兜底）。"""
+    try:
+        return int((d or {}).get(key) or default)
+    except (TypeError, ValueError):
+        return default
+
+
+def _file_lines(rows):
+    """短名单行：编号 | 类目 | 文件名 | 路径 | 适用范围 | 关键词（挑按行号回查）。
+
+    keys 是目录表（tools/build_kb_files.py）的 "a|b|c" 竖线串（本仓唯一格式，
+    code-review 2026-11-23 删掉了数组兼容死代码）；路径保前 2 层 40 字封顶、
+    关键词前 2 个，20 行的短名单预算宽松，但行宽稳住挑证输入的可解释性。
+    """
+    lines = []
+    for i, r in enumerate(rows or [], start=1):
+        path = " > ".join(str(r.get("path") or "").split(" > ")[:2])[:40]
+        klist = [k for k in str(r.get("keys") or "").split("|") if k]
+        lines.append("%d | %s | %s | %s | %s | %s" % (
+            i, str(r.get("cat") or "?"), str(r.get("file") or ""),
+            path, str(r.get("scope") or "-"), "、".join(klist[:2])))
+    return lines
+
+
+FILE_PICK_PROMPT = """你是知识库的文件挑选员。规则引擎先筛出了一份候选文件短名单，请你从里面挑出回答家长问题必须要用的文件。
+
+【家长问题】{question}
+
+【类目说明】C=选科政策　P=学科规划　D=职业大典　I=集成电路
+【行格式】编号 | 类目 | 文件名 | 所属路径 | 适用范围 | 关键词
+
+【候选短名单】
+{lines}
+
+【挑选规则】
+1. 只挑与问题直接相关的文件，最多 {top_files} 份，至少 {min_files} 份。
+2. 问题同时涉及政策与职业时，相关类目都要有代表。
+3. 漏掉回答必需的文件比多带一份边缘相关的损失大，按需选足。
+4. 只报清单里的编号，不要自造文件名。
+
+【输出】只输出一个 JSON 对象，不要任何其他文字：
+{{"files":[编号, ...], "reason":"不超过30字"}}"""
+
+
+def _model_pick_files(question, rows, llm_cfg, cfg, rid, top_files, min_files):
+    """短名单交给挑选模型，返回 (文件名列表或 None, 信息 dict)。
+
+    None = 本段失败（未配置/超时/异常/非 JSON/编号全越权/不足 min_files），
+    由调用方用短名单兜底（不是回退全范围）。合法性校验（编号存在、去重、
+    ≤top_files）在这里做。文件级挑选没有「挑空接受」语义——挑空只是没收敛，
+    规则名单兜底。模型配置经 _pick_llm_cfg 回落 llm.fallback 同源，零新密钥面。
+    """
+    llm = _pick_llm_cfg(llm_cfg, cfg)
+    if not (llm.get("base_url") and llm.get("api_key")):
+        LOG.info("[%s] [rag] 文件挑选模型未配置（rag.file_select.llm 缺 base_url/api_key 且 llm.fallback 不可用），短名单兜底", rid or "-")
+        return None, {"reason": "模型未配置"}
+    prompt = FILE_PICK_PROMPT.format(
+        question=str(question or "")[:200],
+        lines="\n".join(_file_lines(rows)),
+        top_files=top_files, min_files=min_files)
+    t0 = time.time()
+    try:
+        text = _llm_complete(llm, [{"role": "user", "content": prompt}],
+                             _int_or(llm_cfg, "max_tokens", 700),
+                             0 if llm_cfg.get("temperature") is None else llm_cfg.get("temperature"),
+                             _int_or(llm_cfg, "timeout", 12))
+    except Exception as exc:
+        LOG.warning("[%s] [rag] 文件挑选调用失败（%s: %s），短名单兜底", rid or "-",
+                    type(exc).__name__, str(exc)[:120])
+        return None, {"reason": "调用失败"}
+    obj = _extract_pick_json(text)
+    if obj is None:
+        LOG.warning("[%s] [rag] 文件挑选输出不是 JSON（%s…），短名单兜底", rid or "-",
+                    qclog.brief(str(text or ""), 40))
+        return None, {"reason": "JSON 解析失败"}
+    reason = str(obj.get("reason") or "")
+    raw = obj.get("files") if isinstance(obj.get("files"), list) else []
+    picked, seen = [], set()
+    for n in raw:
+        try:
+            n = int(n)
+        except (TypeError, ValueError):
+            continue
+        if n in seen or n < 1 or n > len(rows):
+            continue
+        picked.append(n)
+        seen.add(n)
+        if len(picked) >= top_files:
+            break
+    if len(picked) < min_files:
+        LOG.warning("[%s] [rag] 文件挑选 %d 份不足 min_files=%d（reason=%s），短名单兜底",
+                    rid or "-", len(picked), min_files, qclog.brief(reason, 30))
+        return None, {"reason": "挑选 %d 份不足 min_files=%d" % (len(picked), min_files),
+                      "picked": len(picked), "model_reason": qclog.brief(reason, 60)}
+    files = [str(rows[n - 1].get("file") or "") for n in picked]
+    return files, {"reason": qclog.brief(reason, 60),
+                   "elapsed": round(time.time() - t0, 2)}
+
+
+def _pick_files_llm(question, agent, short_files, rag, cfg, rid):
+    """两段式第二段主入口：短名单 → LLM 精挑 → 核心页并入。
+
+    返回 (files, info)：files 恒非空——LLM 成功用精挑结果，失败发全短名单兜底
+    （2026-11-23 三臂 v3 口径：与纯规则臂同份量，截前 10 会丢后半段弹药），
+    核心页并入去重随两路同构。
+    rag.file_select.llm.enabled 关 → 返回 (None, {"llm_mode": "off"})，调用方
+    直接用短名单（纯规则模式，与 exp/spec-file-catalog 的验证行为一致）。
+    """
+    fs = rag.get("file_select") or {}
+    llm_cfg = fs.get("llm") or {}
+    if not llm_cfg.get("enabled"):
+        return None, {"llm_mode": "off"}
+    # 桥接 _norm_file_names 上限 60：top_files 超过会被静默截断，先夹在应用侧
+    top_files = max(1, min(_int_or(llm_cfg, "top_files", 10), 60))
+    # min_files 缺省 6（2026-11-23 三臂 v2 复跑实证收回 3：LLM 老实挑 3—5 份窄名单
+    # 反而伤段级覆盖——final 19→17、Top3 19→15；6 的下限是覆盖保护，白调可接受）
+    min_files = max(1, min(_int_or(llm_cfg, "min_files", 6), top_files))
+    from layers.file_catalog import load_catalog
+    by_file = {str(r.get("file") or ""): r
+               for r in load_catalog(fs.get("catalog"))}
+    rows = [by_file[f] for f in short_files if f in by_file]
+    files, info = _model_pick_files(question, rows, llm_cfg, cfg, rid,
+                                    top_files, min_files)
+    if files:
+        llm_mode, picked = "model", len(files)
+    else:
+        # 规则兜底发全短名单（2026-11-23 修正，不截 top_files）：三臂实测题 4
+        # 「2027 补报」的期望文件排 11—20 名，截前 10 会把后半段弹药扔掉——
+        # 兜底口径必须与纯规则臂（发全名单）对齐，输赢才只在 LLM 段本身
+        files = list(short_files)
+        llm_mode, picked = "fallback", len(files)
+    # 核心页并入去重：桥接 files 模式禁了核心页补位（收到 files 即置
+    # core_files=None），应用侧不并入就丢总览页；core_boost 关时不强塞
+    core_added = 0
+    if rag.get("core_boost", True):
+        for core in core_pages(agent):
+            if core not in files:
+                files.append(core)
+                core_added += 1
+    info = dict(info or {}, llm_mode=llm_mode, rule_n=len(short_files),
+                picked=picked, n=len(files), files=list(files),
+                core_added=core_added)
+    LOG.info("[%s] [rag] 两段式第二段 | 短名单=%d 份 | LLM=%s 选 %d 份 | 核心页并入 %d = 下发 %d 份 | reason=%s | elapsed=%s",
+             rid or "-", len(short_files), llm_mode, picked, core_added, len(files),
+             info.get("reason") or "-", info.get("elapsed"))
+    return files, info
 
 
 # ── R3 摘要区（v9 §6）──────────────────────────────────────────────

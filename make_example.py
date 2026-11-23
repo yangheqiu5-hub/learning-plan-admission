@@ -42,12 +42,24 @@ def main():
     cfg["llm"]["enabled"] = False
     if isinstance(cfg["llm"].get("fallback"), dict):
         cfg["llm"]["fallback"]["api_key"] = ""
+    # intent.llm 的密钥同款清空（code-review 2026-11-23 抓的陈年坑：模板曾长期
+    # 携带非空 api_key——本脚本原来只清顶层 llm 两处）。所有嵌套 llm 配置段
+    # 一并扫一遍，密钥永不进模板。
+    for _sub in ("llm",):
+        seg = cfg.get(_sub) or {}
+        if isinstance(seg.get("llm"), dict):
+            seg["llm"]["api_key"] = ""
+    if isinstance((cfg.get("intent") or {}).get("llm"), dict):
+        cfg["intent"]["llm"]["api_key"] = ""
     cfg["rag"]["enabled"] = False
     # 实验开关模板必须是关闭态（v9 §4/§13「全部开关默认关」）：本机实验开着，
     # 不自动置关的话每次同步都会把 true 带回模板（ticket 04 实施时实测踩过）。
-    for _key in ("pick", "category_recall"):
+    for _key in ("pick", "category_recall", "file_select"):
         if isinstance(cfg["rag"].get(_key), dict):
             cfg["rag"][_key]["enabled"] = False
+    # 两段式第二段的嵌套开关同款：入口闸已关，但模板口径保持纯关态
+    if isinstance((cfg["rag"].get("file_select") or {}).get("llm"), dict):
+        cfg["rag"]["file_select"]["llm"]["enabled"] = False
     # R3 摘要区同款（ticket 05）：digest_k 是实验开关（0=关，代码缺省），
     # 模板带回默认关；digest_clip 是裁剪长度（非开关），保留现值即可。
     if isinstance(cfg["rag"].get("evidence"), dict):

@@ -57,8 +57,10 @@ _KEY_SPLIT = re.compile(r"[_（）()、，,：:\s]+")
 _YEAR_RE = re.compile(r"20\d{2}")
 _DOC_RE = re.compile(r"^(\d\d)")
 _CJK_RE = re.compile(r"[\u4e00-\u9fff]+")
-# 纯功能字组成的 2-gram 不进关键词（df 过滤已经能挡掉大部分，这里是兜底）
-_STOP_CHARS = set("的了是在和与及就有也都而及其这那你们我他她它很不没为以对从到说会要可以")
+# 纯功能字组成的 2-gram 不进关键词（df 过滤已经能挡掉大部分，这里是兜底）——
+# 停用词表与检索侧 layers/file_catalog.py 单点共享（code-review 2026-11-23：
+# 两份手工维护已漂移，build 侧曾少「什么怎」）；ROOT 已进 sys.path 可直接 import
+from layers.file_catalog import _STOP_CHARS  # noqa: E402
 BODY_KEYS_N = 12
 BODY_KEYS_MAX_DF = 8
 BODY_KEYS_MIN_TF = 2
