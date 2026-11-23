@@ -15,6 +15,12 @@ from layers.rag import POLICY_WORDS
 
 LOG = qclog.get("app")
 
+# 制度词抢占的让路段（lan-share 05）：科名=语数外（必考科目，不参与选考），
+# 行为词=学习规划语境。两者同在时制度词（高考/学考等）多为背景时间轴而非主诉。
+_GATE_SUBJECTS = ("语文", "数学", "英语", "外语")
+_GATE_ACTIONS = ("学习", "成绩", "复习", "预习", "练习", "刷题", "补习", "安排", "规划",
+                "提分", "打底", "积累", "启蒙", "磨耳朵")
+
 def route_agent(question, cfg, prev_agent=None, ask_round=0):
     agents = load_experts(cfg=cfg)
     # 1) 制度语汇抢占：词根最长命中会把「体育类目标专业必选哪些科目」判给特长专家
@@ -22,6 +28,18 @@ def route_agent(question, cfg, prev_agent=None, ask_round=0):
     #    只要句子里出现制度语汇，这就是选科/升学规则问题，先于一切直接归 admission。
     hits = [w for w in POLICY_WORDS if w and w in question]
     if hits:
+        # 让路段：语数外是必考科目、不是选考对象，「制度词+科名+行为词」的组合
+        # 几乎都是学科学习规划题——Q17 实测：「高二语文从现在到高考怎么安排」
+        # 被「高考」二字整题劫给 admission。此时制度词让路：learning 词根有
+        # 命中直接归 learning，没命中回落正常词根最长匹配（不硬塞）。
+        # 物理/化学等选考科目不进让路段——Q2 那类「只选物理不选化学」仍是
+        # 政策题，抢占必须保住。
+        if (any(s in question for s in _GATE_SUBJECTS)
+                and any(w in question for w in _GATE_ACTIONS)):
+            lrn = next((a for a in agents if a["id"] == "learning"), None)
+            lhit = next((k for k in (lrn or {}).get("keywords", []) if k and k in question), None)
+            if lrn and lhit:
+                return lrn, "rule", "学科学习语境（制度词让路），词根命中「%s」" % lhit
         adm = next((a for a in agents if a["id"] == "admission"), None)
         if adm:
             return adm, "rule", "制度语汇命中「%s」" % hits[0]

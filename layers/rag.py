@@ -614,7 +614,7 @@ def rag_search(question, cfg, rid=None, hint=None, skip_coverage=False,
             # 降级为随候选传给挑证模型的标注信息，不做段级删除；挑证后按现状的
             # 无资料纪律做最终校验（degraded 语义不变，挑空 → 按无资料作答）。
             evidence, pinfo = _pick_evidence(question, items, coverage, rag, cfg,
-                                             rid, final_k)
+                                             rid, final_k, file_mode=file_mode)
             coverage = dict(coverage)
             if evidence:
                 if coverage.get("status") == "none":
@@ -862,13 +862,16 @@ def _llm_complete(llm, messages, max_tokens, temperature, timeout):
                           temperature=temperature, timeout=timeout)
 
 
-def _model_pick(question, items, coverage, pick_cfg, cfg, rid, final_k):
+def _model_pick(question, items, coverage, pick_cfg, cfg, rid, final_k, file_mode=False):
     """把候选池交给挑证模型，返回 (条目列表或 None, 信息 dict)。
 
     None = 调用失败（超时/异常/JSON 失败/未配置/空 pick 无说明），由上层回退规则序。
     合法性校验（编号存在、去重、≤final_k）在这里做：不足 final_k 且 reason 含
     「不足」则接受，否则按分数补足；空 pick 且 reason 说明「不足/无关」则接受
     （上层按无资料作答），空 pick 无说明视为失败回退。
+    files 模式例外（lan-share 05）：文件级范围已收敛（短名单过 LLM+核心页），
+    段级模型再说「不足」多数是过严（Q5 实测：9 段候选挑 0 段，语料明明有
+    分龄表）——有弹药说没有比给错弹药更危险，按分数补足不空手。
     """
     llm = _pick_llm_cfg(pick_cfg, cfg)
     if not (llm.get("base_url") and llm.get("api_key")):
@@ -914,6 +917,16 @@ def _model_pick(question, items, coverage, pick_cfg, cfg, rid, final_k):
             break
     if not picked:
         if any(w in reason for w in _EMPTY_PICK_WORDS):
+            if file_mode and items:
+                # files 模式范围已收敛，段级「资料不足」视为过严：按分数补足
+                # （lan-share 05 Q5：候选 9 段挑 0 段，语料有分龄表却答「无资料」）
+                picked = [it["id"] for it in sorted(items, key=_pick_score, reverse=True)[:want]]
+                LOG.warning("[%s] [rag] 挑证挑空但 files 模式（范围已收敛），过严兜底按分数补 %d 段",
+                            rid or "-", len(picked))
+                by_id = {it.get("id"): it for it in items or []}
+                return [by_id[i] for i in picked], {
+                    "reason": qclog.brief(reason, 60), "spread": _spread_of(items, picked),
+                    "backfill": len(picked), "elapsed": round(time.time() - t0, 2)}
             LOG.info("[%s] [rag] 挑证挑空（%s），按无资料作答", rid or "-", qclog.brief(reason, 30))
             return [], {"reason": qclog.brief(reason, 60), "spread": {}}
         LOG.warning("[%s] [rag] 挑证空 pick 且 reason 未说明（%s），回退规则序", rid or "-", qclog.brief(reason, 30))
@@ -998,12 +1011,13 @@ def _ensure_category_presence(question, picked, pool, rid, final_k):
     return picked, fixed
 
 
-def _pick_evidence(question, items, coverage, rag, cfg, rid, final_k):
+def _pick_evidence(question, items, coverage, rag, cfg, rid, final_k, file_mode=False):
     """挑证主入口（R2）：模型挑证 → 合法性校验/分数补足 → 兜底 1 → 重编号。
 
     返回 (evidence, pick_info)：pick_info 随 coverage["pick"] 下发，含
     mode=model/rule（回退或 B 组口径时为 rule）、n、reason、spread、backfill、
     category_fallback（兜底 1 记录）。超时/异常/JSON 失败一律回退规则序。
+    file_mode 透传给 _model_pick（files 模式挑空兜底按分数补，见其 docstring）。
     """
     pick_cfg = rag.get("pick") or {}
     want = max(1, int(final_k or 8))
@@ -1012,7 +1026,8 @@ def _pick_evidence(question, items, coverage, rag, cfg, rid, final_k):
     mode = str(pick_cfg.get("mode") or "model").strip().lower()
     picked = None
     if mode != "rule":
-        picked, minfo = _model_pick(question, items, coverage, pick_cfg, cfg, rid, want)
+        picked, minfo = _model_pick(question, items, coverage, pick_cfg, cfg, rid, want,
+                                     file_mode=file_mode)
         if picked is not None:
             info.update(minfo or {})
             info["mode"] = "model"
