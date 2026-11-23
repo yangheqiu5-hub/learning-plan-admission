@@ -69,6 +69,11 @@ def main():
     _app = cfg.setdefault("app", {})
     _app["host"] = "127.0.0.1"
     _app["share_pin"] = ""
+    # lan-share 07 联网检索：key 与 api_key 同级敏感，永不进模板；
+    # 实验开关模板必须是关（同 pick/category_recall 口径）
+    _ws = cfg.setdefault("web_search", {})
+    _ws["api_key"] = ""
+    _ws["enabled"] = False
     if os.path.exists(DST):
         keep_notes(cfg, json.load(open(DST, encoding="utf-8")))
     for section, vals in TEMPLATE_OVERRIDE.items():

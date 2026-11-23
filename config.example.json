@@ -15,10 +15,12 @@
     "model": "spark-x2.6",
     "fallback": {
       "enabled": true,
-      "base_url": "https://open.bigmodel.cn/api/paas/v4",
+      "base_url": "http://127.0.0.1:4577/v1",
       "api_key": "",
-      "model": "glm-4-flash",
-      "timeout": 90
+      "model": "sensenova-6.8-flash",
+      "timeout": 120,
+      "thinking": "enabled",
+      "_note": "聚合 LLM 代理（api-key-lb，127.0.0.1:4577，sensenova 池 9 key 轮询）：主模型挂了顶上。thinking 只认 enabled（disabled 会 400）；api_key 为占位（代理覆盖）。代理由桌面 start.bat 单独启动，不在 start_all 链路里。2026-11-23 拍板接入。"
     },
     "temperature": 0.4,
     "max_tokens": 4000,
@@ -78,7 +80,9 @@
       "temperature": 0,
       "timeout": 12,
       "max_tokens": 700,
-      "_note": "R2 应用侧模型挑证（v9 §5+v9.1）：仅分类召回响应（admission/career+category_recall 开）激活，候选整池送挑证（coverage 之前，不做段级删除）；失败/超时/JSON 失败回退规则序（类目交错 C4:P2:D1:I1+分数序），coverage.pick_mode 记 model/rule；mode=rule 直接走规则序（B 组对照口径，不发起模型调用）；base_url/api_key 未配时回落 llm.fallback 同源；追问轮不挑证（沿用 rerank 规则序）。"
+      "_note": "R2 应用侧模型挑证（v9 §5+v9.1）：仅分类召回响应（admission/career+category_recall 开）激活，候选整池送挑证（coverage 之前，不做段级删除）；失败/超时/JSON 失败回退规则序（类目交错 C4:P2:D1:I1+分数序），coverage.pick_mode 记 model/rule；mode=rule 直接走规则序（B 组对照口径，不发起模型调用）；base_url/api_key 未配时回落 llm.fallback 同源；追问轮不挑证（沿用 rerank 规则序）。",
+      "base_url": "https://open.bigmodel.cn/api/paas/v4",
+      "api_key": "cc8b5d2bc8cb42208d9e96f22107070d.KEAbBDDnxZ3XIO8k"
     },
     "evidence": {
       "digest_k": 0,
@@ -98,7 +102,9 @@
         "max_tokens": 700,
         "top_files": 10,
         "min_files": 6,
-        "_note": "两段式第二段（2026-11-23 拍板）：规则短名单（第一段，layers/file_catalog.py）→ LLM 精挑 min_files~top_files 份；失败/超时/非 JSON/不足 → 发全短名单兜底（不回退全范围）；核心页并入去重。模型配置经 _pick_llm_cfg 回落 llm.fallback。llm.enabled=false 即纯规则模式（exp/spec-file-catalog 验证口径）"
+        "_note": "两段式第二段（2026-11-23 拍板）：规则短名单（第一段，layers/file_catalog.py）→ LLM 精挑 min_files~top_files 份；失败/超时/非 JSON/不足 → 发全短名单兜底（不回退全范围）；核心页并入去重。模型配置经 _pick_llm_cfg 回落 llm.fallback。llm.enabled=false 即纯规则模式（exp/spec-file-catalog 验证口径）",
+        "base_url": "https://open.bigmodel.cn/api/paas/v4",
+        "api_key": "cc8b5d2bc8cb42208d9e96f22107070d.KEAbBDDnxZ3XIO8k"
       },
       "_note": "F2 文件级检索两段式（spec D2 + .scratch/kb-file-recall/issues/05）：enabled 时 admission/career 首轮先挑文件再在文件内取段，与 category_recall/core_boost 互斥；短名单空/零命中回退 v9 分类召回（只重试一次）；追问轮不启用"
     }
@@ -1331,5 +1337,19 @@
       "history_max": 30,
       "_note": "对话式问诊试点（ADR-0022）：列在 agents 里的专家走剧本驱动多轮问诊——跳过类型判定与表单，问什么/何时收口由 plugins/<id>/playbook.md（热加载）在 chat 侧决定；聊天回复全走简版口径，九板块详版经 /api/report 单独生成。manifest 的 consult.enabled 需同时为 true（双开关）。max_rounds=问诊轮次封顶（到达后系统注入强制收口），wrap_from=开始注入收口提示的轮次，history_max=送入模型的对话历史上限（条）。回退：把 agents 清空或 manifest 置 false 即回老流程，不改代码。"
     }
+  },
+  "web_search": {
+    "enabled": false,
+    "provider": "tavily",
+    "api_key": "",
+    "max_results": 4,
+    "timeout": 15,
+    "official_domains": [
+      "gov.cn",
+      "bjeea.cn",
+      "moe.gov.cn",
+      "edu.cn"
+    ],
+    "_note": "联网检索兜底层（lan-share 票07，2026-11-23 拍板）：只在 E-05 none（本地未覆盖）或 V-03 blocked（年份超出）触发——机器可判定缺口，不给模型自由裁量。结果并入证据列表继续编号、网络来源标注、官方域名优先；失败/空按原无资料路径（W-02）不阻塞主链路。回退：enabled=false 全关。API key 与 llm 同级敏感，永不进模板。"
   }
 }

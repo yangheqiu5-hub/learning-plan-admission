@@ -40,6 +40,7 @@ from layers.intake import consult
 from layers.intake.conditions import checklist_from_model, condition_mode
 from layers.intake.intent import ask_next, detect_intent, intent_postcheck, set_length_policy
 from core import accounts, adminview, refcheck
+from core import websearch
 from layers.intake.slots import _apply_conflict, ask_conflict, judge_slots, plan_clarify
 from layers import occupation
 from layers.rag import (DISCLAIMER_TEXT, answer_hint, cached_evidence, disclaimer_for,
@@ -741,6 +742,59 @@ class Handler(BaseHTTPRequestHandler):
             LOG.info("[%s] V-03 时效 | 状态=%s | 目标年份=%s | 资料年份=%s | %s",
                      rid, gate.get("status"), gate.get("target") or "-",
                      gate.get("years") or "-", gate_text)
+
+            # W-01 联网检索兜底（lan-share 票07，2026-11-23 拍板）：只在两种
+            # 机器可判定的缺口触发——本地未覆盖（E-05 none）或年份超出（V-03
+            # blocked）。结果并入证据列表继续编号、带网络来源标注、官方域名
+            # 优先；失败/空按原「无资料」路径走（W-02），绝不阻塞主链路。
+            # 不给模型「觉得资料不准就联网」的自由裁量——本地人工口径的
+            # 权威性优先（Q10 档位漂移的教训：网页数字没经过人工校准）。
+            web_trig = None
+            # 「本地未覆盖」的两个机器可判信号（票07）：
+            # ①E-05 none：短名单空回落全量检索后的覆盖判定 / 非 files 路径挑空；
+            # ②文件挑选 LLM 明确挑 0 份（llm_mode=fallback 且 reason 以
+            #   「挑选 0 份」开头）——LLM 看过短名单后断定无一相关，是两段式
+            #   世界里诚实的「没覆盖」（2026-11-23 实测：空调加氟/注册资本类
+            #   外星题即此归因）。「挑选 1-2 份不足」=KB 部分相关（Q5 分龄表），
+            #   基础设施失败（模型未配置/非 JSON）不是覆盖信号——均不触发。
+            fp = coverage.get("file_select") or {}
+            llm_zero = (fp.get("llm_mode") == "fallback"
+                        and str(fp.get("reason") or "").startswith("挑选 0 份"))
+            if coverage.get("status") == "none" or llm_zero:
+                web_trig = "kb-none"
+            elif gate.get("status") == "blocked":
+                web_trig = "stale"
+            if web_trig and websearch.enabled(cfg):
+                web_res = websearch.search(question, cfg, rid)
+                if web_res:
+                    base = len(evidence or [])
+                    for i, r in enumerate(web_res, 1):
+                        evidence.append({
+                            "id": base + i,
+                            "title": r["title"],
+                            "content": r["content"],
+                            "source": "web:%s" % r["domain"],
+                            "org": r["domain"],
+                            "credibility": "网络来源（官方）" if r["official"] else "网络来源（公开资料）",
+                            "year": "",
+                            "score": None,
+                            "web": True,
+                            "links": [{"url": r["url"], "no": r["domain"], "title": r["title"]}],
+                        })
+                    coverage = dict(coverage or {})
+                    coverage["web"] = {"trigger": web_trig, "n": len(web_res),
+                                        "official": sum(1 for r in web_res if r["official"])}
+                    # llm_zero 路径进来时状态还是 skipped（files 模式），一并迁到 web
+                    if coverage.get("status") in ("none", "skipped"):
+                        coverage["status"] = "web"
+                    trace.append({"code": "W-01", "text": "联网检索补充 %d 条（官方 %d）｜触发=%s" % (
+                        len(web_res), coverage["web"]["official"], web_trig)})
+                    # 证据缓存要带上 web 段：追问轮复用同一 qid 的证据列表
+                    put_evidence(qid, evidence, ev_src, coverage, pool)
+                else:
+                    trace.append({"code": "W-02", "text": "联网检索失败/空手，按原路径作答（触发=%s）" % web_trig})
+                    LOG.warning("[%s] W-02 联网检索空手（触发=%s），保持覆盖=%s", rid, web_trig,
+                                 coverage.get("status"))
 
             kind = disclaimer_for(question, agent)
             trace.append({"code": "D-05", "text": "免责分级：%s" % {"MEDICAL": "健康类（转介 + 观察阈值）", "POLICY": "政策类（来源 + 启用年份）", "GENERAL": "一般建议"}[kind]})
