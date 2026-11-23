@@ -39,7 +39,7 @@ from layers.dispatch import route_agent
 from layers.intake import consult
 from layers.intake.conditions import checklist_from_model, condition_mode
 from layers.intake.intent import ask_next, detect_intent, intent_postcheck, set_length_policy
-from core import accounts, refcheck
+from core import accounts, adminview, refcheck
 from layers.intake.slots import _apply_conflict, ask_conflict, judge_slots, plan_clarify
 from layers import occupation
 from layers.rag import (DISCLAIMER_TEXT, answer_hint, cached_evidence, disclaimer_for,
@@ -57,6 +57,7 @@ _STATIC_FILES = {
     "/": "index.html",
     "/index.html": "index.html",
     "/app.js": "app.js",
+    "/admin": "admin.html",
 }
 
 
@@ -222,6 +223,10 @@ class Handler(BaseHTTPRequestHandler):
             return True
         if path in self.AUTH_EXEMPT or not path.startswith("/api/"):
             return True
+        # 管理台只开给本机（lan-share 03）：能摸到 127.0.0.1 的就是这台机器的主人，
+        # 让老板在自己电脑上还要给自己输令牌没有意义；接口层另有 _local_admin 二次校验。
+        if path.startswith("/api/admin/") and self._local_admin():
+            return True
         phone = accounts.check_token(self.headers.get("X-QC-Token"))
         if not phone:
             self._json({"error": "unauthorized", "message": "请先登录"}, 401)
@@ -235,6 +240,10 @@ class Handler(BaseHTTPRequestHandler):
             return
         rec = accounts.account(self.qc_phone) or {}
         LOG.info("[%s] 账号：%s（%s）", rid, rec.get("name") or "-", self.qc_phone)
+
+    def _local_admin(self):
+        """管理台只认本机回环请求（lan-share 03）：同事机器一律 404。"""
+        return (self.client_address[0] in ("127.0.0.1", "::1", "::ffff:127.0.0.1"))
 
     # --- GET
     def do_GET(self):
@@ -269,6 +278,29 @@ class Handler(BaseHTTPRequestHandler):
                 accounts.touch(self.qc_phone)
                 return self._json(accounts.read_profile(self.qc_phone))
             return self._json(read_json(PROFILE_PATH, {"activeId": None, "children": [], "sessions": []}))
+        if path == "/api/admin/summary":
+            # 管理台 · 按天问题流（lan-share 03）。本机之外一律 404，不做鉴权提示。
+            if not self._local_admin():
+                return self._json({"error": "not found"}, 404)
+            from urllib.parse import parse_qs, urlparse
+            day = (parse_qs(urlparse(self.path).query).get("day") or [adminview.today()])[0]
+            if not re.fullmatch(r"\d{8}", str(day)):
+                day = adminview.today()
+            return self._json({"day": day, "items": adminview.day_summary(day)})
+        if path == "/api/admin/log":
+            if not self._local_admin():
+                return self._json({"error": "not found"}, 404)
+            from urllib.parse import parse_qs, urlparse
+            qs = parse_qs(urlparse(self.path).query)
+            day = (qs.get("day") or [adminview.today()])[0]
+            fname = (qs.get("file") or [""])[0]
+            raw = adminview.read_log(day, fname)
+            return self._json({"text": raw}) if raw is not None else self._json({"error": "not found"}, 404)
+        if path == "/api/admin/accounts":
+            # 管理台 · 账号视角（lan-share 03）：账号表 + 每账号档案摘要
+            if not self._local_admin():
+                return self._json({"error": "not found"}, 404)
+            return self._json({"items": adminview.accounts_view()})
         if path == "/api/sessions":
             return self._json(read_json(SESSION_PATH, {}))
         if path.startswith("/api/career/cards"):
@@ -373,6 +405,9 @@ class Handler(BaseHTTPRequestHandler):
             LOG.info("[%s] C-02 问诊轮完成 | 首字=%s | 耗时=%.1fs | 输出=%d字 | 收口=%s",
                      rid, ("%.1fs" % first_at) if first_at else "-",
                      time.time() - t_gen, len(text), "是" if closed else "否")
+            # C-04 回答全文（lan-share 03）：测试台要展示家长实际收到的原话，
+            # 原日志只记字数。JSON 转义压成单行，多行文本不打散日志行结构。
+            LOG.info("[%s] C-04 回答全文｜%s", rid, json.dumps("".join(out), ensure_ascii=False))
             consult.postcheck(rid, text, ask_round + 1, closed)
         except (BrokenPipeError, ConnectionResetError):
             LOG.warning("[%s] G-11 客户端断开，问诊轮中断 | 已输出=%d字", rid,
@@ -1147,6 +1182,9 @@ class Handler(BaseHTTPRequestHandler):
                 LOG.info("[%s] G-10 生成完成 | 首字=%s | 总耗时=%.1fs | 输出=%d字",
                          rid, ("%.1fs" % first_at[0]) if first_at[0] else "-",
                          time.time() - t_gen, out_chars[0])
+                # G-15 回答全文（lan-share 03）：同问诊流 C-04——测试台展示用，
+                # 含官方链接尾巴与更正段，家长看到什么这里记什么。
+                LOG.info("[%s] G-15 回答全文｜%s", rid, json.dumps("".join(out_text), ensure_ascii=False))
                 intent_postcheck(rid, intent, "".join(out_text), mode=answer_mode)
             except (BrokenPipeError, ConnectionResetError):
                 LOG.warning("[%s] G-11 客户端断开，生成中断 | 已输出=%d字 | %.1fs",

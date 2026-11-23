@@ -1,0 +1,137 @@
+# -*- coding: utf-8 -*-
+"""管理台数据（lan-share 03）：解析单题日志 + 账号视角，给 /admin 页面渲染。
+
+只读现有数据（logs/YYYYMMDD/*.log + data/accounts*），不新增任何存储。
+解析宽容：认不出的行不炸页面，字段缺就缺——管理台是给人看日志的，
+不是给日志考试用的。每题文件的头两行是准的（时间戳文件名 + 「# 问题：」头），
+其余字段全靠正则从行里抠，抠不到留空。
+"""
+import json
+import os
+import re
+import time
+
+from core import accounts
+
+LOGS_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "logs")
+
+_RE_QID = re.compile(r"\[([^\]]{3,80})\] ─────── 新问题")
+_RE_ACCOUNT = re.compile(r"账号：(.+?)（(\d+)）")
+_RE_AGENT = re.compile(r"R-01 路由 → ([^|]+)")
+_RE_CHARS = re.compile(r"输出=(\d+)字")
+_RE_ELAPSED = re.compile(r"耗时=([\d.]+)s")
+_RE_EVID = re.compile(r"命中=(\d+) 段")
+_RE_CLOSED = re.compile(r"收口=(是|否)")
+_RE_FULLTEXT = re.compile(r"回答全文｜(.*)$")
+
+
+def _is_question_log(fname):
+    return not (fname.startswith("_") or fname.startswith("rag-")) and fname.endswith(".log")
+
+
+def _files_of(day):
+    d = os.path.join(LOGS_DIR, str(day))
+    if not os.path.isdir(d):
+        return []
+    return sorted((f for f in os.listdir(d) if _is_question_log(f)), reverse=True)
+
+
+def parse_one(day, fname):
+    """一个日志文件 → 一条摘要（字段宽容，缺了就是 None）。"""
+    path = os.path.join(LOGS_DIR, str(day), fname)
+    try:
+        with open(path, encoding="utf-8", errors="replace") as f:
+            lines = f.read().splitlines()
+    except OSError:
+        return None
+    raw = "\n".join(lines)
+    qid_m = _RE_QID.search(raw)
+    # rag 自检这类没有「新问题」行的文件不是家长提问，不进列表
+    if not qid_m:
+        return None
+    question = ""
+    for ln in lines[:4]:
+        if ln.startswith("# 问题："):
+            question = ln[len("# 问题："):].strip()
+            break
+    acc = _RE_ACCOUNT.search(raw)
+    text = None
+    for ln in lines:
+        m = _RE_FULLTEXT.search(ln)
+        if m:
+            try:
+                text = json.loads(m.group(1))
+            except ValueError:
+                text = m.group(1)
+    chars = _RE_CHARS.findall(raw)
+    elapsed = _RE_ELAPSED.findall(raw)
+    evid = _RE_EVID.findall(raw)
+    closed = _RE_CLOSED.findall(raw)
+    agent = _RE_AGENT.search(raw)
+    t = fname.split("-", 1)[0]
+    return {
+        "file": fname,
+        "time": ("%s:%s:%s" % (t[0:2], t[2:4], t[4:6])) if len(t) >= 6 else t,
+        "qid": qid_m.group(1),
+        "question": question,
+        "account": ("%s（%s）" % (acc.group(1), acc.group(2))) if acc else "",
+        "account_phone": acc.group(2) if acc else "",
+        "agent": agent.group(1).strip() if agent else "",
+        "chars": int(chars[-1]) if chars else None,
+        "elapsed": float(elapsed[-1]) if elapsed else None,
+        "evidence": int(evid[-1]) if evid else None,
+        "closed": closed[-1] if closed else "",
+        "warnings": sum(1 for ln in lines if "| WARNING" in ln),
+        "text": text,
+    }
+
+
+def day_summary(day):
+    """一天的提问列表，时间倒序。只含家长提问（有「新问题」行）的文件。"""
+    items = []
+    for f in _files_of(day):
+        one = parse_one(day, f)
+        if one:
+            items.append(one)
+    return items
+
+
+def read_log(day, fname):
+    """单题日志原文（详情视图用）。文件名白名单校验：只许 logs/<day>/ 下的 .log。"""
+    if not re.fullmatch(r"\d{8}", str(day)) or not re.fullmatch(r"[\w\u4e00-\u9fff\-—？?：（）()《》,.、]+\.log",
+                                                                  str(fname)):
+        return None
+    if not _is_question_log(str(fname)):
+        return None
+    path = os.path.join(LOGS_DIR, str(day), str(fname))
+    if not os.path.isfile(path):
+        return None
+    with open(path, encoding="utf-8", errors="replace") as f:
+        return f.read()
+
+
+def accounts_view():
+    """账号视角（v1）：账号表 + 每账号档案摘要。提问历史由问题流的 account 字段在前端过滤。"""
+    rows = []
+    for phone, rec in sorted(accounts.list_accounts().items(),
+                             key=lambda kv: str(kv[1].get("last_seen") or ""), reverse=True):
+        prof = accounts.read_profile(phone)
+        kids = []
+        for k in (prof or {}).get("children") or []:
+            kids.append({
+                "name": k.get("name") or "",
+                "grade": k.get("grade") or "",
+                "district": (k.get("district") or k.get("city") or ""),
+            })
+        rows.append({
+            "phone": phone,
+            "name": rec.get("name") or "",
+            "created": rec.get("created") or "",
+            "last_seen": rec.get("last_seen") or "",
+            "kids": kids,
+        })
+    return rows
+
+
+def today():
+    return time.strftime("%Y%m%d")

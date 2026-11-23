@@ -14,6 +14,9 @@ config.app.share_pin 写入测试口令（热加载即生效），finally 字节
   C 账号开启态：health.auth=true 且无需令牌可访问；无令牌 → 401；错口令 → 403；
     坏手机号 → 400；正确登录发令牌；每账号档案槽互相隔离；令牌落盘（重启不掉线的机制）；
     带令牌 prepare 的日志里有「账号：」归因行
+  D 管理台（票03，本机免令牌）：真实一题全链（登录→prepare→stream）后——
+    /api/admin/summary 读到该题且带账号与回答全文；/api/admin/log 原文含
+    「C-04 回答全文」；/api/admin/accounts 列出测试账号；/admin 页可打开
 
 报告：test_results/share-check-<YYYYMMDD>.md；任一断言失败 exit 1。
 """
@@ -24,6 +27,7 @@ import shutil
 import sys
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 
 sys.stdout.reconfigure(encoding="utf-8", errors="replace")
@@ -114,6 +118,28 @@ def log_files_with(qid):
     return [os.path.join(d, f) for f in os.listdir(d) if qid in f]
 
 
+def stream_call(base, body, token, timeout=180):
+    """打一发 /api/chat/stream，收 SSE 拼 t 字段，返回全文。"""
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    req = urllib.request.Request(
+        base + "/api/chat/stream",
+        data=json.dumps(body, ensure_ascii=False).encode("utf-8"),
+        headers={"Content-Type": "application/json", "X-QC-Token": token})
+    text = ""
+    with opener.open(req, timeout=timeout) as r:
+        for raw in r:
+            line = raw.decode("utf-8", "ignore").strip()
+            if not line.startswith("data:"):
+                continue
+            try:
+                obj = json.loads(line[5:].strip())
+            except ValueError:
+                continue
+            if obj.get("t"):
+                text += obj["t"]
+    return text
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--url", default="http://127.0.0.1:8779")
@@ -197,12 +223,14 @@ def main():
             ck.case("令牌落盘 tokens.json（重启不掉线机制）", t1 in toks and t2 in toks,
                     "tokens=%d" % len(toks))
 
-            # prepare 归因行：一题真请求（打真检索，约 10—30s）
+            # 真实一题全链（登录→prepare→stream，打真检索+生成，约 30—60s）：
+            # 既验归因行，也给管理台（票03）喂出带回答全文的日志
             qid = "qc-share-check-%d" % int(time.time())
+            prof = {"activeId": "ka", "children": [
+                {"id": "ka", "name": "甲娃", "grade": "高二"}]}
             st, prep = http(base, "POST", "/api/prepare", {
                 "question": "合格考和等级考有什么区别？", "qid": qid,
-                "profile": {"activeId": "ka", "children": [
-                    {"id": "ka", "name": "甲娃", "grade": "高二"}]}}, token=t1, timeout=90)
+                "profile": prof}, token=t1, timeout=90)
             ck.case("带令牌 prepare → 200", st == 200, "status=%s" % st)
             time.sleep(1)
             files = log_files_with(qid)
@@ -212,6 +240,54 @@ def main():
                 acc_line = ("账号：测试甲" in txt) and (P1 in txt)
             ck.case("prepare 日志含「账号：」归因行", acc_line,
                     "log=%s" % (os.path.basename(files[-1]) if files else "未找到"))
+
+            answer = ""
+            if st == 200 and prep:
+                try:
+                    answer = stream_call(base, {
+                        "question": "合格考和等级考有什么区别？", "qid": qid,
+                        "agent_id": (prep.get("agent") or {}).get("id") or "general",
+                        "slots": prep.get("slots") or {},
+                        "evidence": prep.get("evidence") or [],
+                        "coverage": prep.get("coverage") or {},
+                        "gate": prep.get("gate") or {},
+                        "kind": prep.get("kind") or "GENERAL",
+                        "profile": prof,
+                        "profile_mask": prep.get("profile_mask") or [],
+                        "answer_note": prep.get("answer_note") or "",
+                        "messages": [], "ask_round": 0, "consult_pending": "",
+                    }, t1)
+                except Exception as exc:
+                    print("⚠️ stream 异常：%s" % exc)
+            ck.case("带令牌 stream 出答案（回全文给管理台用）",
+                    len(answer) > 50, "%d字" % len(answer))
+
+            # ---------- D 管理台（票03，本机免令牌） ----------
+            st, _ = http(base, "GET", "/admin")
+            ck.case("/admin 页面可打开", st == 200, "status=%s" % st)
+            today = time.strftime("%Y%m%d")
+            st, summ = http(base, "GET", "/api/admin/summary?day=" + today)
+            items = ((summ or {}).get("items") or [])
+            item = next((i for i in items if i.get("qid") == qid), None)
+            ck.case("管理台 summary 含该题", st == 200 and item is not None, "items=%d" % len(items))
+            ok_txt = bool(item) and item.get("account") == "测试甲（%s）" % P1 \
+                and bool(item.get("text")) and answer[:40] in (item.get("text") or "")
+            ck.case("管理台该题带账号与回答全文", ok_txt,
+                    "account=%s text=%d字" % ((item or {}).get("account"),
+                                              len((item or {}).get("text") or "")))
+            st, accs = http(base, "GET", "/api/admin/accounts")
+            names = [a.get("name") for a in ((accs or {}).get("items") or [])]
+            ck.case("管理台 accounts 列出测试账号", st == 200 and "测试甲" in names and "测试乙" in names,
+                    "accounts=%s" % names)
+            if item:
+                st, logj = http(base, "GET", "/api/admin/log?day=%s&file=%s" % (
+                    today, urllib.parse.quote(item["file"])))
+                raw = (logj or {}).get("text") or ""
+                ck.case("管理台 log 原文含 C-04 回答全文", st == 200 and "C-04 回答全文" in raw,
+                        "len=%d" % len(raw))
+            st, _ = http(base, "GET", "/api/admin/log?day=%s&file=%s" % (
+                today, urllib.parse.quote("../../config.json")))
+            ck.case("管理台 log 路径穿越 → 404", st == 404, "status=%s" % st)
         finally:
             if cfg_raw is not None:
                 restore_config(cfg_raw)
