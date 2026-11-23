@@ -403,6 +403,29 @@ a.ref:hover{background:var(--brand);color:#fff}
 .offline b{display:block;margin-bottom:4px;font-weight:500}
 .offline code{background:rgba(255,255,255,.7);border-radius:4px;padding:1px 5px;font-size:11.5px}
 .offline .retry-line{display:block;margin-top:7px;font-size:11.5px;opacity:.72}
+/* ---------- 轻账号登录（lan-share 02） ---------- */
+.login-mask{
+  position:fixed;inset:0;z-index:95;
+  background:rgba(15,23,32,.55);backdrop-filter:blur(2px);
+  display:flex;align-items:center;justify-content:center;
+}
+.login-mask.hidden{display:none}
+.login-card{
+  background:#fff;border-radius:14px;padding:26px 24px;width:300px;
+  display:flex;flex-direction:column;gap:10px;box-shadow:0 18px 50px rgba(0,0,0,.25);
+}
+.login-card b{font-size:17px}
+.login-tip{margin:0 0 4px;font-size:12.5px;color:#6b7a88;line-height:1.55}
+.login-card input{
+  border:1px solid #d5dee6;border-radius:8px;padding:10px 12px;font-size:14px;
+  outline:none;background:#fbfcfd;
+}
+.login-card input:focus{border-color:#1d5b87;background:#fff}
+.login-card .btn{
+  margin-top:6px;border:none;border-radius:8px;padding:11px 12px;font-size:14px;
+  background:#1d5b87;color:#fff;cursor:pointer;
+}
+.login-card .btn:disabled{opacity:.6;cursor:default}
 /* ---------- 打印 ---------- */
 @media print{
   body{background:#fff}
@@ -491,6 +514,17 @@ a.ref:hover{background:var(--brand);color:#fff}
       <button class="btn ghost" id="closeReader" style="flex:none;padding:7px 12px;font-size:12.5px">关闭</button>
     </div>
     <div class="reader-body" id="readerBody"></div>
+  </div>
+
+  <div class="login-mask hidden" id="loginMask">
+    <form class="login-card" id="loginForm">
+      <b>启程 · 登录</b>
+      <p class="login-tip">输入手机号和姓名，用同事群里发的口令登录；第一次登录会自动建号，你的档案会跟着账号走。</p>
+      <input id="loginPhone" type="tel" inputmode="numeric" placeholder="手机号" maxlength="15" autocomplete="tel" required>
+      <input id="loginName" type="text" placeholder="姓名" maxlength="20" required>
+      <input id="loginPin" type="password" inputmode="numeric" placeholder="口令（同事群里发）" maxlength="6" autocomplete="off" required>
+      <button class="btn" id="loginBtn" type="submit">登录</button>
+    </form>
   </div>
 
   <div class="toast" id="toast"></div>

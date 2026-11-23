@@ -39,7 +39,7 @@ from layers.dispatch import route_agent
 from layers.intake import consult
 from layers.intake.conditions import checklist_from_model, condition_mode
 from layers.intake.intent import ask_next, detect_intent, intent_postcheck, set_length_policy
-from core import refcheck
+from core import accounts, refcheck
 from layers.intake.slots import _apply_conflict, ask_conflict, judge_slots, plan_clarify
 from layers import occupation
 from layers.rag import (DISCLAIMER_TEXT, answer_hint, cached_evidence, disclaimer_for,
@@ -49,6 +49,15 @@ LOG = qclog.get("app")
 refcheck.LOG = LOG  # 后验模块只订阅同一个 logger，不自己建
 
 _LINK_CITE_RE = re.compile(r"\[(\d{1,2})\]")
+
+# 静态白名单（lan-share 01）：URL → 仓库内文件。整仓可下载是内网分享的泄密洞
+# （/config.json 带密钥、/server.py、logs、data 全都 GET 得到），发链接前必须收紧。
+# 新增静态页（如 /admin）在此登记；漏登记最多打不开页面，白名单漏放不会泄仓库。
+_STATIC_FILES = {
+    "/": "index.html",
+    "/index.html": "index.html",
+    "/app.js": "app.js",
+}
 
 
 def append_official_links(text, evidence):
@@ -198,12 +207,43 @@ class Handler(BaseHTTPRequestHandler):
         except (BrokenPipeError, ConnectionResetError):
             raise
 
+    # --- 轻账号闸门（lan-share 02）
+    AUTH_EXEMPT = ("/api/health", "/api/auth/login")
+
+    def _check_auth(self, path, cfg):
+        """share_pin 配置了才启用：豁免口之外的 /api/* 一律要令牌（X-QC-Token 头）。
+
+        未配置 → 账号系统整体关闭，行为与单人本地模式完全一致（回退=清口令）。
+        静态白名单页不需要令牌——登录页本身要先能打开。通过后 qc_phone 记住
+        当前请求归属的账号，供档案槽与日志归因用。
+        """
+        self.qc_phone = None
+        if not accounts.auth_enabled(cfg):
+            return True
+        if path in self.AUTH_EXEMPT or not path.startswith("/api/"):
+            return True
+        phone = accounts.check_token(self.headers.get("X-QC-Token"))
+        if not phone:
+            self._json({"error": "unauthorized", "message": "请先登录"}, 401)
+            return False
+        self.qc_phone = phone
+        return True
+
+    def _log_account(self, rid):
+        """每题日志头部记一行账号（lan-share 02）：归因是谁在问。"""
+        if not getattr(self, "qc_phone", None):
+            return
+        rec = accounts.account(self.qc_phone) or {}
+        LOG.info("[%s] 账号：%s（%s）", rid, rec.get("name") or "-", self.qc_phone)
+
     # --- GET
     def do_GET(self):
         qclog.unbind()          # 线程是复用的，先摘掉上一问，免得上一条问题的日志串过来
         path = self.path.split("?")[0]
+        cfg = load_config()
+        if not self._check_auth(path, cfg):
+            return
         if path == "/api/health":
-            cfg = load_config()
             return self._json({
                 "ok": True,
                 "llm": {
@@ -219,9 +259,15 @@ class Handler(BaseHTTPRequestHandler):
                         "kb_files": kb_files_status(cfg)},
                 "occupation": occupation.status(),
                 "app": cfg.get("app", {}),
+                # 前端据此决定要不要弹登录页（lan-share 02）
+                "auth": accounts.auth_enabled(cfg),
                 "mode": "real" if (llm_ready(cfg) or cfg["rag"].get("enabled")) else "mock",
             })
         if path == "/api/profile":
+            # 账号模式下档案跟账号走（lan-share 02）：每人一个服务器槽，治共享单槽互相覆盖。
+            if self.qc_phone:
+                accounts.touch(self.qc_phone)
+                return self._json(accounts.read_profile(self.qc_phone))
             return self._json(read_json(PROFILE_PATH, {"activeId": None, "children": [], "sessions": []}))
         if path == "/api/sessions":
             return self._json(read_json(SESSION_PATH, {}))
@@ -241,12 +287,11 @@ class Handler(BaseHTTPRequestHandler):
                 "cards": occupation.cards(cid or None, limit, layer),
                 "status": occupation.status(),
             })
-        if path in ("/", "/index.html"):
-            return self._file(os.path.join(ROOT, "index.html"))
-        safe = path.lstrip("/").replace("\\", "/")
-        if ".." in safe:
-            return self._json({"error": "bad path"}, 400)
-        return self._file(os.path.join(ROOT, safe))
+        if path in _STATIC_FILES:
+            return self._file(os.path.join(ROOT, _STATIC_FILES[path]))
+        # 白名单之外一律 404（lan-share 01）：API 路由都在上面，能走到这里的
+        # 只剩「想按路径读仓库文件」的请求——config.json/server.py/logs/data 全部拒绝。
+        return self._json({"error": "not found"}, 404)
 
     def _chat_consult(self, cfg, rid, data, question, agent, child_for_prompt, slots,
                       evidence, coverage, gate, kind, note, t_gen):
@@ -343,9 +388,29 @@ class Handler(BaseHTTPRequestHandler):
         # 是纯函数拿不到 cfg，随每次请求热注入；缺 length_policy 段时回落环境变量版语义。
         set_length_policy(cfg)
 
+        # 轻账号闸门（lan-share 02）：登录口豁免，其余 /api/* 过门
+        if not self._check_auth(path, cfg):
+            return
+
+        if path == "/api/auth/login":
+            data = self._body()
+            ok, res = accounts.login(data.get("phone"), data.get("name"),
+                                     data.get("pin"), cfg)
+            if not ok:
+                LOG.warning("[auth] 登录失败：%s（%s）", res.get("error"),
+                            str(data.get("phone") or "")[:15])
+                return self._json(res, int(res.get("code") or 400))
+            LOG.info("[auth] 登录：%s（%s）", res.get("name"), res.get("phone"))
+            return self._json(res)
+
         if path == "/api/profile":
             data = self._body()
-            write_json(PROFILE_PATH, data)
+            if self.qc_phone:
+                # 账号模式：写进本人档案槽（lan-share 02），不再碰共享单槽
+                accounts.write_profile(self.qc_phone, data)
+                accounts.touch(self.qc_phone)
+            else:
+                write_json(PROFILE_PATH, data)
             return self._json({"ok": True})
 
         if path == "/api/session/save":
@@ -394,6 +459,7 @@ class Handler(BaseHTTPRequestHandler):
             profile = data.get("profile") or read_json(PROFILE_PATH, {})
             child = active_child(profile)
             LOG.info("[%s] ─────── 新问题：%s", rid, question)
+            self._log_account(rid)
             if not child:
                 LOG.warning("[%s] 拦截：未建立孩子档案", rid)
                 return self._json({"error": "no_child", "message": "请先在「档案」中建立孩子信息，再来咨询。"}, 400)
@@ -1162,11 +1228,24 @@ def main():
     port = int(cfg.get("app", {}).get("port", 8777))
     if len(sys.argv) > 1 and sys.argv[1].isdigit():
         port = int(sys.argv[1])
+    # lan-share 01：host 默认只听本机；内网分享期间 config 设 0.0.0.0（所有网卡可访问）
+    host = str(cfg.get("app", {}).get("host") or "127.0.0.1")
     url = "http://127.0.0.1:%d/" % port
+    lan_url = None
+    if host == "0.0.0.0":
+        # 同事用的地址是这台机器的内网 IP：探出默认路由网卡直接印在横幅上，
+        # 免得现场 ipconfig 找（connect 不发包，只为让系统选一张网卡）
+        try:
+            with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as _s:
+                _s.settimeout(0.5)
+                _s.connect(("10.255.255.255", 1))
+                lan_url = "http://%s:%d/" % (_s.getsockname()[0], port)
+        except OSError:
+            lan_url = None
     server = None
     for i in range(3):
         try:
-            server = LocalServer(("127.0.0.1", port), Handler)
+            server = LocalServer((host, port), Handler)
             break
         except OSError:
             # 端口上真有人听着 → 已经在跑了，别再起第二个。
@@ -1185,6 +1264,8 @@ def main():
     print("=" * 52)
     print("  启程 · 学业规划助手（本地体验版）")
     print("  地址：%s" % url)
+    if lan_url:
+        print("  内网：%s（发给同事测试用这个）" % lan_url)
     print("  模型：%s" % ("已接入 " + cfg["llm"]["model"] if llm_ready(cfg) else "未配置 → 模拟模式"))
     st = bridge_status(cfg)
     print("  RAG ：%s" % (("桥接" + st + " " + cfg["rag"]["url"]) if st else "未配置 → 模拟检索"))

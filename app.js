@@ -7,7 +7,8 @@ const $$ = (s, r) => Array.from((r || document).querySelectorAll(s));
 // synced 之前漏了 key，load(LS.synced) 读的是 localStorage 里名为 "undefined" 的键，
 // 结果第一次同步后本地缓存就再也不会被服务端覆盖。补上真实键名。
 const LS = { profile: 'qc_profile', sessions: 'qc_sessions', reports: 'qc_reports',
-             convs: 'qc_convs', synced: 'qc_synced' };
+             convs: 'qc_convs', synced: 'qc_synced',
+             token: 'qc_token', phone: 'qc_phone', syncedAcc: 'qc_synced_acc' };
 
 const S = {
   health: null,
@@ -19,6 +20,8 @@ const S = {
   streaming: false,
   online: false,
   pending: null,
+  token: null,   // 轻账号令牌（lan-share 02）：null = 未登录/本地单人模式
+  phone: null,
 };
 
 const AGENT_COLOR = {
@@ -52,13 +55,20 @@ function toast(msg) {
 async function api(path, body, signal) {
   const res = await fetch(path, {
     method: body ? 'POST' : 'GET',
-    headers: { 'Content-Type': 'application/json' },
+    headers: Object.assign({ 'Content-Type': 'application/json' },
+                           S.token ? { 'X-QC-Token': S.token } : {}),
     body: body ? JSON.stringify(body) : undefined,
     signal: signal || undefined,
   });
   let data = null;
   try { data = await res.json(); } catch (e) { data = {}; }
-  if (!res.ok) throw new Error(data.message || '请求失败（' + res.status + '）');
+  if (res.status === 401) {
+    // 令牌失效（账号被清/服务端重置）：清本地登录态弹登录页（lan-share 02）
+    S.token = null; save(LS.token, null);
+    showLogin();
+    throw new Error(data.message || '登录已过期，请重新登录');
+  }
+  if (!res.ok) throw new Error(data.message || data.error || '请求失败（' + res.status + '）');
   return data;
 }
 
@@ -79,6 +89,8 @@ function childBrief(c) {
 /* ---------------- 启动 ---------------- */
 async function boot() {
   S.profile = load(LS.profile, { activeId: null, children: [] });
+  S.token = load(LS.token, null);
+  S.phone = load(LS.phone, null);
   S.reports = load(LS.reports, []);
   initConvs();
 
@@ -144,9 +156,30 @@ async function connect(first) {
     const h = await api('/api/health');
     applyHealth(h);
     hideOffline();
+    if (h && h.auth && !S.token) {
+      // 账号模式未登录（lan-share 02）：弹登录页，档案同步等登录后再做
+      showLogin();
+      return true;
+    }
     try {
       const sp = await api('/api/profile');
-      if (sp && sp.children && sp.children.length && !load(LS.synced, false)) {
+      if (h && h.auth) {
+        // 账号模式：档案跟账号走——每人一个服务器槽，互不污染。
+        // 服务器有档案 → 首次拉下来（每账号只拉一次，本地改动不被覆盖）；
+        // 服务器空而本地有真档案 → 首次绑定上传；换账号/换设备都能续上。
+        if (sp && sp.children && sp.children.length) {
+          if (load(LS.syncedAcc, '') !== S.phone) {
+            S.profile = sp;
+            save(LS.profile, S.profile);
+            save(LS.syncedAcc, S.phone);
+            if (!first) renderProfile();
+          }
+        } else if (S.profile.children && S.profile.children.some(k => k.name || k.grade || k.province || k.district)) {
+          await api('/api/profile', S.profile);
+          save(LS.syncedAcc, S.phone);
+        }
+      } else if (sp && sp.children && sp.children.length && !load(LS.synced, false)) {
+        // 本地单人模式：维持原「一次性采纳服务器档案」语义不变
         S.profile = sp;
         save(LS.profile, S.profile);
         save(LS.synced, true);
@@ -163,6 +196,40 @@ async function connect(first) {
 }
 
 let retryTimer = null;
+
+/* ---------------- 轻账号登录（lan-share 02） ---------------- */
+function showLogin() {
+  const m = $('#loginMask');
+  if (!m) return;
+  m.classList.remove('hidden');
+  const f = $('#loginForm');
+  if (f && !f._bound) {
+    f._bound = true;
+    f.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const btn = $('#loginBtn');
+      btn.disabled = true;
+      btn.textContent = '登录中…';
+      try {
+        const res = await api('/api/auth/login', {
+          phone: $('#loginPhone').value.trim(),
+          name: $('#loginName').value.trim(),
+          pin: $('#loginPin').value.trim(),
+        });
+        S.token = res.token;
+        S.phone = res.phone;
+        save(LS.token, res.token);
+        save(LS.phone, res.phone);
+        // 登录后整页重载最稳：boot 重新走一遍（拉账号档案、重置视图）
+        location.reload();
+      } catch (err) {
+        toast(err.message || '登录失败');
+        btn.disabled = false;
+        btn.textContent = '登录';
+      }
+    });
+  }
+}
 
 function hideOffline() {
   const box = $('#offlineBox');

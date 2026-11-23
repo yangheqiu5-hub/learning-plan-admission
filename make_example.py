@@ -64,6 +64,11 @@ def main():
     # 模板带回默认关；digest_clip 是裁剪长度（非开关），保留现值即可。
     if isinstance(cfg["rag"].get("evidence"), dict):
         cfg["rag"]["evidence"]["digest_k"] = 0
+    # lan-share 01/02 模板口径：host 默认只听本机（分享机设 0.0.0.0 属本机差异，
+    # 不进模板）；share_pin 是内网分享口令，与 api_key 同级敏感，永不进模板。
+    _app = cfg.setdefault("app", {})
+    _app["host"] = "127.0.0.1"
+    _app["share_pin"] = ""
     if os.path.exists(DST):
         keep_notes(cfg, json.load(open(DST, encoding="utf-8")))
     for section, vals in TEMPLATE_OVERRIDE.items():
