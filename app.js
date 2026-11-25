@@ -7,7 +7,7 @@ const $$ = (s, r) => Array.from((r || document).querySelectorAll(s));
 // synced 之前漏了 key，load(LS.synced) 读的是 localStorage 里名为 "undefined" 的键，
 // 结果第一次同步后本地缓存就再也不会被服务端覆盖。补上真实键名。
 const LS = { profile: 'qc_profile', sessions: 'qc_sessions', reports: 'qc_reports',
-             convs: 'qc_convs', synced: 'qc_synced',
+             convs: 'qc_convs', synced: 'qc_synced', nudgeSeen: 'qc_nudge_seen',
              token: 'qc_token', phone: 'qc_phone', syncedAcc: 'qc_synced_acc' };
 
 const S = {
@@ -122,6 +122,17 @@ async function boot() {
   renderProfile();
   renderReports();
   updatePlaceholder();
+
+  // 档案完善引导（2026-11-25）：刚登录（新账号）必弹；从没弹过的也弹一次。
+  // 选了「稍后填」记入 LS.nudgeSeen 不再弹窗，但横幅 + 每次提问的提醒不撤。
+  // 登录页正盖着的时候不叠弹窗（登录后 reload 会带标记再来一遍）。
+  let justLogged = false;
+  try { justLogged = sessionStorage.getItem('qc_just_logged_in') === '1'; } catch (e) {}
+  updateNudge();
+  const needLogin = !!(S.health && S.health.auth && !S.token);
+  if (!needLogin && !profileReady() && S.online && (justLogged || !load(LS.nudgeSeen, false))) {
+    setTimeout(showProfileNudge, 300);
+  }
 }
 
 /* ---------------- 连接本地服务 ---------------- */
@@ -202,6 +213,31 @@ async function connect(first) {
 
 let retryTimer = null;
 
+/* ---------------- 档案完善引导（2026-11-25 需求） ----------------
+   新账号登录后必须先弹「完善档案」引导；选了「稍后填」也不能只放过——
+   横幅常驻 + 每次提问提醒，直到档案里有了年级为止。 */
+function profileReady() {
+  return (S.profile.children || []).some(k => k && k.grade);
+}
+
+/* 横幅开关：boot / 添加删除孩子 / 档案保存全都走 renderKidChip，这里只认档案本身 */
+function updateNudge() {
+  const bar = $('#nudgeBar');
+  if (!bar) return;
+  bar.classList.toggle('hidden', profileReady());
+  const go = $('#nudgeBarGo');
+  if (go && !go._bound) { go._bound = true; go.onclick = () => switchTab('profile'); }
+}
+
+function showProfileNudge() {
+  const m = $('#nudgeMask');
+  if (!m) return;
+  m.classList.remove('hidden');
+  const go = $('#nudgeGo'), later = $('#nudgeLater');
+  if (go && !go._bound) { go._bound = true; go.onclick = () => { m.classList.add('hidden'); switchTab('profile'); }; }
+  if (later && !later._bound) { later._bound = true; later.onclick = () => { m.classList.add('hidden'); save(LS.nudgeSeen, true); }; }
+}
+
 /* ---------------- 轻账号登录（lan-share 02） ---------------- */
 function showLogin() {
   const m = $('#loginMask');
@@ -226,6 +262,8 @@ function showLogin() {
         save(LS.token, res.token);
         save(LS.phone, res.phone);
         // 登录后整页重载最稳：boot 重新走一遍（拉账号档案、重置视图）
+        // 刚登录标记只活这一页：重载后 boot 据此弹「完善档案」引导（新账号必弹）
+        try { sessionStorage.setItem('qc_just_logged_in', '1'); } catch (e) {}
         location.reload();
       } catch (err) {
         toast(err.message || '登录失败');
@@ -482,16 +520,18 @@ function updatePlaceholder() {
   const c = activeChild();
   const name = c && c.name ? c.name : '孩子';
   const grade = c && c.grade ? c.grade : '';
+  // 档案空着就别承诺「结合档案答」——承诺了做不到，比不承诺更糟。
+  // blank 必须声明在 if/else 之外：塞进 else 块会让下面的 t += blank 抛
+  // ReferenceError，boot 当场崩断，预设/消息/档案页/引导弹窗全部不渲染（2026-11-25 实测教训）。
+  const blank = !grade && !(c && (c.district || c.province || c.city));
   // 问诊进行中（ADR-0022）：提示语切到「回答顾问的追问」
   const cvq = curConv();
   if (cvq && cvq.consult && !cvq.consult.closed) {
     $('#input').placeholder = '问诊进行中，直接回答顾问刚才的问题…';
   } else {
-  // 档案空着就别承诺「结合档案答」——承诺了做不到，比不承诺更糟
-  const blank = !grade && !(c && (c.district || c.province || c.city));
-  $('#input').placeholder = blank
-    ? '直接说问题，我就题作答…'
-    : '回答将结合' + name + '的档案数据…';
+    $('#input').placeholder = blank
+      ? '直接说问题，我就题作答…'
+      : '回答将结合' + name + '的档案数据…';
   }
   const hint = $('#emptyHint');
   if (hint) {
@@ -508,6 +548,8 @@ function updatePlaceholder() {
 
 function renderKidChip() {
   updatePlaceholder();
+  // 档案完善引导：添加/删除/保存孩子档案都会重渲染孩子栏，横幅跟着档案实际状态走
+  updateNudge();
 }
 
 /* ---------------- Markdown ---------------- */
@@ -532,7 +574,7 @@ function inline(s, refs) {
     const url = refs && refs[n];
     const label = '[' + n + ']';
     return url
-      ? '<a class="ref" href="' + url + '" target="_blank" rel="noopener" title="点开官方原文">' + label + '</a>'
+      ? '<a class="ref" href="' + esc(url) + '" target="_blank" rel="noopener" title="点开官方原文">' + label + '</a>'
       : '<span class="ref">' + label + '</span>';
   });
   // 强调只留语义不留符号：粗斜体 → 粗体 → 斜体，从长到短依次吃掉
@@ -692,7 +734,7 @@ function aiEl(m) {
     ev = '<details class="ev"><summary><span>依据链 · ' + m.evidence.length + ' 条</span><em>条文 / 机关 / 年份</em></summary><div class="ev-body">'
       + m.evidence.map(e => {
           const u = e.links && e.links.length ? e.links[0].url : '';
-          const title = u ? '<a class="lnk" href="' + u + '" target="_blank" rel="noopener">' + esc(e.title) + '</a>' : esc(e.title);
+          const title = u ? '<a class="lnk" href="' + esc(u) + '" target="_blank" rel="noopener">' + esc(e.title) + '</a>' : esc(e.title);
           return '<div class="ev-item"><div class="t">[' + e.id + '] ' + title + '</div>'
             + '<div class="c">' + esc(e.content) + '</div><div class="m">'
             + '<span>机关：' + esc(e.org || '未标注') + '</span>'
@@ -779,6 +821,8 @@ async function send(text) {
   if (!S.online) { toast('未连接本地服务，请先运行 start.bat'); return; }
   const c = activeChild();
   if (!c) { toast('请先在「档案」建立孩子信息'); switchTab('profile'); return; }
+  // 档案完善引导（2026-11-25）：选了「稍后填」也每次都提——填上年级区县，回答才能贴合孩子
+  if (!profileReady()) toast('档案还没填年级，本次按通用情况回答——填上会更准');
 
   // 上一条还在等补充信息：用户直接问新的，那条就放弃，不生成，省一次调用
   const pending = S.msgs.find(x => x.role === 'ai' && x.awaitingForm);

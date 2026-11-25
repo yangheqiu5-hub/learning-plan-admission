@@ -3,6 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="color-scheme" content="light only">
 <title>启程 · 学业规划助手</title>
 <style>
 :root{
@@ -216,7 +217,9 @@ a.ref:hover{background:var(--brand);color:#fff}
 @keyframes bl{50%{opacity:0}}
 /* ---------- 输入 ---------- */
 .composer{
-  flex:none;display:flex;gap:8px;align-items:flex-end;padding:10px 12px 10px;
+  flex:none;display:flex;gap:8px;align-items:flex-end;
+  /* 底部安全区：iPhone 全面屏主页条不与输入框重叠（桌面 env=0 无影响） */
+  padding:10px 12px calc(10px + env(safe-area-inset-bottom));
   background:var(--card);border-top:1px solid var(--line);
 }
 .composer textarea{
@@ -426,6 +429,39 @@ a.ref:hover{background:var(--brand);color:#fff}
   background:#1d5b87;color:#fff;cursor:pointer;
 }
 .login-card .btn:disabled{opacity:.6;cursor:default}
+.login-card .btn.ghost{background:#eef1f5;color:#22303c;margin-top:0}
+/* ---------- 档案完善引导横幅（2026-11-25） ---------- */
+.nudge{
+  flex:none;display:flex;align-items:center;gap:10px;
+  padding:7px 12px;background:var(--amber-soft);border-bottom:1px solid #f0e0c2;
+  font-size:12.5px;color:var(--amber);line-height:1.5;
+}
+.nudge.hidden{display:none}
+.nudge span{flex:1;min-width:0}
+.nudge button{
+  flex:none;border:none;border-radius:12px;padding:4px 11px;cursor:pointer;
+  background:var(--amber);color:#fff;font-size:12px;font-family:inherit;
+}
+/* ---------- 移动端适配（≤560px）----------
+   窄屏下原顶栏（品牌+4 导航+徽标+2 图标 ≈600px）塞不进 390px 手机，
+   "在线"徽标会压住"职业"tab（2026-11-24 手机实测截图）。改为两行：
+   第一行 品牌+徽标+图标，第二行 导航独立可横滑。 */
+@media (max-width:560px){
+  .topbar{flex-wrap:wrap;padding:10px 12px 6px;gap:4px 10px}
+  .brand{order:1}
+  .brand b{font-size:14px}
+  .top-right{order:2;margin-left:auto}
+  .topnav{order:3;flex:1 1 100%;justify-content:flex-start;gap:0;
+    overflow-x:auto;-webkit-overflow-scrolling:touch;scrollbar-width:none}
+  .topnav::-webkit-scrollbar{display:none}
+  .topnav button{font-size:13px;padding:8px 10px}
+  .topnav button.on::after{bottom:1px}
+  .msgs{padding:14px 12px 8px;gap:14px}
+  .msg-user .bubble{max-width:88%}
+  /* iOS 聚焦时 <16px 的字号会触发页面自动放大，输入框固定 16px 防跳 */
+  .composer textarea{font-size:16px}
+  .login-card input{font-size:16px}
+}
 /* ---------- 打印 ---------- */
 @media print{
   body{background:#fff}
@@ -496,6 +532,12 @@ a.ref:hover{background:var(--brand);color:#fff}
   <main id="view-report" class="view"></main>
   <main id="view-career" class="view"></main>
 
+  <!-- 档案完善引导横幅（2026-11-25）：没填「就读年级」前常驻在输入框上方，updateNudge() 控制 -->
+  <div class="nudge hidden" id="nudgeBar">
+    <span>档案还没填年级，回答只能按通用情况给</span>
+    <button id="nudgeBarGo" type="button">去完善 →</button>
+  </div>
+
   <div class="composer" id="composer">
     <textarea id="input" rows="1" placeholder="聊聊孩子的情况…"></textarea>
     <button class="send" id="sendBtn" aria-label="发送">
@@ -525,6 +567,16 @@ a.ref:hover{background:var(--brand);color:#fff}
       <input id="loginPin" type="password" inputmode="numeric" placeholder="口令（同事群里发）" maxlength="6" autocomplete="off" required>
       <button class="btn" id="loginBtn" type="submit">登录</button>
     </form>
+  </div>
+
+  <!-- 档案完善引导弹窗（2026-11-25）：新账号登录后必弹一次；「稍后填」后转横幅+每次提问提醒 -->
+  <div class="login-mask hidden" id="nudgeMask">
+    <div class="login-card">
+      <b>先花 1 分钟，把孩子档案填一下</b>
+      <p class="login-tip">至少填上「就读年级」，有条件再补区县——升学政策按区县执行、学习建议分年级差别很大，填了回答才能贴合您家孩子。</p>
+      <button class="btn" id="nudgeGo" type="button">现在去填</button>
+      <button class="btn ghost" id="nudgeLater" type="button">先随便问问，稍后填</button>
+    </div>
   </div>
 
   <div class="toast" id="toast"></div>

@@ -83,6 +83,10 @@ def main():
     _ws = cfg.setdefault("web_search", {})
     _ws["api_key"] = ""
     _ws["enabled"] = False
+    # 官方优先检索是实验开关，模板恒关（同 pick/category_recall 口径）
+    _ws["official_first"] = False
+    # 答案级联网触发（2026-11-25）：挑证 answerable=no 才联网，模板恒关
+    _ws["on_answer_no"] = False
     # 实体缺口触发（2026-11-25）：问题点名校/专业而证据里没有才联网，模板恒关
     _ws["on_entity_gap"] = False
     if os.path.exists(DST):
