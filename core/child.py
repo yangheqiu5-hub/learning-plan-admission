@@ -4,6 +4,8 @@
 所有「从档案/原话推出事实」的算术都集中在这里，
 模型不该自己拿年级减高考年份，也不该自己判断两个年级写法是否等价。
 """
+import json
+import os
 import re
 import time
 
@@ -67,12 +69,87 @@ def grade_idx(child):
     return None
 
 
+GRADE_MAX = len(GRADE_SEQ) - 1 - GRADE_BASE  # 高三 = 11
+
+
+def school_year(now=None):
+    """当前学年的起始年：9 月起算本年，1—8 月仍算上一年。
+
+    年级 9 月才升级，日历年 1 月 1 日就 +1。拿日历年份减年级，每年
+    1—8 月算出的高考年份都会晚一年。
+    """
+    t = now or time.localtime()
+    return t.tm_year if t.tm_mon >= 9 else t.tm_year - 1
+
+
+def grade_since_of(child):
+    """档案里的年级锚点：填写该年级时所处的学年起始年。缺失/非法返回 None。"""
+    v = (child or {}).get("grade_since")
+    try:
+        y = int(v)
+    except (TypeError, ValueError):
+        return None
+    return y if 2000 <= y <= 2100 else None
+
+
+def current_grade(child, now=None):
+    """把「填档案那年的年级」推到当前年级；没有锚点原样返回。
+
+    年级是会变的投影，锚点（哪个学年读几年级）才是不会变的事实。
+    没有这一步，家长一年不更新档案，2036 年的高考会被算成 2037——
+    而且「距今 N 年」只由年级决定，输出内部自洽，错得看不出来。
+    """
+    g = ((child or {}).get("grade") or "").strip()
+    base = grade_idx({"grade": g})
+    since = grade_since_of(child)
+    if base is None or since is None:
+        return g
+    i = base + (school_year(now) - since)
+    if i > GRADE_MAX:      # 已经过了高三：停在高三，不新增「已毕业」状态
+        i = GRADE_MAX
+    if i < -GRADE_BASE:    # 锚点在未来（填错）：夹到幼儿园小班
+        i = -GRADE_BASE
+    return GRADE_SEQ[i + GRADE_BASE]
+
+
+def with_current_grade(child, now=None):
+    """读档案时用：返回年级已推到当前的浅拷贝，原始档案不动。"""
+    if not child:
+        return child
+    g = current_grade(child, now)
+    if g == (child.get("grade") or ""):
+        return child
+    out = dict(child)
+    out["grade"] = g
+    return out
+
+
+def stamp_grade_anchor(child, prev=None):
+    """保存档案时写入锚点：年级没变就沿用旧锚点，变了就锚到当前学年。
+
+    只信「上一次落盘的年级 + 它的锚点」，不信客户端送来的 grade_since：
+    前端会把 GET 回来的旧锚点和改过的年级一起回存，直接采信就会把
+    「刚改成初一」锚在 2024 上，读出来变成初三。
+    """
+    if not child:
+        return
+    g = child.get("grade") or ""
+    if grade_idx({"grade": g}) is None:
+        child.pop("grade_since", None)
+        return
+    prev = prev or {}
+    if (prev.get("grade") or "") == g and grade_since_of(prev):
+        child["grade_since"] = grade_since_of(prev)
+        return
+    child["grade_since"] = school_year()
+
+
 def gaokao_year(child):
     """按年级推算高考年份：小学一年级 2026 入学 → 2038 高考。"""
     i = grade_idx(child)
     if i is None:
         return None
-    return time.localtime().tm_year + (12 - i)
+    return school_year() + (12 - i)
 
 
 def years_to_gaokao(child):
@@ -89,7 +166,7 @@ def timeline_facts(child):
     i = grade_idx(child)
     if i is None:
         return ""
-    y = time.localtime().tm_year
+    y = school_year()
     marks = []
     if i <= 5:
         marks.append("%d 年小升初" % (y + 6 - i))
@@ -211,24 +288,49 @@ def clean_district(text):
     return out
 
 
-def find_district(text):
-    """从问题里找区县名（带区/县后缀），过滤「学区/地区」这类普通词。找不到返回 None。
+_DISTRICTS = {"mtime": -1, "names": ()}
 
-    候选要逐个过筛而不是命中第一个就返回：泛词命中（continue）后还得继续
-    扫后面的区县——「北京地区的高考政策」的「地区」被筛掉后，句子里可能
-    还有真正的区名。剥完城市前缀剩下的如果是空串或泛词，同样跳过。
+
+def district_names():
+    """区县表（data/districts.json）。按 mtime 热加载，改表不用重启。"""
+    path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                        "data", "districts.json")
+    try:
+        mt = os.path.getmtime(path)
+    except OSError:
+        return _DISTRICTS["names"]
+    if mt != _DISTRICTS["mtime"]:
+        try:
+            with open(path, encoding="utf-8") as f:
+                raw = json.load(f)
+            names = raw.get("names") if isinstance(raw, dict) else raw
+            names = tuple(n for n in (names or []) if n and n not in DISTRICT_STOP)
+        except (OSError, ValueError):
+            return _DISTRICTS["names"]
+        _DISTRICTS["names"] = names
+        _DISTRICTS["mtime"] = mt
+    return _DISTRICTS["names"]
+
+
+def find_district(text):
+    """在问题里找区县名：查字典，取最早出现的一个；找不到返回 None。
+
+    原来是「最多 8 个汉字 + 区/县，剥掉城市前缀，再取末两字」猜名字，实测
+    把「浦东新区」截成「东新区」，又把「大湾区」「贫困县」当成区县，跟档案
+    比出假冲突（2026-11-24）。现在只认 data/districts.json 里的正式区县名，
+    表里没有的一律不报——漏了由问诊侧模型兜底，误报却会让第一句问诊岔去问
+    「按哪个算」。
     """
-    for m in re.finditer(r"([\u4e00-\u9fa5]{1,8}?)(区|县)", text):
-        tail = m.group(1)[-1] + m.group(2)  # 区名最后一字 + 后缀，如「学」+「区」=「学区」
-        if tail in DISTRICT_STOP:
+    text = text or ""
+    hit, pos = None, -1
+    for name in district_names():
+        i = text.find(name)
+        if i < 0:
             continue
-        stripped = clean_district(m.group(0))  # 去掉「北京市」这类城市前缀
-        if not stripped or stripped in DISTRICT_STOP:
-            continue
-        if stripped != m.group(0):
-            return stripped
-        return m.group(1)[-2:] + m.group(2)  # 无城市前缀：取末两字作区名（两字区名占绝大多数）
-    return None
+        # 取最早出现的那个；同一位置取更长的（「城东区」压过「东区」）
+        if hit is None or i < pos or (i == pos and len(name) > len(hit)):
+            hit, pos = name, i
+    return hit
 
 
 def detect_updates(question, child):
@@ -249,12 +351,22 @@ def detect_updates(question, child):
                     "old": old_g, "from": "本次提问", "conflict": True})
     d = find_district(question)
     if d:
-        d = clean_district(d)
-        old_d = (child.get("district") or "").strip()
-        if d and old_d and d != old_d:
+        old_raw = (child.get("district") or "").strip()
+        # 档案里可能存的是「北京市海淀区」，先归成字典里的正式名再比
+        old_d = find_district(old_raw) or clean_district(old_raw)
+        if old_d and d != old_d:
             out.append({"key": "district", "label": "区 / 县", "value": d,
                         "old": old_d, "from": "本次提问", "conflict": True})
     return out
+
+
+def norm_region(v):
+    """「目标国家或地区」补中国前缀：香港/澳门/台湾 → 中国香港/中国澳门/中国台湾。
+
+    只归一以「/」分隔的短项，不碰「香港中文大学」这类校名。
+    """
+    parts = [p.strip() for p in (v or "").split("/") if p.strip()]
+    return " / ".join(("中国" + p) if p in ("香港", "澳门", "台湾") else p for p in parts)
 
 
 def profile_line(child):
@@ -277,7 +389,7 @@ def profile_line(child):
         parts.append("预算=%s" % inv)
     ctry = (it.get("country") or "").strip()
     if ctry:
-        parts.append("目标国家=%s" % ctry)
+        parts.append("目标地区=%s" % ctry)
     # 没有有效字段就返回空串，不返回「（关键字段均未填）」。
     # 模型看到「未填」会当成一个值去核对，编出「档案里记的是「未填」，按哪个算」
     # 这种纯噪音追问——空档案就不该有摘要段。

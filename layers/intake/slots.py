@@ -5,12 +5,11 @@
 档案冲突不在这一层处理（见 core.child.detect_updates），这里只负责把它问出来。
 """
 import re
-import time
 
 import qclog
 from core.child import (CITY_WORDS, COUNTRY_WORDS, GAOKAO_WORDS, clean_district,
                         detect_updates, find_district, grade_idx, guess_grade,
-                        loc_of, norm_grade)
+                        loc_of, norm_grade, school_year)
 
 
 LOG = qclog.get("app")
@@ -92,7 +91,7 @@ def derived_slot_value(slot, question, child):
     i = grade_idx(child)
     if i is None:
         return None
-    y = time.localtime().tm_year
+    y = school_year()
     if any(w in question for w in GAOKAO_WORDS):
         return "%d 年" % (y + 12 - i)
     if i <= 5:

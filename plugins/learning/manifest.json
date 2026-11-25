@@ -84,6 +84,18 @@
       ]
     },
     {
+      "key": "level",
+      "label": "孩子在这项上的实际水平",
+      "type": "select",
+      "required": false,
+      "options": [
+        "课内能独立完成",
+        "需要家长陪着才做得完",
+        "明显落后课内进度",
+        "说不清"
+      ]
+    },
+    {
       "key": "duration",
       "label": "这个情况持续多久了",
       "type": "select",

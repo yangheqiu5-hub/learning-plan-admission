@@ -25,7 +25,8 @@ from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 
 import qclog
 
-from core.child import child_brief, detect_updates, loc_of
+from core.child import (child_brief, current_grade, detect_updates, loc_of,
+                        norm_region, stamp_grade_anchor, with_current_grade)
 from core.config import (CONFIG_PATH, DATA, FAST, MIME, PROFILE_PATH, ROOT,
                          SESSION_PATH, ensure_config, load_config)
 from core.llm import (LLM_STATE, _complete_with, llm_candidates, llm_ready,
@@ -222,7 +223,13 @@ class Handler(BaseHTTPRequestHandler):
                 "mode": "real" if (llm_ready(cfg) or cfg["rag"].get("enabled")) else "mock",
             })
         if path == "/api/profile":
-            return self._json(read_json(PROFILE_PATH, {"activeId": None, "children": [], "sessions": []}))
+            prof = read_json(PROFILE_PATH, {"activeId": None, "children": [], "sessions": []})
+            # 只改返回视图：按锚点把年级推到当前学年，落盘的仍是填写时的年级。
+            # 前端据此显示「四年级」并可原样回存，回存时锚点会被重新校到当前学年。
+            for k in (prof.get("children") or []):
+                if isinstance(k, dict):
+                    k["grade"] = current_grade(k)
+            return self._json(prof)
         if path == "/api/sessions":
             return self._json(read_json(SESSION_PATH, {}))
         if path.startswith("/api/career/cards"):
@@ -290,7 +297,8 @@ class Handler(BaseHTTPRequestHandler):
                 for i in range(0, len(text0), 8):
                     self._sse_send({"t": text0[i:i + 8]})
             text = "".join(out)
-            _hay = json.dumps(child_for_prompt or {}, ensure_ascii=False)
+            _hay = (json.dumps(child_for_prompt or {}, ensure_ascii=False)
+                    + child_brief(child_for_prompt or {}))
             if not evidence:
                 # E-13 零证据护栏：提示词已禁止陈述政策事实，但模型可能照写。
                 # 这里只做「已经发生的输出」的兜底标注，不改原文、不阻断。
@@ -345,6 +353,16 @@ class Handler(BaseHTTPRequestHandler):
 
         if path == "/api/profile":
             data = self._body()
+            prev = read_json(PROFILE_PATH, {})
+            old_by_id = {c.get("id"): c for c in (prev.get("children") or [])
+                         if isinstance(c, dict) and c.get("id")}
+            for c in (data.get("children") or []):
+                if isinstance(c, dict):
+                    stamp_grade_anchor(c, old_by_id.get(c.get("id")))
+                    # 港澳台统一带「中国」前缀再落盘，避免下游把它当成国家
+                    it = c.get("intention")
+                    if isinstance(it, dict) and it.get("country"):
+                        it["country"] = norm_region(it["country"])
             write_json(PROFILE_PATH, data)
             return self._json({"ok": True})
 
@@ -392,7 +410,7 @@ class Handler(BaseHTTPRequestHandler):
             question = (data.get("question") or "").strip()
             rid = qclog.bind(data.get("qid"), question)
             profile = data.get("profile") or read_json(PROFILE_PATH, {})
-            child = active_child(profile)
+            child = with_current_grade(active_child(profile))
             LOG.info("[%s] ─────── 新问题：%s", rid, question)
             if not child:
                 LOG.warning("[%s] 拦截：未建立孩子档案", rid)
@@ -970,7 +988,7 @@ class Handler(BaseHTTPRequestHandler):
             gate = data.get("gate") or {}
             kind = data.get("kind") or "GENERAL"
             profile = data.get("profile") or read_json(PROFILE_PATH, {})
-            child = active_child(profile)
+            child = with_current_grade(active_child(profile))
             # 冲突裁决的执行端：mask 里的 "*" = 整档案不进上下文（举例/别家孩子，ADR-0015）；
             # 字段级 mask 是旧口径（只剔除冲突字段），保留兼容。
             mask = [k for k in (data.get("profile_mask") or []) if k]
@@ -1064,7 +1082,9 @@ class Handler(BaseHTTPRequestHandler):
                 # G-13：先校后报。不自洽就当场补一段确定性更正——
                 # 流式已经把话说出去了，收不回来；但不能让一句「大典就是这么写的」
                 # 带着不存在的编码留在页面上。没有依据就直说没有。
-                _hay = json.dumps(child_for_prompt or {}, ensure_ascii=False)
+                # 数字白名单的合法补充源：档案原文 + 时间轴（「2028 年高考」是
+                # 系统按年级算出来的，不在 profile.json 里，漏了会被 G-14 误报）
+                _hay = json.dumps(child_for_prompt or {}, ensure_ascii=False) + child_brief(child_for_prompt or {})
                 _r = refcheck.report(rid, "".join(out_text), evidence,
                                      career=(agent.get("id") == "career"), extra=_hay)
                 fix = refcheck.correction(rid, _r, evidence)
@@ -1098,7 +1118,7 @@ class Handler(BaseHTTPRequestHandler):
             gate = data.get("gate") or {}
             kind = data.get("kind") or "GENERAL"
             profile = data.get("profile") or read_json(PROFILE_PATH, {})
-            child = active_child(profile)
+            child = with_current_grade(active_child(profile))
             agents = load_experts(cfg=cfg)
             agent = next((a for a in agents if a["id"] == agent_id), agents[-1])
             # 问诊官的报告（ADR-0022）：整场对话 → 剧本九板块 Markdown 详版；

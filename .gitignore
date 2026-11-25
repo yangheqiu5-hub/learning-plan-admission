@@ -1,6 +1,10 @@
 # ---- 本地配置：含 API 密钥，不提交 ----
 config.json
 
+# 多步工作草稿（含测试产物与临时快照，曾放过整份 config 明文——
+# 不 ignore 的话一次 git add -A 就把密钥带进历史，lan-share P1-2）
+.scratch/
+
 # 改动前的一次性备份（config/server 都有）
 *.backup-*
 _old_intent.json
@@ -16,6 +20,8 @@ data/*
 !data/kb_files.jsonl
 # 例外：kb_alias 是同义词表（家长口语 -> 资料术语，短名单用；纯词表，无密钥），随分支提交
 !data/kb_alias.json
+# 例外：districts 是区县字典（冲突检测用；公开行政区划，无密钥），随分支提交
+!data/districts.json
 
 # ---- Python ----
 __pycache__/
