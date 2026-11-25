@@ -25,7 +25,8 @@ from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 
 import qclog
 
-from core.child import child_brief, detect_updates, loc_of
+from core.child import (child_brief, current_grade, detect_updates, loc_of,
+                        norm_region, stamp_grade_anchor, with_current_grade)
 from core.config import (CONFIG_PATH, DATA, FAST, MIME, PROFILE_PATH, ROOT,
                          SESSION_PATH, ensure_config, load_config)
 from core.llm import (LLM_STATE, _complete_with, llm_candidates, llm_ready,
@@ -44,7 +45,7 @@ from core import websearch
 from layers.intake.slots import _apply_conflict, ask_conflict, judge_slots, plan_clarify
 from layers import occupation
 from layers.rag import (DISCLAIMER_TEXT, answer_hint, cached_evidence, disclaimer_for,
-                        put_evidence, rag_search, rerank, validity_gate)
+                        open_bridge, put_evidence, rag_search, rerank, validity_gate)
 
 LOG = qclog.get("app")
 refcheck.LOG = LOG  # 后验模块只订阅同一个 logger，不自己建
@@ -104,7 +105,7 @@ def bridge_status(cfg):
 
         u = urlparse(rag["url"])
         health = "%s://%s/health" % (u.scheme or "http", u.netloc)
-        with urllib.request.urlopen(health, timeout=2) as r:
+        with open_bridge(health, timeout=2) as r:
             data = json.loads(r.read().decode("utf-8", "ignore"))
         if data.get("ok"):
             # vector_ok 是桥接启动 canary 的结果：False = 向量支路空手，
@@ -137,8 +138,8 @@ def kb_files_status(cfg):
             from urllib.parse import urlparse
 
             u = urlparse(rag["url"])
-            with urllib.request.urlopen("%s://%s/health" % (u.scheme or "http", u.netloc),
-                                         timeout=2) as r:
+            with open_bridge("%s://%s/health" % (u.scheme or "http", u.netloc),
+                             timeout=2) as r:
                 docs = (json.loads(r.read().decode("utf-8", "ignore")) or {}).get("docs")
         except Exception:
             docs = None
@@ -304,8 +305,15 @@ class Handler(BaseHTTPRequestHandler):
             # 账号模式下档案跟账号走（lan-share 02）：每人一个服务器槽，治共享单槽互相覆盖。
             if self.qc_phone:
                 accounts.touch(self.qc_phone)
-                return self._json(accounts.read_profile(self.qc_phone))
-            return self._json(read_json(PROFILE_PATH, {"activeId": None, "children": [], "sessions": []}))
+                prof = accounts.read_profile(self.qc_phone)
+            else:
+                prof = read_json(PROFILE_PATH, {"activeId": None, "children": [], "sessions": []})
+            # 只改返回视图：按锚点把年级推到当前学年，落盘的仍是填写时的年级。
+            # 前端据此显示「四年级」并可原样回存，回存时锚点会被重新校到当前学年。
+            for k in (prof.get("children") or []):
+                if isinstance(k, dict):
+                    k["grade"] = current_grade(k)
+            return self._json(prof)
         if path == "/api/admin/summary":
             # 管理台 · 按天问题流（lan-share 03）。本机之外一律 404，不做鉴权提示。
             if not self._local_admin():
@@ -323,7 +331,9 @@ class Handler(BaseHTTPRequestHandler):
             day = (qs.get("day") or [adminview.today()])[0]
             fname = (qs.get("file") or [""])[0]
             raw = adminview.read_log(day, fname)
-            return self._json({"text": raw}) if raw is not None else self._json({"error": "not found"}, 404)
+            # 列表不再带全文，详情在这里一并给出解析后的回答（同一次读盘）
+            return self._json({"text": raw, "answer": adminview.extract_answer(raw)}) \
+                if raw is not None else self._json({"error": "not found"}, 404)
         if path == "/api/admin/accounts":
             # 管理台 · 账号视角（lan-share 03）：账号表 + 每账号档案摘要
             if not self._local_admin():
@@ -395,7 +405,8 @@ class Handler(BaseHTTPRequestHandler):
                 for i in range(0, len(text0), 8):
                     self._sse_send({"t": text0[i:i + 8]})
             text = "".join(out)
-            _hay = json.dumps(child_for_prompt or {}, ensure_ascii=False)
+            _hay = (json.dumps(child_for_prompt or {}, ensure_ascii=False)
+                    + child_brief(child_for_prompt or {}))
             if not evidence:
                 # E-13 零证据护栏：提示词已禁止陈述政策事实，但模型可能照写。
                 # 这里只做「已经发生的输出」的兜底标注，不改原文、不阻断。
@@ -470,6 +481,18 @@ class Handler(BaseHTTPRequestHandler):
 
         if path == "/api/profile":
             data = self._body()
+            # 学年锚点：只信上一次落盘的年级 + 它的锚点，不采信前端回存的 grade_since
+            prev = (accounts.read_profile(self.qc_phone) if self.qc_phone
+                    else read_json(PROFILE_PATH, {})) or {}
+            old_by_id = {c.get("id"): c for c in (prev.get("children") or [])
+                         if isinstance(c, dict) and c.get("id")}
+            for c in (data.get("children") or []):
+                if isinstance(c, dict):
+                    stamp_grade_anchor(c, old_by_id.get(c.get("id")))
+                    # 港澳台统一带「中国」前缀再落盘，避免下游把它当成国家
+                    it = c.get("intention")
+                    if isinstance(it, dict) and it.get("country"):
+                        it["country"] = norm_region(it["country"])
             if self.qc_phone:
                 # 账号模式：写进本人档案槽（lan-share 02），不再碰共享单槽
                 accounts.write_profile(self.qc_phone, data)
@@ -522,7 +545,7 @@ class Handler(BaseHTTPRequestHandler):
             question = (data.get("question") or "").strip()
             rid = qclog.bind(data.get("qid"), question)
             profile = data.get("profile") or read_json(PROFILE_PATH, {})
-            child = active_child(profile)
+            child = with_current_grade(active_child(profile))
             LOG.info("[%s] ─────── 新问题：%s", rid, question)
             self._log_account(rid)
             if not child:
@@ -791,18 +814,30 @@ class Handler(BaseHTTPRequestHandler):
             # 权威性优先（Q10 档位漂移的教训：网页数字没经过人工校准）。
             web_trig = None
             web_query = question
-            # 「本地未覆盖」的两个机器可判信号（票07）：
+            # 「本地未覆盖」的机器可判信号（票07 + 2026-11-25 答案级扩展）：
             # ①E-05 none：短名单空回落全量检索后的覆盖判定 / 非 files 路径挑空；
             # ②文件挑选 LLM 明确挑 0 份（llm_mode=fallback 且 reason 以
             #   「挑选 0 份」开头）——LLM 看过短名单后断定无一相关，是两段式
             #   世界里诚实的「没覆盖」（2026-11-23 实测：空调加氟/注册资本类
             #   外星题即此归因）。「挑选 1-2 份不足」=KB 部分相关（Q5 分龄表），
-            #   基础设施失败（模型未配置/非 JSON）不是覆盖信号——均不触发。
+            #   基础设施失败（模型未配置/非 JSON）不是覆盖信号——均不触发；
+            # ③答案级（2026-11-25 拍板：颗粒度从文件级升到答案级）：文件挑选
+            #   挑到文件只说明话题沾边，不代表文件里有答案（问「××是什么」、
+            #   资料只有条文）。挑证模型看过全部候选段后断定没有任何内容能
+            #   支撑答案（answerable=no）→ 触发。只有模式挑证的判断才算数
+            #   （规则序没有这个判断）；子开关 web_search.on_answer_no 控制，
+            #   关闭时回到两信号旧行为（回归底线）。files 模式挑空被按分数
+            #   强制补足的（Q5 过严）也如实带上 no——弹药是兜底给的，联网补的
+            #   才是真答案。
             fp = coverage.get("file_select") or {}
             llm_zero = (fp.get("llm_mode") == "fallback"
                         and str(fp.get("reason") or "").startswith("挑选 0 份"))
+            pk = coverage.get("pick") or {}
+            ans_no = (pk.get("mode") == "model" and pk.get("answerable") == "no")
             if coverage.get("status") == "none" or llm_zero:
                 web_trig = "kb-none"
+            elif ans_no and (cfg.get("web_search") or {}).get("on_answer_no"):
+                web_trig = "answer-no"
             elif gate.get("status") == "blocked":
                 web_trig = "stale"
             elif (cfg.get("web_search") or {}).get("on_entity_gap"):
@@ -818,27 +853,41 @@ class Handler(BaseHTTPRequestHandler):
                 web_res = websearch.search(web_query, cfg, rid)
                 if web_res:
                     base = len(evidence or [])
+                    # 三档来源（2026-11-24）：官方 / 已知非官方平台 / 未标注。
+                    # 只影响标注与提示词口径，不改变证据本身的编号与引用方式。
+                    cred = {"official": "网络来源（官方）",
+                            "unofficial": "网络来源（非官方平台）",
+                            "unknown": "网络来源（公开资料）"}
                     for i, r in enumerate(web_res, 1):
+                        tier = r.get("tier") or ("official" if r.get("official") else "unknown")
                         evidence.append({
                             "id": base + i,
                             "title": r["title"],
                             "content": r["content"],
                             "source": "web:%s" % r["domain"],
                             "org": r["domain"],
-                            "credibility": "网络来源（官方）" if r["official"] else "网络来源（公开资料）",
+                            "credibility": cred.get(tier, cred["unknown"]),
+                            "tier": tier,
                             "year": "",
                             "score": None,
                             "web": True,
                             "links": [{"url": r["url"], "no": r["domain"], "title": r["title"]}],
                         })
                     coverage = dict(coverage or {})
-                    coverage["web"] = {"trigger": web_trig, "n": len(web_res),
-                                        "official": sum(1 for r in web_res if r["official"])}
+                    coverage["web"] = {
+                        "trigger": web_trig, "n": len(web_res),
+                        "official": sum(1 for r in web_res if r.get("tier") == "official"),
+                        "unofficial": sum(1 for r in web_res
+                                          if r.get("tier") == "unofficial"),
+                        "unknown": sum(1 for r in web_res
+                                       if (r.get("tier") or "unknown") == "unknown"),
+                    }
                     # llm_zero 路径进来时状态还是 skipped（files 模式），一并迁到 web
                     if coverage.get("status") in ("none", "skipped"):
                         coverage["status"] = "web"
-                    trace.append({"code": "W-01", "text": "联网检索补充 %d 条（官方 %d）｜触发=%s" % (
-                        len(web_res), coverage["web"]["official"], web_trig)})
+                    trace.append({"code": "W-01", "text": "联网检索补充 %d 条（官方 %d / 非官方 %d）｜触发=%s" % (
+                        len(web_res), coverage["web"]["official"],
+                        coverage["web"]["unofficial"], web_trig)})
                     # 证据缓存要带上 web 段：追问轮复用同一 qid 的证据列表
                     put_evidence(qid, evidence, ev_src, coverage, pool)
                 else:
@@ -1177,7 +1226,7 @@ class Handler(BaseHTTPRequestHandler):
             gate = data.get("gate") or {}
             kind = data.get("kind") or "GENERAL"
             profile = data.get("profile") or read_json(PROFILE_PATH, {})
-            child = active_child(profile)
+            child = with_current_grade(active_child(profile))
             # 冲突裁决的执行端：mask 里的 "*" = 整档案不进上下文（举例/别家孩子，ADR-0015）；
             # 字段级 mask 是旧口径（只剔除冲突字段），保留兼容。
             mask = [k for k in (data.get("profile_mask") or []) if k]
@@ -1205,7 +1254,7 @@ class Handler(BaseHTTPRequestHandler):
                             "第一句必须写明「按档案的 %s 算」。" % (v, v))
             answer_mode = (data.get("answer_mode") or "").strip() or None
             agents = load_experts(cfg=cfg)
-            agent = next((a for a in agents if a["id"] == agent_id), agents[-1])
+            agent = next((a for a in agents if a["id"] == agent_id), agents[-1] if agents else {})
             if consult.consult_on(cfg, agent):
                 # 问诊官：不走类型骨架，剧本 + 对话历史直接驱动这一轮
                 return self._chat_consult(cfg, rid, data, question, agent, child_for_prompt,
@@ -1271,7 +1320,10 @@ class Handler(BaseHTTPRequestHandler):
                 # G-13：先校后报。不自洽就当场补一段确定性更正——
                 # 流式已经把话说出去了，收不回来；但不能让一句「大典就是这么写的」
                 # 带着不存在的编码留在页面上。没有依据就直说没有。
-                _hay = json.dumps(child_for_prompt or {}, ensure_ascii=False)
+                # 数字白名单的合法补充源：档案原文 + 时间轴（「2028 年高考」是
+                # 系统按年级算出来的，不在 profile.json 里，漏了会被 G-14 误报）
+                _hay = (json.dumps(child_for_prompt or {}, ensure_ascii=False)
+                        + child_brief(child_for_prompt or {}))
                 _r = refcheck.report(rid, "".join(out_text), evidence,
                                      career=(agent.get("id") == "career"), extra=_hay)
                 fix = refcheck.correction(rid, _r, evidence)
@@ -1309,9 +1361,9 @@ class Handler(BaseHTTPRequestHandler):
             gate = data.get("gate") or {}
             kind = data.get("kind") or "GENERAL"
             profile = data.get("profile") or read_json(PROFILE_PATH, {})
-            child = active_child(profile)
+            child = with_current_grade(active_child(profile))
             agents = load_experts(cfg=cfg)
-            agent = next((a for a in agents if a["id"] == agent_id), agents[-1])
+            agent = next((a for a in agents if a["id"] == agent_id), agents[-1] if agents else {})
             # 问诊官的报告（ADR-0022）：整场对话 → 剧本九板块 Markdown 详版；
             # 旧会话没带 messages 时照旧走 JSON 报告，兼容两代报告并存
             if consult.consult_on(cfg, agent) and data.get("messages"):
