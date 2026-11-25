@@ -33,6 +33,7 @@ import re
 import threading
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from collections import OrderedDict
 from functools import wraps
@@ -40,6 +41,21 @@ from functools import wraps
 import qclog
 
 LOG = qclog.get("app")
+
+# 本机桥接强制直连：系统代理（Clash 等）开启过再退出后，进程里缓存的 opener
+# 仍会把 127.0.0.1 的请求发往代理端口，检索会静默退化成 mock-fallback
+# （2026-11-25 实测：WinError 10061，日志只有 E-04 来源=mock-fallback）。
+# 远端桥接保持默认代理行为，不影响 lan-share 配置。
+_DIRECT_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
+
+def open_bridge(target, timeout=30):
+    """打开桥接连接：本机地址直连，其余地址沿用进程默认代理。"""
+    url = target.full_url if hasattr(target, "full_url") else target
+    host = (urllib.parse.urlsplit(url).hostname or "").lower()
+    if host in ("127.0.0.1", "localhost", "::1"):
+        return _DIRECT_OPENER.open(target, timeout=timeout)
+    return urllib.request.urlopen(target, timeout=timeout)
 
 # 同一问的多轮追问共用 qid（前端把 qid 挂在消息对象上）：检索只跑一次，
 # 后续轮次直接复用，保证两轮追问看到的是同一份资料。只存内存，
@@ -628,7 +644,7 @@ def rag_search(question, cfg, rid=None, hint=None, skip_coverage=False,
             body = json.dumps(p, ensure_ascii=False).encode("utf-8")
             req = urllib.request.Request(rag["url"], data=body, headers=headers,
                                          method=rag.get("method", "POST"))
-            with urllib.request.urlopen(req, timeout=rag.get("timeout", 30)) as resp:
+            with open_bridge(req, timeout=rag.get("timeout", 30)) as resp:
                 return json.loads(resp.read().decode("utf-8", "ignore"))
 
         def _unpack(raw_obj):
