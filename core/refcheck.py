@@ -17,7 +17,9 @@ import re
 
 LOG = None  # 由 server 注入，避免本模块反向依赖日志配置
 
-# [1] / [12]，方括号里纯数字才算编号；markdown 链接由上层先转换过
+# [1] / [12]，方括号里纯数字才算编号；markdown 链接由上层先转换过。
+# 只认 1-2 位：超过两位的「[123]」不会被剥离，会作为数字进 G-14 统计，
+# 口径上宁可多一条「无出处数字」噪音，也不放过越界引用。
 _REF_RE = re.compile(r"\[(\d{1,2})\]")
 # 大典四级编码：4-04-05-01。前后不能再接数字或连字符，避免吃掉 2026-11-18 这种日期
 _CODE_RE = re.compile(r"(?<![\d\-])(\d-\d{2}-\d{2}-\d{2})(?![\d\-])")
@@ -29,6 +31,8 @@ _HEDGE = ("不是", "不能", "无法", "未收录", "没有收录", "查不到"
 # 但这些词一出现，说明已经不是在「提一句」而是在「转述条目内容」了。
 # 加了「这也不是它本身」也不行——粘了定义和任务清单，实质上就是映射，
 # 架构师那题就是这么绕过去的。
+# 「从事 / 负责」是宽词，职业题里可能误伤正常建议；这里宁可误报，
+# 因为该分支只在「本轮没有任何大典条目」时触发，误报代价只是多一行告警。
 _PASTE = ("定义", "主要工作任务", "工作任务", "从事", "负责")
 
 
@@ -56,18 +60,24 @@ def _digits(text):
 def number_check(answer, evidence, extra=""):
     """返回正文里在资料中找不到的数字（含百分比）。extra 放档案等合法补充来源。"""
     text = _REF_STRIP_RE.sub(" ", answer or "")
-    hay = _digits("\n".join(
-        " ".join(str(e.get(k) or "") for k in
-                 ("content", "title", "src", "doc_no", "publish_date", "year", "org",
-                  "section_title", "credibility"))
-        for e in evidence or [])) + _digits(extra)
+    # 逐字段比对，不把全部证据拼成一串：拼接会在字段边界造出不存在的数字
+    # （前一条以 2024 结尾、后一条以 05 开头，正文写 4205 也能「对上」）。
+    fields = []
+    for e in evidence or []:
+        for k in ("content", "title", "src", "doc_no", "publish_date", "year", "org",
+                  "section_title", "credibility"):
+            v = str(e.get(k) or "")
+            if v:
+                fields.append(_digits(v))
+    if extra:
+        fields.append(_digits(str(extra)))
     seen, miss = set(), []
     for tok in _NUM_RE.findall(text):
         if tok in seen:
             continue
         seen.add(tok)
         d = _digits(tok)
-        if not d or d in hay:
+        if not d or any(d in f for f in fields):
             continue
         if _ONE_DIGIT.match(tok):
             continue
@@ -83,7 +93,11 @@ def _is_occ(e):
 
 
 def allowed_codes(evidence):
-    """本轮允许引用的职业编码 = 职业类证据的标题与正文里实际出现过的编码。"""
+    """本轮允许引用的职业编码 = 职业类证据的标题与正文里实际出现过的编码。
+
+    只看职业类证据：非职业语料（政策/选科文件）里若出现编码不纳入白名单，
+    宁可判 unknown，也不让非职业文档给职业编码背书；目前语料按库分离，很少触发。
+    """
     out = set()
     for e in evidence or []:
         if not _is_occ(e):
@@ -120,12 +134,22 @@ def check(answer, evidence, career=False):
         res["unknown_codes"] = sorted(codes - allow)
         # ②句子级：同一句既点了编码又挂了 [n]，该编码必须出现在 evidence[n] 里。
         #   能抓住「相近职业表整段挂在一个 RAG 片段编号上」这类错配。
+        # 证据 id 正常由 /api/prepare 写成 1 基序号；但 chat/report 信任客户端
+        # 传来的 evidence，旧会话回放可能没有 id——此时按列表序号回退，
+        # 否则整段错配检测会静默空转。
         by_id = {}
-        for e in ev:
+        missing_id = 0
+        for i, e in enumerate(ev, 1):
+            raw = e.get("id")
+            if raw in (None, ""):
+                raw = i
+                missing_id += 1
             try:
-                by_id[int(e.get("id"))] = e
+                by_id[int(raw)] = e
             except (TypeError, ValueError):
                 continue
+        if LOG and missing_id:
+            LOG.warning("[refcheck] G-13 证据缺 id，按列表序号回退（%d 条）", missing_id)
         for sent in _SENT_RE.split(text):
             cs = codes_in(sent)
             if not cs:
@@ -190,8 +214,7 @@ def correction(rid, r, evidence):
                     % "、".join(r["mismatch"][:4]))
     if not bits:
         return ""
-    if LOG:
-        LOG.warning("[%s] G-13 追加依据更正 %d 条", rid, len(bits))
+    # 违规日志只在 report() 记一次：这里再记会让按日志条数统计的违规率翻倍
     return "\n\n> **依据更正**：" + "".join(bits) + "上文涉及无依据编码的部分请忽略。\n"
 
 
@@ -243,6 +266,7 @@ def number_correction(rid, r, evidence):
         return ""
     if LOG:
         LOG.warning("[%s] G-14 追加数字提示 %d 处", rid, len(miss))
-    return ("\n\n> **数字核对提示**：上文出现的 %s 在本次资料里没能逐字找到出处，"
+    tail = (" 等 %d 处" % len(miss)) if len(miss) > 5 else ""
+    return ("\n\n> **数字核对提示**：上文出现的 %s%s 在本次资料里没能逐字找到出处，"
             "涉及这些数字的判断请以当年官方公布为准。\n"
-            % "、".join(miss[:5]) + ("等 %d 处" % len(miss) if len(miss) > 5 else ""))
+            % ("、".join(miss[:5]), tail))

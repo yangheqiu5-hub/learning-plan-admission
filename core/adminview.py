@@ -22,11 +22,27 @@ _RE_CHARS = re.compile(r"输出=(\d+)字")
 _RE_ELAPSED = re.compile(r"耗时=([\d.]+)s")
 _RE_EVID = re.compile(r"命中=(\d+) 段")
 _RE_CLOSED = re.compile(r"收口=(是|否)")
-_RE_FULLTEXT = re.compile(r"回答全文｜(.*)$")
+# re.M 不能少：全文行后面还有 postcheck 等日志，不加多行模式时 $ 只认整个文件末尾
+_RE_FULLTEXT = re.compile(r"回答全文｜(.*)$", re.M)
 
 
 def _is_question_log(fname):
     return not (fname.startswith("_") or fname.startswith("rag-")) and fname.endswith(".log")
+
+
+def extract_answer(raw):
+    """从日志原文里抠「回答全文」那一行（JSON 字符串）；没有返回 None。
+
+    倒序找：一轮问诊/生成可能记多次，取最后一次（家长最终看到的那份）。
+    """
+    for ln in reversed(str(raw or "").splitlines()):
+        m = _RE_FULLTEXT.search(ln)
+        if m:
+            try:
+                return json.loads(m.group(1))
+            except ValueError:
+                return m.group(1)
+    return None
 
 
 def _files_of(day):
@@ -55,14 +71,7 @@ def parse_one(day, fname):
             question = ln[len("# 问题："):].strip()
             break
     acc = _RE_ACCOUNT.search(raw)
-    text = None
-    for ln in lines:
-        m = _RE_FULLTEXT.search(ln)
-        if m:
-            try:
-                text = json.loads(m.group(1))
-            except ValueError:
-                text = m.group(1)
+    text = extract_answer(raw)
     chars = _RE_CHARS.findall(raw)
     elapsed = _RE_ELAPSED.findall(raw)
     evid = _RE_EVID.findall(raw)
@@ -87,24 +96,46 @@ def parse_one(day, fname):
 
 
 def day_summary(day):
-    """一天的提问列表，时间倒序。只含家长提问（有「新问题」行）的文件。"""
+    """一天的提问列表，时间倒序。只含家长提问（有「新问题」行）的文件。
+
+    不带回答全文：一天几十条全文会把列表 JSON 撑大好几倍，正文由
+    read_log 在详情视图里单独取。
+    """
     items = []
     for f in _files_of(day):
         one = parse_one(day, f)
         if one:
+            one.pop("text", None)
             items.append(one)
     return items
 
 
+def _safe_log_path(day, fname):
+    """logs/<day>/<fname> 的绝对路径；越界/非法返回 None。
+
+    文件名来自 qclog 的 slug，只过滤了 Windows 非法字符，中文标点（。！；「」…）
+    都会保留，所以不能按字符白名单卡——改成结构校验：日期八位、无路径分隔符、
+    不是隐藏/桥接日志、解析后仍落在该天目录内。
+    """
+    day = str(day or "")
+    fname = str(fname or "")
+    if not re.fullmatch(r"\d{8}", day):
+        return None
+    if not fname or fname != os.path.basename(fname) or "\\" in fname:
+        return None
+    if not _is_question_log(fname):
+        return None
+    base = os.path.realpath(os.path.join(LOGS_DIR, day))
+    path = os.path.realpath(os.path.join(base, fname))
+    if os.path.dirname(path) != base:
+        return None
+    return path
+
+
 def read_log(day, fname):
-    """单题日志原文（详情视图用）。文件名白名单校验：只许 logs/<day>/ 下的 .log。"""
-    if not re.fullmatch(r"\d{8}", str(day)) or not re.fullmatch(r"[\w\u4e00-\u9fff\-—？?：（）()《》,.、]+\.log",
-                                                                  str(fname)):
-        return None
-    if not _is_question_log(str(fname)):
-        return None
-    path = os.path.join(LOGS_DIR, str(day), str(fname))
-    if not os.path.isfile(path):
+    """单题日志原文（详情视图用）。路径校验见 _safe_log_path。"""
+    path = _safe_log_path(day, fname)
+    if not path or not os.path.isfile(path):
         return None
     with open(path, encoding="utf-8", errors="replace") as f:
         return f.read()

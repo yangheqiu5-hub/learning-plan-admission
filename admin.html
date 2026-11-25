@@ -129,13 +129,17 @@ function showDetail(file) {
       <span>收口：${esc(it.closed || '—')}</span>
       <span>qid：<span class="mono">${esc(it.qid || '')}</span></span>
     </div>
-    <div class="answer">${esc(it.text || '（此题日志未记回答全文——旧日志或生成中断）')}</div>
+    <div class="answer" id="detailAns">加载中…</div>
     <details><summary>完整日志原文</summary><pre id="rawlog">加载中…</pre></details>`;
+  const ans = d.querySelector('#detailAns');
   const pre = d.querySelector('#rawlog');
   fetch('/api/admin/log?day=' + DAY + '&file=' + encodeURIComponent(file))
     .then(r => r.json())
-    .then(j => { pre.textContent = j.text || '（无内容）'; })
-    .catch(() => { pre.textContent = '（加载失败）'; });
+    .then(j => {
+      ans.textContent = j.answer || '（此题日志未记回答全文——旧日志或生成中断）';
+      pre.textContent = j.text || '（无内容）';
+    })
+    .catch(() => { ans.textContent = '（加载失败）'; pre.textContent = '（加载失败）'; });
 }
 
 async function loadAccounts() {
