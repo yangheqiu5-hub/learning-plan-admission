@@ -1,0 +1,187 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>启程 · 管理台</title>
+<style>
+:root { --blue: #1d5b87; --line: #dfe7ee; --ink: #22303c; --dim: #6b7a88; }
+* { box-sizing: border-box; margin: 0; padding: 0; }
+body { font: 14px/1.6 "PingFang SC", "Microsoft YaHei", sans-serif; color: var(--ink); background: #f2f5f8; }
+.wrap { max-width: 1180px; margin: 0 auto; padding: 18px 16px 40px; }
+.top { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 14px; }
+.top h1 { font-size: 17px; font-weight: 600; }
+.top .sp { flex: 1; }
+.top input[type=date], .top select, .top input[type=search] {
+  border: 1px solid var(--line); border-radius: 8px; padding: 7px 10px; font-size: 13px; background: #fff; outline: none;
+}
+.top input[type=search] { width: 240px; }
+.tab { border: 1px solid var(--line); background: #fff; border-radius: 8px; padding: 7px 14px; font-size: 13px; cursor: pointer; color: var(--dim); }
+.tab.on { background: var(--blue); border-color: var(--blue); color: #fff; }
+.count { font-size: 12.5px; color: var(--dim); }
+table { width: 100%; border-collapse: collapse; background: #fff; border-radius: 10px; overflow: hidden; box-shadow: 0 1px 4px rgba(20,35,50,.06); }
+th, td { padding: 9px 10px; text-align: left; font-size: 13px; border-bottom: 1px solid #edf2f6; vertical-align: top; }
+th { color: var(--dim); font-weight: 500; font-size: 12.5px; background: #f8fafc; white-space: nowrap; }
+td.q { max-width: 340px; }
+td .qq { cursor: pointer; }
+td .qq:hover { color: var(--blue); }
+.mono { font-family: Consolas, monospace; font-size: 12.5px; }
+.warn { color: #b0352d; font-weight: 600; }
+.dim { color: var(--dim); }
+.detail { margin-top: 14px; background: #fff; border-radius: 10px; box-shadow: 0 1px 4px rgba(20,35,50,.06); padding: 16px 18px; }
+.detail h3 { font-size: 14.5px; margin-bottom: 6px; }
+.meta { display: flex; flex-wrap: wrap; gap: 6px 18px; font-size: 12.5px; color: var(--dim); margin-bottom: 10px; }
+.answer { white-space: pre-wrap; background: #f8fafc; border: 1px solid #edf2f6; border-radius: 8px; padding: 12px 14px; font-size: 13.5px; line-height: 1.75; max-height: 420px; overflow: auto; }
+details { margin-top: 10px; }
+summary { cursor: pointer; font-size: 12.5px; color: var(--dim); }
+pre { margin-top: 8px; background: #20272e; color: #cfe3d8; padding: 12px; border-radius: 8px; font-size: 12px; line-height: 1.55; max-height: 420px; overflow: auto; white-space: pre-wrap; word-break: break-all; }
+.kids { font-size: 12.5px; color: var(--dim); }
+.err { padding: 30px; text-align: center; color: var(--dim); }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="top">
+    <h1>启程 · 管理台</h1>
+    <span class="dim" id="hint">只限本机访问</span>
+    <span class="sp"></span>
+    <button class="tab on" id="tabQ">问题流</button>
+    <button class="tab" id="tabA">账号</button>
+    <input type="date" id="day">
+    <input type="search" id="filter" placeholder="按账号/问题过滤">
+    <button class="tab" id="refresh">刷新</button>
+    <span class="count" id="count"></span>
+  </div>
+
+  <div id="viewQ">
+    <table>
+      <thead><tr><th>时间</th><th>账号</th><th>问题</th><th>官</th><th>字数</th><th>耗时</th><th>证据</th><th>警告</th></tr></thead>
+      <tbody id="qrows"></tbody>
+    </table>
+  </div>
+
+  <div id="viewA" style="display:none">
+    <table>
+      <thead><tr><th>手机号</th><th>姓名</th><th>注册</th><th>最近活跃</th><th>孩子档案</th></tr></thead>
+      <tbody id="arows"></tbody>
+    </table>
+  </div>
+
+  <div class="detail" id="detail" style="display:none"></div>
+</div>
+<script>
+const $ = s => document.querySelector(s);
+const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+let ITEMS = [], DAY = '';
+
+function today8() {
+  const d = new Date();
+  return '' + d.getFullYear() + String(d.getMonth()+1).padStart(2,'0') + String(d.getDate()).padStart(2,'0');
+}
+
+async function loadSummary() {
+  const day = ($('#day').value || '').replaceAll('-', '') || today8();
+  DAY = day;
+  const r = await fetch('/api/admin/summary?day=' + day);
+  const j = await r.json();
+  ITEMS = j.items || [];
+  renderQ();
+}
+
+function passes(it) {
+  const f = $('#filter').value.trim();
+  if (!f) return true;
+  return (it.account || '').includes(f) || (it.question || '').includes(f) || (it.qid || '').includes(f);
+}
+
+function renderQ() {
+  const tb = $('#qrows');
+  const list = ITEMS.filter(passes);
+  $('#count').textContent = list.length + ' 题';
+  tb.innerHTML = list.map(it => `
+    <tr>
+      <td class="mono">${esc(it.time)}</td>
+      <td>${esc(it.account || '—')}</td>
+      <td class="q"><span class="qq" data-f="${esc(it.file)}">${esc(it.question || '(未记录)')}</span></td>
+      <td>${esc(it.agent || '—')}</td>
+      <td class="mono">${it.chars == null ? '—' : it.chars}</td>
+      <td class="mono">${it.elapsed == null ? '—' : it.elapsed.toFixed(1) + 's'}</td>
+      <td class="mono">${it.evidence == null ? '—' : it.evidence}</td>
+      <td class="mono">${it.warnings ? '<span class="warn">' + it.warnings + '</span>' : '0'}</td>
+    </tr>`).join('') || '<tr><td colspan="8" class="err">这一天还没有提问记录</td></tr>';
+  tb.querySelectorAll('.qq').forEach(el => el.onclick = () => showDetail(el.dataset.f));
+}
+
+function showDetail(file) {
+  const it = ITEMS.find(x => x.file === file);
+  if (!it) return;
+  const d = $('#detail');
+  d.style.display = '';
+  d.innerHTML = `
+    <h3>${esc(it.question || '')}</h3>
+    <div class="meta">
+      <span>账号：${esc(it.account || '—')}</span>
+      <span>官：${esc(it.agent || '—')}</span>
+      <span>时间：${esc(it.time)}</span>
+      <span>耗时：${it.elapsed == null ? '—' : it.elapsed.toFixed(1) + 's'}</span>
+      <span>字数：${it.chars == null ? '—' : it.chars}</span>
+      <span>证据：${it.evidence == null ? '—' : it.evidence + ' 段'}</span>
+      <span>收口：${esc(it.closed || '—')}</span>
+      <span>qid：<span class="mono">${esc(it.qid || '')}</span></span>
+    </div>
+    <div class="answer" id="detailAns">加载中…</div>
+    <details><summary>完整日志原文</summary><pre id="rawlog">加载中…</pre></details>`;
+  const ans = d.querySelector('#detailAns');
+  const pre = d.querySelector('#rawlog');
+  fetch('/api/admin/log?day=' + DAY + '&file=' + encodeURIComponent(file))
+    .then(r => r.json())
+    .then(j => {
+      ans.textContent = j.answer || '（此题日志未记回答全文——旧日志或生成中断）';
+      pre.textContent = j.text || '（无内容）';
+    })
+    .catch(() => { ans.textContent = '（加载失败）'; pre.textContent = '（加载失败）'; });
+}
+
+async function loadAccounts() {
+  const r = await fetch('/api/admin/accounts');
+  const j = await r.json();
+  const tb = $('#arows');
+  const list = (j.items || []);
+  tb.innerHTML = list.map(a => `
+    <tr>
+      <td class="mono">${esc(a.phone)}</td>
+      <td><span class="qq" data-p="${esc(a.phone)}" data-n="${esc(a.name)}" style="cursor:pointer;color:var(--blue)">${esc(a.name)}</span></td>
+      <td class="dim">${esc(a.created || '')}</td>
+      <td class="dim">${esc(a.last_seen || '')}</td>
+      <td class="kids">${(a.kids || []).map(k => esc((k.name || '未填') + '｜' + (k.grade || '?') + '｜' + (k.district || '?'))).join('；') || '（还没建档案）'}</td>
+    </tr>`).join('') || '<tr><td colspan="5" class="err">还没有账号登录过</td></tr>';
+  // 点账号名 → 切回问题流并按该账号过滤（跨天看：改日期再看）
+  tb.querySelectorAll('.qq').forEach(el => el.onclick = () => {
+    $('#filter').value = el.dataset.p;
+    switchTab('Q');
+  });
+}
+
+function switchTab(which) {
+  const q = which === 'Q';
+  $('#tabQ').classList.toggle('on', q);
+  $('#tabA').classList.toggle('on', !q);
+  $('#viewQ').style.display = q ? '' : 'none';
+  $('#viewA').style.display = q ? 'none' : '';
+  if (!q) loadAccounts();
+}
+
+$('#tabQ').onclick = () => switchTab('Q');
+$('#tabA').onclick = () => switchTab('A');
+$('#refresh').onclick = () => { switchTab($('#tabA').classList.contains('on') ? 'A' : 'Q'); };
+$('#filter').oninput = () => renderQ();
+$('#day').onchange = () => loadSummary();
+
+(function init() {
+  const t = today8();
+  $('#day').value = t.slice(0,4) + '-' + t.slice(4,6) + '-' + t.slice(6,8);
+  loadSummary().catch(() => { $('#count').textContent = '加载失败（管理台仅限本机访问）'; });
+})();
+</script>
+</body>
+</html>

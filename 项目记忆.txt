@@ -172,6 +172,8 @@
       桥接默认 vector 与 UI 对齐；canary 探针（/health 的 vector_ok）；
       向量故障（分数全 -1）→ degraded，不返回字面匹配段，生成侧按「无资料」作答；
       宽召回 100 → 按文件配额（保底 1 段/文件 + 0.7 分数门槛）→ final_k=8；
+      2026-11-25：final_k 按题型取值（政策事实题 final_k_policy=12，其余 8），
+      补足只取 ≥最高分×pad_score_ratio(0.6) 的段；整节扩展继承原分块 score；
       E-06 账本 + evidence_pool 可按 chunk_id 回捞；
       覆盖判定主体匹配剥学段前缀 + 学科词表 + 文件名匹配（修「高中语文→高中」反向）；
       最终段选取：每文件 ≤final_per_doc_cap，0 分段（整节补全）排在有向量分的段后面
@@ -666,7 +668,7 @@ doc/企微问答知识库.xlsx  394 条阿留/e生涯实测问答（字数基准
 
 ====================================================================
 九、2026-11-24 年级改为锚点派生（ADR-0030）
-====================================================================
+=================================================================================================================================
 - 问题：`grade` 是填写时快照，年份每次按当前年份重算 → 一年不更新档案高考年份
   晚一年（2036 变 2037），且 1—8 月比 9 月升级的学年边界早 +1，每年错 8 个月；
   两种都静默，且「距今 N 年」只由年级决定，输出自洽、看不出错。
@@ -703,3 +705,165 @@ doc/企微问答知识库.xlsx  394 条阿留/e生涯实测问答（字数基准
   ValueError，含 JSON 截断）记 E-12 并沿用旧配置；从没成功过则照常抛错，
   不拿空配置静默跑。仍不缓存正常路径，改配置继续热生效。
 - 回归：实测「正常读 → 写坏 → 复用旧配置 → 清缓存后抛错」，原文件逐字节还原。
+=======
+十二、2026-11-23 内网分享周（feat/lan-share）：安全门+轻账号+管理台+看门狗+
+    学科规划 20 题+聚合代理备用+联网兜底（ADR-0028/0029；SPEC .scratch/lan-share/）
+====================================================================
+- 背景拍板：本周把两官（高中选科=admission、学科规划=learning）发同事内网测试
+  （周四冻结、周五发链接）；三轮对齐 SPEC 与票 01-07 在 .scratch/lan-share/。
+- 票01 安全门：do_GET 静态白名单 _STATIC_FILES（/, /index.html, /app.js, /admin），
+  白名单外一律 404（原整仓可 GET——config.json 带密钥可被直接下载）；
+  config 新增 app.host（默认 127.0.0.1，分享机 0.0.0.0+横幅印内网地址）。
+- 票02 轻账号（ADR-0028）：app.share_pin 为总开关（空=单人模式现状不变）；
+  X-QC-Token 鉴权（豁免 health/login/静态/本机 admin）；tokens.json 落盘重启
+  不掉线；每账号档案 data/accounts/<手机号>/profile.json（治共享单槽互相覆盖）；
+  登录自助建号（400/403/200）；每题日志「账号：」归因行；前端登录页+
+  档案跟账号走（qc_synced_acc 按账号标记）。
+- 票03 管理台：/admin 仅本机（_local_admin 回环+免令牌）；adminview.py 宽容解析
+  单题日志；C-04/G-15 回答全文入日志（ensure_ascii=True 防 U+2028 截断）。
+- 票04 看门狗：watchdog.py 30s 双探活（probe_app/probe_bridge 纯函数，
+  vector_ok 口径同 bridge_status）；弹窗+响铃+恢复消警+WARMUP 3 轮宽限；
+  restart_all.bat 一键杀残+重启（杀端口只杀 LISTENING）；start_all 随起看门狗。
+- 票05 学科规划 20 题：首轮 15 题 B 档（先问后答设计）+5 题 C 档三类根因：
+  ①制度词抢占让路段（语数外=必考科目+学习行为词→learning；选考科目不进让路段）
+  ②learning manifest 词表 64→87（词表正身在 manifest，config routing.agents 是
+  死数据）；talent 删「培养」③段级挑证 files 模式挑空兜底按分数补（Q5 证据 0→8）。
+  路由回归 40/40 零回归；复测 5/5 归位。
+- 代码审查修复（eaa4090）：P0 浏览器流式 fetch 不带令牌（authHeaders() 统一，
+  账号模式必 401 的雷——验收脚本自带令牌测不出）；密钥卫生（.scratch 入
+  .gitignore）；store 并发读写重试+唯一 tmp 名；口令爆破节流。
+- 聚合代理备用（2026-11-23 拍板）：llm.fallback → 本机 api-key-lb（127.0.0.1:4577，
+  sensenova 池 9 key 轮询）+sensenova-6.8-flash；thinking 只认 enabled（不配会
+  继承主段 disabled 直接 400）；file_select/pick 钉智谱不随备切换（12s 超时对
+  思考模型会挑空）；主挂全链真测 15.8s/694 字接住。代理由桌面 start.bat 单独
+  启动（不在 start_all 链路）。
+- 票07 联网兜底层（ADR-0029）：Tavily 只读适配；双信号触发=E-05 none+文件挑选
+  LLM 明确挑 0 份（两段式下 files 模式覆盖恒 skipped、E-05 none 几乎绝迹，
+  llm_zero 才是诚实的「本地未覆盖」；「挑选 1-2 份」=部分相关不触发）；
+  web 结果并入证据继续编号+来源分级（官方域名白名单打标）；prompt web 分支
+  （首句明示网络来源/官方优先/年份先核对/冲突两口径都摆）；失败 W-02 不阻塞
+  主链路；回退 web_search.enabled=false。验证四题全过（覆盖题零误触发）。
+- 来源三档修订（2026-11-24，ADR-0029 追加小节）：域名判定只认点边界
+  （host==rule 或 endswith("."+rule)，hostname 取法自动去端口/userinfo），
+  修 fakeedu.cn 被判官方的漏洞；新增 content_farm_domains → official /
+  unofficial / unknown 三档，prompt 口径同步；official_first（模板恒关）
+  先搜官方域再放开全网；timeout 15→10；official_domains 写 [] 表示无官方域。
+- 联网加固（2026-11-24，ADR-0029 加固小节）：web_cfg 非 dict 回落空表
+  （config 写错不再 500）；空正文丢弃 + 截 max_results + 单条裁 1200 字；
+  拒绝重定向（防 Authorization 随 302 外发）；域名规则归一化 URL/星号写法；
+  URL 入口校验 + 前端 href esc；删 provider 键；空手不再打 W-01（server 记 W-02）。
+- chunk 级类型标注（2026-11-24，计划 .trae/documents/chunk-type-类型标注计划.md）：
+  入库时 ContextualChunker.run() 按正则写 chunk_types（数据/定义/依据/其他，
+  多值、纯规则、只看正文不拼卡片头）；注意实际加载的是 D:\项目\问答机器人\
+  kotaemon\libs（editable 映射），改本仓 libs 不生效；桥接 item 透出
+  chunk_types；应用侧 rag.py _ensure_types 按「问句 NEED_CUES 需要 + 证据缺失」
+  从候选池补 ≤2 段，trace T-03（计划写 T-01，与意图分类撞码，已改），
+  开关 rag.type_backfill（live true/模板 false）；
+  必须 upload_kotaemon.py --force 重建索引，否则旧 chunk 无标签。
+  顺手修 make_example.py 递归清空所有 api_key（原漏洞：rag.pick.api_key
+  会带进 config.example.json）。
+  M4 实施追加四条坑（2026-11-24 实测）：
+  ①入库卡死（11-24 下午 ingest-one/xuanke 那一轮）真因=theflow 残留缓存锁：
+  锁在 THEFLOW_TEMP_PATH/cache（ktem_app_data\theflow\cache），而
+  clear_stale_flow_lock 清的是 default_theflow_path()/cache（.theflow\cache）
+  ——两个目录不同，清错地方。症状：卡在「Got 0 page thumbnails」后 CPU 2-3%
+  空转永不返回。已改用 temp_path()/cache 清锁；手工清法=删该 diskcache 里的
+  __lock__ 键。
+  ②两份 libs 分叉确认：upload_kotaemon.py 的 sys.path.insert(0, 本仓 libs)
+  把 editable 映射（问答机器人那份）顶到后面——入库进程实际用**本仓**
+  rag/kotaemon/libs 的 contextual.py，与桥接运行时用的问答机器人那份相反。
+  chunk_types 打标已两边同步；今后改切分逻辑必须双改并 py_compile。
+  ③llama_index 节点 metadata 只收 str/int/float/None：chunk_types 存 list
+  会在建节点时抛 ValueError（M0 的「list 支持」只在 docstore 落盘层成立）。
+  改存逗号分隔串，桥接 _chunk_types() split 还原。
+  ④隔夜那次卡死与①不是一回事：ingest-xuanke2 18:07 启动，18:21:50 机器进
+  Modern Standby（Kernel-Power 506），08:58:06 才退出（507）；日志最后一行
+  停在「Removing old 08-156_正确做法.md」，09:03 进程被收。启动时已清锁，
+  症状也不是①的「Got 0 page thumbnails」空转，是休眠打断在 Removing old；
+  恢复后是否另有 I/O 死锁日志分不清。入库时禁止休眠，中断后用 --from 续跑。
+- chunk 级类型标注收尾（2026-11-25）：
+  ①全量重标完成：选科 179/179、职业 94/94、规划 12/12，0 错误；全库 4889/4898
+    chunk 带标签。余 9 个属已从语料删除的旧文件「集成电路-07-院校梯队与产业集群」
+    ——docstore 有 chunk 但 Source 无行、不在 manifest，检索不可见，属孤儿数据。
+  ②切碎修复：contextual._sections 要求标题数 ≥2；单标题长文件（多为「参考来源
+    清单」长表）没有整节原文，512 切分把 21 级档位表切成 4 段（253—507 字）。
+    给 28 份「单标题 + >1000 字」的选科文件在 H1 与正文间补一行 `## 标题`
+    （只加标题、不改正文；备份 .scratch/table-fix/backup/），重入后 05-051
+    生成 1,042 字整节原文（完整 21 级表），检索命中即整表返回。
+  ③upload_kotaemon.py 续跑增强：`--from <文件名>`（按脚本排序从该文件起重入，
+    隐含 --force；隔夜休眠中断后靠它续跑）与 `--only` 支持逗号分隔多文件
+    （改一批源文件后只重入这些，不必 28 次重载管线）。
+  ④整节扩展丢分修复（问答机器人 libs/pipelines.py）：_expand_sections 重建
+    RetrievedDocument 时补 score=doc.score——此前恒为 0，按分数排序会被排到最后，
+    等于「整节补全」反而选不中。注意两份 libs 分叉（见上）：桥接用问答机器人
+    那份，入库进程用本仓 rag/kotaemon/libs；本次改的是桥接用的那份。
+  ⑤证据预算按题型（2026-11-25，ADR-0012 口径扩展）：rag.final_k_policy=12
+    （命中 POLICY_WORDS 的政策事实题），其余 final_k=8；挑证不足时按分数补足，
+    但只取 ≥ 最高分 × rag.pick.pad_score_ratio（0.6）的段，避免放宽后塞低相关段。
+    挑证提示词加「政策事实题五类覆盖」要求（模式/计分赋分/时间门槛/专业要求/
+    组合策略），明示整表/整节档位是硬数字来源、不许因太细跳过。同题实测：
+    8 段 868 字 → 12 段 1,171 字，21 级 A/B 比例与 88/73 门槛被念出（引用整节）。
+  ⑥遗留：桥接 is_section 对整节扩展仍为 False（不认 is_section_expansion，仅显示）；
+    「750 分/每门 150」仍缺——04-032 总分拆解不在 12 份文件短名单（文件级初筛漏选）；
+    挑证模型（glm-4-flash）只挑 2 条、其余靠分数补足，模型自由裁量偏弱。
+  ⑦实体缺口联网（2026-11-25，票07 的机器可判扩展）：问题点名「某校/某专业」
+    （院校后缀 ≥4 字、××专业；剥掉「哪所/想报/目标是」类前缀），而本次证据里
+    没有该名称 → 定向联网（查询=实体名+选考科目要求+北京，official_first），
+    结果按三档来源并入证据、W-01 记 trigger=entity-gap；搜不到才 W-02 明说。
+    子开关 web_search.on_entity_gap（live true/模板 false，make_example 恒关）。
+    与 answerable=no 的区别：后者=整题不可答，前者=整题可答但点名对象不在库。
+    实测「北京工业大学计算机专业」→ 4 条官方（bjut.edu.cn），回答首句声明
+    「本地资料没有覆盖点名的院校专业」并给出「物理+化学双选」+ 原文链接；
+    「北京交通大学 人工智能专业」同触发；普通政策题（无实体）不误触发。
+    prompt.py 的网络来源说明按 trigger 区分措辞（点名对象 vs 整个问题）。
+    提交：b91e6a2（触发+开关+文档）、978a781（修 hunk 回放丢 extra 的
+    TypeError，W-01 触发时才能正常拼提示词）；answer-no（整题不可答）触发
+    代码仍在工作区未提交（模板已带开关位、live true）。
+- answerable 答案级联网收尾（2026-11-25，另一会话，ADR-0029 修订段）：
+  颗粒度从文件级升到答案级（「有相关文件」≠「文件里有答案」，问「××是什么」
+  挑中沾边文件但无答案段时不联网的老缝）。挑证 prompt 第 5 条让模型同次输出
+  answerable=full/partial/no + missing（零额外调用）；只有 no 触发
+  （web_trig=answer-no，子开关 web_search.on_answer_no，live true/模板 false
+  ——make_example 模板默认关本次补上）；partial 不触发（多数题证据只覆盖部分
+  是常态）；规则序挑证无该字段不触发（旧模型兼容=回归底线）。E-08 trace/
+  日志带「可答性=…（缺：…）」。离线单测 6/6（.scratch/lan-share/test_answerable.py）。
+  在线验收题「中外合作办学是什么」（库内大概率无据，一题两验：五步骨架+
+  answer-no 联网）待测。提交注意：rag.py 主体与 E-08 已被 c99c46c 收编；
+  server.py 的 W-01 answer-no 触发行与 entity-gap 尾部在同一块交织，留在
+  工作区等下次提交自然收编（分享包 8777 已是完整版，不影响交付）。
+- L4「是什么」五步通版（2026-11-25，三份竞品 1v1 案例拆解融合）：
+  泡泡夏（现象类）「不是 A 而是 B」定性五步 / 小崔（概念类）克拉申式出处定义+
+  条件清单+禁忌对照 / 禾+（政策类）「是指」法定义+分类对比表+数字锚+暗维度。
+  融合关键洞察：三骨架是同一条流程的三种写法——题型判断不进流程层，
+  退化为每步的句式选择（政策=是指/概念=是+出处/现象=不是而是；拿不准按政策类）。
+  落地 config intent.types.L4.strategy 六条引导（判断+定性/展开/对号入座/
+  该注意的/结尾动作/篇幅软引导）+rules 证据纪律一条；走策略模式（正文小节
+  自拟不死结构）；rec 变体（推荐清单题）仍走固定模板不吃五步。验收四题待测
+  （3+3 是什么/中外合作办学是什么/上课坐不住是什么/自然拼读是什么）。
+- 10.5k 提示词线终结论（2026-11-25，三轮实验 k105/k107/k108/k111，用户要求实测放开）：
+  ①10.5k 对问诊流名存实亡——现状配置（8/12/8）日常就是 17—19k（改索引前
+  13—14k），那条线是 v9 标准流的经验教训，问诊流（剧本+档案+证据）从上线
+  起就不在线内；此前所有「≈8k」估算都是拿标准流口径算问诊流，全错。
+  ②17—23k 未见劣化（最高 22.8k 有答案形态）：无数字串档、无堆砌、答案
+  700—1400 字正常；样本约 30 题，口径是「未见劣化」不是「证明无害」。
+  ③数字质量与长度零相关：Q12（48.3/1173 语料里有）在 17.2k 与 21.7k 两臂
+  同样答不出——瓶颈是数字段进没进池（检索侧 backlog），不是提示词长度。
+  ④口径修正：10.5k 硬门改写为「问诊流 20k 观察线」（C-01 日志每题有实长，
+  超 20k 题次监控即可）；20 段配置不上 live。实长读法：问诊流在 C-01 行
+  （剥掉行首 [qid] 后第一个 4—6 位数），标准流在 P-07 行——注意问诊流不打
+  P-07（盲区：P-07 只在标准流 build_messages 后打）。
+  ⑤评测基修正：D:/项目/261106/高中选科问题.txt Q10/Q16 档位数字原写
+  86/71/56/41（与相邻差 3 分、21 级不自洽），已改官方原表 88/73/58/43——
+  此前回归拿错误数字当锚会把答对的模型误判为答错。
+- 前端档案完善引导 + blank 崩溃修复（2026-11-25）：
+  ①新账号登录后必弹「完善档案」引导（sessionStorage qc_just_logged_in 标记）；
+  「稍后填」后横幅常驻+每次提问 toast，档案有年级即消失（profileReady/
+  updateNudge/showProfileNudge，renderKidChip 挂钩）。②根因修复：另一会话在
+  updatePlaceholder 把 const blank 声明进了 else 块，块外 t+=blank 抛
+  ReferenceError——boot 当场崩断（预设/消息/档案页/弹窗全不渲染，表面还能聊）。
+  node --check 查不出作用域错误、qc_profile_check 不跑 boot 也查不出——
+  改前端必须真开页面看。DOM 桩复现三场景 .scratch/lan-share/nudge-repro.js。
+- 待办（周四）：ADR/项目记忆随 docs 提交；合 main（stash-pop 归还那边 WIP）；
+  career/path/talent/abroad 四官 manifest 关（general 留兜底）；主仓 config 四同步
+  （host=0.0.0.0/share_pin/聚合代理/web_search）；同事指引替换占位（链接+口令）。
+  周五：浏览器人工全流程复验（登录→提问→收答——P0 修复真机验证）+发链接。

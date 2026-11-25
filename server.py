@@ -40,16 +40,27 @@ from layers.dispatch import route_agent
 from layers.intake import consult
 from layers.intake.conditions import checklist_from_model, condition_mode
 from layers.intake.intent import ask_next, detect_intent, intent_postcheck, set_length_policy
-from core import refcheck
+from core import accounts, adminview, refcheck
+from core import websearch
 from layers.intake.slots import _apply_conflict, ask_conflict, judge_slots, plan_clarify
 from layers import occupation
 from layers.rag import (DISCLAIMER_TEXT, answer_hint, cached_evidence, disclaimer_for,
-                        put_evidence, rag_search, rerank, validity_gate)
+                        open_bridge, put_evidence, rag_search, rerank, validity_gate)
 
 LOG = qclog.get("app")
 refcheck.LOG = LOG  # 后验模块只订阅同一个 logger，不自己建
 
 _LINK_CITE_RE = re.compile(r"\[(\d{1,2})\]")
+
+# 静态白名单（lan-share 01）：URL → 仓库内文件。整仓可下载是内网分享的泄密洞
+# （/config.json 带密钥、/server.py、logs、data 全都 GET 得到），发链接前必须收紧。
+# 新增静态页（如 /admin）在此登记；漏登记最多打不开页面，白名单漏放不会泄仓库。
+_STATIC_FILES = {
+    "/": "index.html",
+    "/index.html": "index.html",
+    "/app.js": "app.js",
+    "/admin": "admin.html",
+}
 
 
 def append_official_links(text, evidence):
@@ -94,7 +105,7 @@ def bridge_status(cfg):
 
         u = urlparse(rag["url"])
         health = "%s://%s/health" % (u.scheme or "http", u.netloc)
-        with urllib.request.urlopen(health, timeout=2) as r:
+        with open_bridge(health, timeout=2) as r:
             data = json.loads(r.read().decode("utf-8", "ignore"))
         if data.get("ok"):
             # vector_ok 是桥接启动 canary 的结果：False = 向量支路空手，
@@ -127,8 +138,8 @@ def kb_files_status(cfg):
             from urllib.parse import urlparse
 
             u = urlparse(rag["url"])
-            with urllib.request.urlopen("%s://%s/health" % (u.scheme or "http", u.netloc),
-                                         timeout=2) as r:
+            with open_bridge("%s://%s/health" % (u.scheme or "http", u.netloc),
+                             timeout=2) as r:
                 docs = (json.loads(r.read().decode("utf-8", "ignore")) or {}).get("docs")
         except Exception:
             docs = None
@@ -137,6 +148,33 @@ def kb_files_status(cfg):
         LOG.warning("[health] kb_files 一致性报警：清单 %d 行 vs 桥接索引 %d 份——"
                     "语料入库后需重跑 tools/build_kb_files.py 再同步桥接", rows, docs)
     return {"rows": rows, "bridge_docs": docs, "consistent": consistent}
+
+
+# 实体缺口检测（2026-11-25）：问题点名「某校/某专业」，本次证据里又没出现该名称
+# ——机器可判的缺口，触发定向联网（官方域优先），而不是让家长自己去查。
+# 只认带院校后缀的全名（≥4 字）与「××专业」；「哪所大学」「一所大学」这类
+# 泛称先剥掉。词表外的实体宁可多搜一次，也不漏。
+_ENTITY_SCHOOL = re.compile(r"[\u4e00-\u9fa5A-Za-z]{2,12}(?:大学|学院|中学|附中|学校)")
+_ENTITY_MAJOR = re.compile(r"([\u4e00-\u9fa5]{2,10})专业")
+_ENTITY_NOISE = re.compile(
+    r"^(?:孩子|我家|他家|小孩|想报|报考|考上|考进|目标是|目标|哪所|一所|这所|那所|某所|什么|哪个|哪家|的|是|去|读|进|上|在|到|问|想|要|报)+")
+
+
+def _entity_gap(question, evidence):
+    """返回问题点名、但本次证据里没有出现的院校/专业名（可能为空）。"""
+    q = str(question or "")
+    ents = set()
+    for m in _ENTITY_SCHOOL.finditer(q):
+        name = _ENTITY_NOISE.sub("", m.group(0))
+        if len(name) >= 4:
+            ents.add(name)
+    for m in _ENTITY_MAJOR.finditer(q):
+        name = _ENTITY_NOISE.sub("", m.group(1))
+        if len(name) >= 2:
+            ents.add(name + "专业")
+    hay = "\n".join((e.get("file_name") or "") + "\n" + (e.get("content") or "")
+                    for e in evidence or [])
+    return sorted(x for x in ents if x not in hay)
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -199,12 +237,51 @@ class Handler(BaseHTTPRequestHandler):
         except (BrokenPipeError, ConnectionResetError):
             raise
 
+    # --- 轻账号闸门（lan-share 02）
+    AUTH_EXEMPT = ("/api/health", "/api/auth/login")
+
+    def _check_auth(self, path, cfg):
+        """share_pin 配置了才启用：豁免口之外的 /api/* 一律要令牌（X-QC-Token 头）。
+
+        未配置 → 账号系统整体关闭，行为与单人本地模式完全一致（回退=清口令）。
+        静态白名单页不需要令牌——登录页本身要先能打开。通过后 qc_phone 记住
+        当前请求归属的账号，供档案槽与日志归因用。
+        """
+        self.qc_phone = None
+        if not accounts.auth_enabled(cfg):
+            return True
+        if path in self.AUTH_EXEMPT or not path.startswith("/api/"):
+            return True
+        # 管理台只开给本机（lan-share 03）：能摸到 127.0.0.1 的就是这台机器的主人，
+        # 让老板在自己电脑上还要给自己输令牌没有意义；接口层另有 _local_admin 二次校验。
+        if path.startswith("/api/admin/") and self._local_admin():
+            return True
+        phone = accounts.check_token(self.headers.get("X-QC-Token"))
+        if not phone:
+            self._json({"error": "unauthorized", "message": "请先登录"}, 401)
+            return False
+        self.qc_phone = phone
+        return True
+
+    def _log_account(self, rid):
+        """每题日志头部记一行账号（lan-share 02）：归因是谁在问。"""
+        if not getattr(self, "qc_phone", None):
+            return
+        rec = accounts.account(self.qc_phone) or {}
+        LOG.info("[%s] 账号：%s（%s）", rid, rec.get("name") or "-", self.qc_phone)
+
+    def _local_admin(self):
+        """管理台只认本机回环请求（lan-share 03）：同事机器一律 404。"""
+        return (self.client_address[0] in ("127.0.0.1", "::1", "::ffff:127.0.0.1"))
+
     # --- GET
     def do_GET(self):
         qclog.unbind()          # 线程是复用的，先摘掉上一问，免得上一条问题的日志串过来
         path = self.path.split("?")[0]
+        cfg = load_config()
+        if not self._check_auth(path, cfg):
+            return
         if path == "/api/health":
-            cfg = load_config()
             return self._json({
                 "ok": True,
                 "llm": {
@@ -220,16 +297,48 @@ class Handler(BaseHTTPRequestHandler):
                         "kb_files": kb_files_status(cfg)},
                 "occupation": occupation.status(),
                 "app": cfg.get("app", {}),
+                # 前端据此决定要不要弹登录页（lan-share 02）
+                "auth": accounts.auth_enabled(cfg),
                 "mode": "real" if (llm_ready(cfg) or cfg["rag"].get("enabled")) else "mock",
             })
         if path == "/api/profile":
-            prof = read_json(PROFILE_PATH, {"activeId": None, "children": [], "sessions": []})
+            # 账号模式下档案跟账号走（lan-share 02）：每人一个服务器槽，治共享单槽互相覆盖。
+            if self.qc_phone:
+                accounts.touch(self.qc_phone)
+                prof = accounts.read_profile(self.qc_phone)
+            else:
+                prof = read_json(PROFILE_PATH, {"activeId": None, "children": [], "sessions": []})
             # 只改返回视图：按锚点把年级推到当前学年，落盘的仍是填写时的年级。
             # 前端据此显示「四年级」并可原样回存，回存时锚点会被重新校到当前学年。
             for k in (prof.get("children") or []):
                 if isinstance(k, dict):
                     k["grade"] = current_grade(k)
             return self._json(prof)
+        if path == "/api/admin/summary":
+            # 管理台 · 按天问题流（lan-share 03）。本机之外一律 404，不做鉴权提示。
+            if not self._local_admin():
+                return self._json({"error": "not found"}, 404)
+            from urllib.parse import parse_qs, urlparse
+            day = (parse_qs(urlparse(self.path).query).get("day") or [adminview.today()])[0]
+            if not re.fullmatch(r"\d{8}", str(day)):
+                day = adminview.today()
+            return self._json({"day": day, "items": adminview.day_summary(day)})
+        if path == "/api/admin/log":
+            if not self._local_admin():
+                return self._json({"error": "not found"}, 404)
+            from urllib.parse import parse_qs, urlparse
+            qs = parse_qs(urlparse(self.path).query)
+            day = (qs.get("day") or [adminview.today()])[0]
+            fname = (qs.get("file") or [""])[0]
+            raw = adminview.read_log(day, fname)
+            # 列表不再带全文，详情在这里一并给出解析后的回答（同一次读盘）
+            return self._json({"text": raw, "answer": adminview.extract_answer(raw)}) \
+                if raw is not None else self._json({"error": "not found"}, 404)
+        if path == "/api/admin/accounts":
+            # 管理台 · 账号视角（lan-share 03）：账号表 + 每账号档案摘要
+            if not self._local_admin():
+                return self._json({"error": "not found"}, 404)
+            return self._json({"items": adminview.accounts_view()})
         if path == "/api/sessions":
             return self._json(read_json(SESSION_PATH, {}))
         if path.startswith("/api/career/cards"):
@@ -248,12 +357,11 @@ class Handler(BaseHTTPRequestHandler):
                 "cards": occupation.cards(cid or None, limit, layer),
                 "status": occupation.status(),
             })
-        if path in ("/", "/index.html"):
-            return self._file(os.path.join(ROOT, "index.html"))
-        safe = path.lstrip("/").replace("\\", "/")
-        if ".." in safe:
-            return self._json({"error": "bad path"}, 400)
-        return self._file(os.path.join(ROOT, safe))
+        if path in _STATIC_FILES:
+            return self._file(os.path.join(ROOT, _STATIC_FILES[path]))
+        # 白名单之外一律 404（lan-share 01）：API 路由都在上面，能走到这里的
+        # 只剩「想按路径读仓库文件」的请求——config.json/server.py/logs/data 全部拒绝。
+        return self._json({"error": "not found"}, 404)
 
     def _chat_consult(self, cfg, rid, data, question, agent, child_for_prompt, slots,
                       evidence, coverage, gate, kind, note, t_gen):
@@ -336,6 +444,11 @@ class Handler(BaseHTTPRequestHandler):
             LOG.info("[%s] C-02 问诊轮完成 | 首字=%s | 耗时=%.1fs | 输出=%d字 | 收口=%s",
                      rid, ("%.1fs" % first_at) if first_at else "-",
                      time.time() - t_gen, len(text), "是" if closed else "否")
+            # C-04 回答全文（lan-share 03）：测试台要展示家长实际收到的原话，
+            # 原日志只记字数。JSON 转义压成单行，多行文本不打散日志行结构。
+            # ensure_ascii=True：U+2028/2029 这类行分隔符也要转义，否则
+            # splitlines 会把这一行切成多段、管理台全文截断（code-review P3）。
+            LOG.info("[%s] C-04 回答全文｜%s", rid, json.dumps("".join(out), ensure_ascii=True))
             consult.postcheck(rid, text, ask_round + 1, closed)
         except (BrokenPipeError, ConnectionResetError):
             LOG.warning("[%s] G-11 客户端断开，问诊轮中断 | 已输出=%d字", rid,
@@ -351,9 +464,26 @@ class Handler(BaseHTTPRequestHandler):
         # 是纯函数拿不到 cfg，随每次请求热注入；缺 length_policy 段时回落环境变量版语义。
         set_length_policy(cfg)
 
+        # 轻账号闸门（lan-share 02）：登录口豁免，其余 /api/* 过门
+        if not self._check_auth(path, cfg):
+            return
+
+        if path == "/api/auth/login":
+            data = self._body()
+            ok, res = accounts.login(data.get("phone"), data.get("name"),
+                                     data.get("pin"), cfg)
+            if not ok:
+                LOG.warning("[auth] 登录失败：%s（%s）", res.get("error"),
+                            str(data.get("phone") or "")[:15])
+                return self._json(res, int(res.get("code") or 400))
+            LOG.info("[auth] 登录：%s（%s）", res.get("name"), res.get("phone"))
+            return self._json(res)
+
         if path == "/api/profile":
             data = self._body()
-            prev = read_json(PROFILE_PATH, {})
+            # 学年锚点：只信上一次落盘的年级 + 它的锚点，不采信前端回存的 grade_since
+            prev = (accounts.read_profile(self.qc_phone) if self.qc_phone
+                    else read_json(PROFILE_PATH, {})) or {}
             old_by_id = {c.get("id"): c for c in (prev.get("children") or [])
                          if isinstance(c, dict) and c.get("id")}
             for c in (data.get("children") or []):
@@ -363,7 +493,12 @@ class Handler(BaseHTTPRequestHandler):
                     it = c.get("intention")
                     if isinstance(it, dict) and it.get("country"):
                         it["country"] = norm_region(it["country"])
-            write_json(PROFILE_PATH, data)
+            if self.qc_phone:
+                # 账号模式：写进本人档案槽（lan-share 02），不再碰共享单槽
+                accounts.write_profile(self.qc_phone, data)
+                accounts.touch(self.qc_phone)
+            else:
+                write_json(PROFILE_PATH, data)
             return self._json({"ok": True})
 
         if path == "/api/session/save":
@@ -412,6 +547,7 @@ class Handler(BaseHTTPRequestHandler):
             profile = data.get("profile") or read_json(PROFILE_PATH, {})
             child = with_current_grade(active_child(profile))
             LOG.info("[%s] ─────── 新问题：%s", rid, question)
+            self._log_account(rid)
             if not child:
                 LOG.warning("[%s] 拦截：未建立孩子档案", rid)
                 return self._json({"error": "no_child", "message": "请先在「档案」中建立孩子信息，再来咨询。"}, 400)
@@ -590,14 +726,27 @@ class Handler(BaseHTTPRequestHandler):
             # E-08 挑证（R2）：mode=model 模型挑证 / mode=rule 规则序（回退或 B 组对照口径）
             if coverage.get("pick"):
                 p = coverage.get("pick") or {}
-                trace.append({"code": "E-08", "text": "证据挑选：%s模式挑 %d 段（%s）%s" % (
+                # 可答性（答案级联网触发，2026-11-25）：挑证模型对「候选能不能
+                # 直接回答问题」的独立判断，与挑几段分开——E-08 账本里如实可见
+                _ans = {"full": "可答", "partial": "部分可答", "no": "不可答"}.get(
+                    p.get("answerable") or "")
+                _ans_note = ("｜可答性=%s" % _ans + (
+                    "（缺：%s）" % p.get("ans_missing")
+                    if p.get("answerable") != "full" and p.get("ans_missing") else "")) if _ans else ""
+                trace.append({"code": "E-08", "text": "证据挑选：%s模式挑 %d 段（%s）%s%s" % (
                     "模型" if p.get("mode") == "model" else "规则序",
                     p.get("n") or 0, p.get("reason") or "-",
-                    "；类目兜底 %d 处" % len(p.get("category_fallback") or []) if p.get("category_fallback") else "")})
-                LOG.info("[%s] E-08 挑证 | mode=%s | 挑=%d 段 | spread=%s | 分数补足=%d | 兜底1=%d 处",
+                    "；类目兜底 %d 处" % len(p.get("category_fallback") or []) if p.get("category_fallback") else "",
+                    _ans_note)})
+                LOG.info("[%s] E-08 挑证 | mode=%s | 挑=%d 段 | spread=%s | 分数补足=%d | 兜底1=%d 处 | 可答性=%s | 缺=%s",
                          rid, p.get("mode"), p.get("n") or 0,
                          json.dumps(p.get("spread") or {}, ensure_ascii=False),
-                         p.get("backfill") or 0, len(p.get("category_fallback") or []))
+                         p.get("backfill") or 0, len(p.get("category_fallback") or []),
+                         p.get("answerable") or "-", p.get("ans_missing") or "-")
+            # T-03 类型补位（chunk-types 计划 M3）：只有 rag 侧真触发了才有这个键；
+            # 「池中无可补段」也算触发——补不到也要留账，便于复盘是没标签还是没候选。
+            if coverage.get("type_backfill"):
+                trace.append({"code": "T-03", "text": "类型补位：%s" % coverage["type_backfill"]})
             # E-09 核心页补位命中（R4 兜底 2）：core_boost 补位单独记账，不混入自然召回
             if ret.get("core_added"):
                 core_hits = sum(1 for e in (evidence or [])
@@ -656,6 +805,95 @@ class Handler(BaseHTTPRequestHandler):
             LOG.info("[%s] V-03 时效 | 状态=%s | 目标年份=%s | 资料年份=%s | %s",
                      rid, gate.get("status"), gate.get("target") or "-",
                      gate.get("years") or "-", gate_text)
+
+            # W-01 联网检索兜底（lan-share 票07，2026-11-23 拍板）：只在两种
+            # 机器可判定的缺口触发——本地未覆盖（E-05 none）或年份超出（V-03
+            # blocked）。结果并入证据列表继续编号、带网络来源标注、官方域名
+            # 优先；失败/空按原「无资料」路径走（W-02），绝不阻塞主链路。
+            # 不给模型「觉得资料不准就联网」的自由裁量——本地人工口径的
+            # 权威性优先（Q10 档位漂移的教训：网页数字没经过人工校准）。
+            web_trig = None
+            web_query = question
+            # 「本地未覆盖」的机器可判信号（票07 + 2026-11-25 答案级扩展）：
+            # ①E-05 none：短名单空回落全量检索后的覆盖判定 / 非 files 路径挑空；
+            # ②文件挑选 LLM 明确挑 0 份（llm_mode=fallback 且 reason 以
+            #   「挑选 0 份」开头）——LLM 看过短名单后断定无一相关，是两段式
+            #   世界里诚实的「没覆盖」（2026-11-23 实测：空调加氟/注册资本类
+            #   外星题即此归因）。「挑选 1-2 份不足」=KB 部分相关（Q5 分龄表），
+            #   基础设施失败（模型未配置/非 JSON）不是覆盖信号——均不触发；
+            # ③答案级（2026-11-25 拍板：颗粒度从文件级升到答案级）：文件挑选
+            #   挑到文件只说明话题沾边，不代表文件里有答案（问「××是什么」、
+            #   资料只有条文）。挑证模型看过全部候选段后断定没有任何内容能
+            #   支撑答案（answerable=no）→ 触发。只有模式挑证的判断才算数
+            #   （规则序没有这个判断）；子开关 web_search.on_answer_no 控制，
+            #   关闭时回到两信号旧行为（回归底线）。files 模式挑空被按分数
+            #   强制补足的（Q5 过严）也如实带上 no——弹药是兜底给的，联网补的
+            #   才是真答案。
+            fp = coverage.get("file_select") or {}
+            llm_zero = (fp.get("llm_mode") == "fallback"
+                        and str(fp.get("reason") or "").startswith("挑选 0 份"))
+            pk = coverage.get("pick") or {}
+            ans_no = (pk.get("mode") == "model" and pk.get("answerable") == "no")
+            if coverage.get("status") == "none" or llm_zero:
+                web_trig = "kb-none"
+            elif ans_no and (cfg.get("web_search") or {}).get("on_answer_no"):
+                web_trig = "answer-no"
+            elif gate.get("status") == "blocked":
+                web_trig = "stale"
+            elif (cfg.get("web_search") or {}).get("on_entity_gap"):
+                # ④实体缺口（2026-11-25）：问题点名了某校/某专业，本次证据里
+                #   没有该名称——本地库不覆盖这个对象。这不是「整题没料」，
+                #   但对家长就是「问到了却没有答案」，所以定向搜官方域补证
+                #    （查询带上实体名+选考科目要求），搜不到才按 W-02 明说。
+                miss = _entity_gap(question, evidence)
+                if miss:
+                    web_trig = "entity-gap"
+                    web_query = "%s 选考科目要求 北京" % " ".join(miss[:2])
+            if web_trig and websearch.enabled(cfg):
+                web_res = websearch.search(web_query, cfg, rid)
+                if web_res:
+                    base = len(evidence or [])
+                    # 三档来源（2026-11-24）：官方 / 已知非官方平台 / 未标注。
+                    # 只影响标注与提示词口径，不改变证据本身的编号与引用方式。
+                    cred = {"official": "网络来源（官方）",
+                            "unofficial": "网络来源（非官方平台）",
+                            "unknown": "网络来源（公开资料）"}
+                    for i, r in enumerate(web_res, 1):
+                        tier = r.get("tier") or ("official" if r.get("official") else "unknown")
+                        evidence.append({
+                            "id": base + i,
+                            "title": r["title"],
+                            "content": r["content"],
+                            "source": "web:%s" % r["domain"],
+                            "org": r["domain"],
+                            "credibility": cred.get(tier, cred["unknown"]),
+                            "tier": tier,
+                            "year": "",
+                            "score": None,
+                            "web": True,
+                            "links": [{"url": r["url"], "no": r["domain"], "title": r["title"]}],
+                        })
+                    coverage = dict(coverage or {})
+                    coverage["web"] = {
+                        "trigger": web_trig, "n": len(web_res),
+                        "official": sum(1 for r in web_res if r.get("tier") == "official"),
+                        "unofficial": sum(1 for r in web_res
+                                          if r.get("tier") == "unofficial"),
+                        "unknown": sum(1 for r in web_res
+                                       if (r.get("tier") or "unknown") == "unknown"),
+                    }
+                    # llm_zero 路径进来时状态还是 skipped（files 模式），一并迁到 web
+                    if coverage.get("status") in ("none", "skipped"):
+                        coverage["status"] = "web"
+                    trace.append({"code": "W-01", "text": "联网检索补充 %d 条（官方 %d / 非官方 %d）｜触发=%s" % (
+                        len(web_res), coverage["web"]["official"],
+                        coverage["web"]["unofficial"], web_trig)})
+                    # 证据缓存要带上 web 段：追问轮复用同一 qid 的证据列表
+                    put_evidence(qid, evidence, ev_src, coverage, pool)
+                else:
+                    trace.append({"code": "W-02", "text": "联网检索失败/空手，按原路径作答（触发=%s）" % web_trig})
+                    LOG.warning("[%s] W-02 联网检索空手（触发=%s），保持覆盖=%s", rid, web_trig,
+                                 coverage.get("status"))
 
             kind = disclaimer_for(question, agent)
             trace.append({"code": "D-05", "text": "免责分级：%s" % {"MEDICAL": "健康类（转介 + 观察阈值）", "POLICY": "政策类（来源 + 启用年份）", "GENERAL": "一般建议"}[kind]})
@@ -1016,7 +1254,7 @@ class Handler(BaseHTTPRequestHandler):
                             "第一句必须写明「按档案的 %s 算」。" % (v, v))
             answer_mode = (data.get("answer_mode") or "").strip() or None
             agents = load_experts(cfg=cfg)
-            agent = next((a for a in agents if a["id"] == agent_id), agents[-1])
+            agent = next((a for a in agents if a["id"] == agent_id), agents[-1] if agents else {})
             if consult.consult_on(cfg, agent):
                 # 问诊官：不走类型骨架，剧本 + 对话历史直接驱动这一轮
                 return self._chat_consult(cfg, rid, data, question, agent, child_for_prompt,
@@ -1084,7 +1322,8 @@ class Handler(BaseHTTPRequestHandler):
                 # 带着不存在的编码留在页面上。没有依据就直说没有。
                 # 数字白名单的合法补充源：档案原文 + 时间轴（「2028 年高考」是
                 # 系统按年级算出来的，不在 profile.json 里，漏了会被 G-14 误报）
-                _hay = json.dumps(child_for_prompt or {}, ensure_ascii=False) + child_brief(child_for_prompt or {})
+                _hay = (json.dumps(child_for_prompt or {}, ensure_ascii=False)
+                        + child_brief(child_for_prompt or {}))
                 _r = refcheck.report(rid, "".join(out_text), evidence,
                                      career=(agent.get("id") == "career"), extra=_hay)
                 fix = refcheck.correction(rid, _r, evidence)
@@ -1101,6 +1340,10 @@ class Handler(BaseHTTPRequestHandler):
                 LOG.info("[%s] G-10 生成完成 | 首字=%s | 总耗时=%.1fs | 输出=%d字",
                          rid, ("%.1fs" % first_at[0]) if first_at[0] else "-",
                          time.time() - t_gen, out_chars[0])
+                # G-15 回答全文（lan-share 03）：同问诊流 C-04——测试台展示用，
+                # 含官方链接尾巴与更正段，家长看到什么这里记什么（ensure_ascii
+                # 同 C-04：行分隔符转义保单行）。
+                LOG.info("[%s] G-15 回答全文｜%s", rid, json.dumps("".join(out_text), ensure_ascii=True))
                 intent_postcheck(rid, intent, "".join(out_text), mode=answer_mode)
             except (BrokenPipeError, ConnectionResetError):
                 LOG.warning("[%s] G-11 客户端断开，生成中断 | 已输出=%d字 | %.1fs",
@@ -1120,7 +1363,7 @@ class Handler(BaseHTTPRequestHandler):
             profile = data.get("profile") or read_json(PROFILE_PATH, {})
             child = with_current_grade(active_child(profile))
             agents = load_experts(cfg=cfg)
-            agent = next((a for a in agents if a["id"] == agent_id), agents[-1])
+            agent = next((a for a in agents if a["id"] == agent_id), agents[-1] if agents else {})
             # 问诊官的报告（ADR-0022）：整场对话 → 剧本九板块 Markdown 详版；
             # 旧会话没带 messages 时照旧走 JSON 报告，兼容两代报告并存
             if consult.consult_on(cfg, agent) and data.get("messages"):
@@ -1182,11 +1425,24 @@ def main():
     port = int(cfg.get("app", {}).get("port", 8777))
     if len(sys.argv) > 1 and sys.argv[1].isdigit():
         port = int(sys.argv[1])
+    # lan-share 01：host 默认只听本机；内网分享期间 config 设 0.0.0.0（所有网卡可访问）
+    host = str(cfg.get("app", {}).get("host") or "127.0.0.1")
     url = "http://127.0.0.1:%d/" % port
+    lan_url = None
+    if host == "0.0.0.0":
+        # 同事用的地址是这台机器的内网 IP：探出默认路由网卡直接印在横幅上，
+        # 免得现场 ipconfig 找（connect 不发包，只为让系统选一张网卡）
+        try:
+            with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as _s:
+                _s.settimeout(0.5)
+                _s.connect(("10.255.255.255", 1))
+                lan_url = "http://%s:%d/" % (_s.getsockname()[0], port)
+        except OSError:
+            lan_url = None
     server = None
     for i in range(3):
         try:
-            server = LocalServer(("127.0.0.1", port), Handler)
+            server = LocalServer((host, port), Handler)
             break
         except OSError:
             # 端口上真有人听着 → 已经在跑了，别再起第二个。
@@ -1205,6 +1461,8 @@ def main():
     print("=" * 52)
     print("  启程 · 学业规划助手（本地体验版）")
     print("  地址：%s" % url)
+    if lan_url:
+        print("  内网：%s（发给同事测试用这个）" % lan_url)
     print("  模型：%s" % ("已接入 " + cfg["llm"]["model"] if llm_ready(cfg) else "未配置 → 模拟模式"))
     st = bridge_status(cfg)
     print("  RAG ：%s" % (("桥接" + st + " " + cfg["rag"]["url"]) if st else "未配置 → 模拟检索"))

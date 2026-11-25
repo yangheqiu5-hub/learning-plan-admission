@@ -4,7 +4,9 @@
     "name": "启程",
     "subtitle": "学业规划助手",
     "port": 8777,
-    "watermark": "启程 · 内部体验版 · 请勿外传"
+    "watermark": "启程 · 内部体验版 · 请勿外传",
+    "host": "127.0.0.1",
+    "share_pin": ""
   },
   "llm": {
     "enabled": false,
@@ -13,10 +15,12 @@
     "model": "spark-x2.6",
     "fallback": {
       "enabled": true,
-      "base_url": "https://open.bigmodel.cn/api/paas/v4",
+      "base_url": "http://127.0.0.1:4577/v1",
       "api_key": "",
-      "model": "glm-4-flash",
-      "timeout": 90
+      "model": "sensenova-6.8-flash",
+      "timeout": 120,
+      "thinking": "enabled",
+      "_note": "聚合 LLM 代理（api-key-lb，127.0.0.1:4577，sensenova 池 9 key 轮询）：主模型挂了顶上。thinking 只认 enabled（disabled 会 400）；api_key 为占位（代理覆盖）。代理由桌面 start.bat 单独启动，不在 start_all 链路里。2026-11-23 拍板接入。"
     },
     "temperature": 0.4,
     "max_tokens": 4000,
@@ -52,6 +56,8 @@
     "final_per_doc_cap": 3,
     "per_doc_cap": 3,
     "final_k": 8,
+    "final_k_policy": 12,
+    "type_backfill": false,
     "timeout": 60,
     "retrieval_mode_by_agent": {
       "admission": "hybrid",
@@ -72,11 +78,14 @@
     "pick": {
       "enabled": false,
       "mode": "model",
+      "pad_score_ratio": 0.6,
       "model": "glm-4-flash",
       "temperature": 0,
       "timeout": 12,
       "max_tokens": 700,
-      "_note": "R2 应用侧模型挑证（v9 §5+v9.1）：仅分类召回响应（admission/career+category_recall 开）激活，候选整池送挑证（coverage 之前，不做段级删除）；失败/超时/JSON 失败回退规则序（类目交错 C4:P2:D1:I1+分数序），coverage.pick_mode 记 model/rule；mode=rule 直接走规则序（B 组对照口径，不发起模型调用）；base_url/api_key 未配时回落 llm.fallback 同源；追问轮不挑证（沿用 rerank 规则序）。"
+      "_note": "R2 应用侧模型挑证（v9 §5+v9.1）：仅分类召回响应（admission/career+category_recall 开）激活，候选整池送挑证（coverage 之前，不做段级删除）；失败/超时/JSON 失败回退规则序（类目交错 C4:P2:D1:I1+分数序），coverage.pick_mode 记 model/rule；mode=rule 直接走规则序（B 组对照口径，不发起模型调用）；base_url/api_key 未配时回落 llm.fallback 同源；追问轮不挑证（沿用 rerank 规则序）。",
+      "base_url": "https://open.bigmodel.cn/api/paas/v4",
+      "api_key": ""
     },
     "evidence": {
       "digest_k": 0,
@@ -96,7 +105,9 @@
         "max_tokens": 700,
         "top_files": 10,
         "min_files": 6,
-        "_note": "两段式第二段（2026-11-23 拍板）：规则短名单（第一段，layers/file_catalog.py）→ LLM 精挑 min_files~top_files 份；失败/超时/非 JSON/不足 → 发全短名单兜底（不回退全范围）；核心页并入去重。模型配置经 _pick_llm_cfg 回落 llm.fallback。llm.enabled=false 即纯规则模式（exp/spec-file-catalog 验证口径）"
+        "_note": "两段式第二段（2026-11-23 拍板）：规则短名单（第一段，layers/file_catalog.py）→ LLM 精挑 min_files~top_files 份；失败/超时/非 JSON/不足 → 发全短名单兜底（不回退全范围）；核心页并入去重。模型配置经 _pick_llm_cfg 回落 llm.fallback。llm.enabled=false 即纯规则模式（exp/spec-file-catalog 验证口径）",
+        "base_url": "https://open.bigmodel.cn/api/paas/v4",
+        "api_key": ""
       },
       "_note": "F2 文件级检索两段式（spec D2 + .scratch/kb-file-recall/issues/05）：enabled 时 admission/career 首轮先挑文件再在文件内取段，与 category_recall/core_boost 互斥；短名单空/零命中回退 v9 分类召回（只重试一次）；追问轮不启用"
     }
@@ -171,7 +182,30 @@
           "自驱力",
           "自主学习",
           "主动性",
-          "学习兴趣"
+          "学习兴趣",
+          "语文",
+          "数学",
+          "英语",
+          "外语",
+          "素养",
+          "应试",
+          "数感",
+          "空间感",
+          "逻辑推理",
+          "建模",
+          "新课标",
+          "KOM",
+          "磨耳朵",
+          "听力先行",
+          "分级书",
+          "分级读物",
+          "蓝思",
+          "桥梁书",
+          "章节书",
+          "沉默期",
+          "克拉申",
+          "习得",
+          "启蒙"
         ],
         "slots": [
           {
@@ -296,7 +330,6 @@
           "奥数",
           "艺术",
           "体育",
-          "培养",
           "考级",
           "集训",
           "科技特长",
@@ -979,7 +1012,8 @@
           "参数精确：年龄、价格、级别给具体区间或量级",
           "有更优或互补的替代品时主动带出，并说明适用差异",
           "分龄建议写成「如果孩子 X 岁→选 Y，因为 Z」的句式",
-          "「下一步可以问」一横一纵各一问：横向——与本题相关的其他概念或话题；纵向——就正文里某个点往深处挖。两问都写成家长能直接发送的原句，不受「问出来要能推进下一步决策」的约束"
+          "「下一步可以问」一横一纵各一问：横向——与本题相关的其他概念或话题；纵向——就正文里某个点往深处挖。两问都写成家长能直接发送的原句，不受「问出来要能推进下一步决策」的约束",
+          "数字和事实只能来自【参考资料】区，资料里没有的数字一律不写，宁可不写也不编"
         ],
         "min_chars": 300,
         "max_chars": 440,
@@ -1051,8 +1085,12 @@
           "不许用「视情况而定」「因机构而异」当答案，给区间或量级；确实没有可靠来源就直接说没有"
         ],
         "strategy": [
-          "先答家长问的那个东西本身：定义或事实结论、关键参数（年龄/价格/级别/时长）带区间；问什么先答什么，答完再补相关延伸",
-          "参数、档位、对比、时间点这类并列信息分条或上表格，不写成散文段落"
+          "先在心里判断这道题问的是哪一类，不展示判断过程：现象类（问孩子某个表现是什么原因）、概念类（问一个概念/方法/理论本身）、政策类（问政策/制度/通道/规则）。判断只用来挑开场句式：政策类用「××是指……」；概念类用「××是……」，有出处的带「由××提出」；现象类用「这不是（家长最容易以为的原因），而是（真实原因）」。拿不准按政策类开场。问什么先答什么：第一段一句话给定义或事实结论，带上最关键的一个参数（年龄/价格/级别/时长），参数给具体区间不给模糊表述",
+          "展开一层，说清它怎么运作或分几块：有类别就分类说，有关键数字就给数字，能跟家长已知的东西对比就对比（如比同类低一档）；参数、档位、对比、时间点这类并列信息分条或上表格，不写成散文；维度特别多的可上一张小表格；概念类可配一个生活比喻",
+          "对号入座，说清跟您家什么关系：结合档案和对话里的孩子情况；情况分几种的给「若 X 则 A、若 Y 则 B」帮家长自查；家长在对话里提过的例子（朋友家孩子、自家成绩）必须接住，用数字对照回应",
+          "该注意的只挑 1-2 个最关键的：谈孩子的发展先说这个年龄正不常见，再说家长不要说什么话；谈方法说清什么时候才能开始、什么情况不适合；谈政策说别跟什么混淆，再给一个家长没问但重要的影响因素。资料里没有依据的整步跳过，不要硬编",
+          "结尾落到现在能做的第一件事，并邀请家长补充孩子情况（年级、科目水平、老师反馈）好继续往下排；政策类在结尾补一句「以当年官方公布为准」",
+          "篇幅跟着材料走：五步是思考顺序不是篇幅指标——普通概念/现象题 300-500 字讲完，政策类信息多的题可到 600-800 字；资料够就长、不够就短，不许为凑篇幅硬写，也不许砍掉资料里有的关键信息"
         ],
         "no_length_cap": true
       },
@@ -1319,5 +1357,34 @@
       "history_max": 30,
       "_note": "对话式问诊试点（ADR-0022）：列在 agents 里的专家走剧本驱动多轮问诊——跳过类型判定与表单，问什么/何时收口由 plugins/<id>/playbook.md（热加载）在 chat 侧决定；聊天回复全走简版口径，九板块详版经 /api/report 单独生成。manifest 的 consult.enabled 需同时为 true（双开关）。max_rounds=问诊轮次封顶（到达后系统注入强制收口），wrap_from=开始注入收口提示的轮次，history_max=送入模型的对话历史上限（条）。回退：把 agents 清空或 manifest 置 false 即回老流程，不改代码。"
     }
+  },
+  "web_search": {
+    "enabled": false,
+    "api_key": "",
+    "max_results": 4,
+    "timeout": 10,
+    "official_domains": [
+      "gov.cn",
+      "bjeea.cn",
+      "moe.gov.cn",
+      "edu.cn"
+    ],
+    "official_first": false,
+    "content_farm_domains": [
+      "zhihu.com",
+      "baike.baidu.com",
+      "baijiahao.baidu.com",
+      "sohu.com",
+      "163.com",
+      "sina.com.cn",
+      "weibo.com",
+      "xiaohongshu.com",
+      "douyin.com",
+      "bilibili.com",
+      "toutiao.com"
+    ],
+    "_note": "联网检索兜底层（lan-share 票07，2026-11-23 拍板；2026-11-24 修订）：只在 E-05 none（本地未覆盖）或 V-03 blocked（年份超出）触发——机器可判定缺口，不给模型自由裁量。结果并入证据列表继续编号，来源分三档标注：官方（official_domains，相等或真子域，*.gov.cn 与 gov.cn 等价）/ 非官方平台（content_farm_domains，只作线索，不作政策依据）/ 未标注（公开资料，仅参考）；official_domains 显式写 [] 表示没有官方域，不再回落默认。official_first=true 时先限定官方域搜一次（该段超时压到 6 秒），空手再放开全网；模板恒关。失败/空按原无资料路径（W-02）不阻塞主链路。回退：enabled=false 全关 / official_first=false 回到单次全网检索。API key 与 llm 同级敏感，永不进模板。",
+    "on_answer_no": false,
+    "on_entity_gap": false
   }
 }
