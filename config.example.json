@@ -56,6 +56,8 @@
     "final_per_doc_cap": 3,
     "per_doc_cap": 3,
     "final_k": 8,
+    "final_k_policy": 12,
+    "type_backfill": false,
     "timeout": 60,
     "retrieval_mode_by_agent": {
       "admission": "hybrid",
@@ -76,13 +78,14 @@
     "pick": {
       "enabled": false,
       "mode": "model",
+      "pad_score_ratio": 0.6,
       "model": "glm-4-flash",
       "temperature": 0,
       "timeout": 12,
       "max_tokens": 700,
       "_note": "R2 应用侧模型挑证（v9 §5+v9.1）：仅分类召回响应（admission/career+category_recall 开）激活，候选整池送挑证（coverage 之前，不做段级删除）；失败/超时/JSON 失败回退规则序（类目交错 C4:P2:D1:I1+分数序），coverage.pick_mode 记 model/rule；mode=rule 直接走规则序（B 组对照口径，不发起模型调用）；base_url/api_key 未配时回落 llm.fallback 同源；追问轮不挑证（沿用 rerank 规则序）。",
       "base_url": "https://open.bigmodel.cn/api/paas/v4",
-      "api_key": "cc8b5d2bc8cb42208d9e96f22107070d.KEAbBDDnxZ3XIO8k"
+      "api_key": ""
     },
     "evidence": {
       "digest_k": 0,
@@ -104,7 +107,7 @@
         "min_files": 6,
         "_note": "两段式第二段（2026-11-23 拍板）：规则短名单（第一段，layers/file_catalog.py）→ LLM 精挑 min_files~top_files 份；失败/超时/非 JSON/不足 → 发全短名单兜底（不回退全范围）；核心页并入去重。模型配置经 _pick_llm_cfg 回落 llm.fallback。llm.enabled=false 即纯规则模式（exp/spec-file-catalog 验证口径）",
         "base_url": "https://open.bigmodel.cn/api/paas/v4",
-        "api_key": "cc8b5d2bc8cb42208d9e96f22107070d.KEAbBDDnxZ3XIO8k"
+        "api_key": ""
       },
       "_note": "F2 文件级检索两段式（spec D2 + .scratch/kb-file-recall/issues/05）：enabled 时 admission/career 首轮先挑文件再在文件内取段，与 category_recall/core_boost 互斥；短名单空/零命中回退 v9 分类召回（只重试一次）；追问轮不启用"
     }

@@ -676,14 +676,27 @@ class Handler(BaseHTTPRequestHandler):
             # E-08 挑证（R2）：mode=model 模型挑证 / mode=rule 规则序（回退或 B 组对照口径）
             if coverage.get("pick"):
                 p = coverage.get("pick") or {}
-                trace.append({"code": "E-08", "text": "证据挑选：%s模式挑 %d 段（%s）%s" % (
+                # 可答性（答案级联网触发，2026-11-25）：挑证模型对「候选能不能
+                # 直接回答问题」的独立判断，与挑几段分开——E-08 账本里如实可见
+                _ans = {"full": "可答", "partial": "部分可答", "no": "不可答"}.get(
+                    p.get("answerable") or "")
+                _ans_note = ("｜可答性=%s" % _ans + (
+                    "（缺：%s）" % p.get("ans_missing")
+                    if p.get("answerable") != "full" and p.get("ans_missing") else "")) if _ans else ""
+                trace.append({"code": "E-08", "text": "证据挑选：%s模式挑 %d 段（%s）%s%s" % (
                     "模型" if p.get("mode") == "model" else "规则序",
                     p.get("n") or 0, p.get("reason") or "-",
-                    "；类目兜底 %d 处" % len(p.get("category_fallback") or []) if p.get("category_fallback") else "")})
-                LOG.info("[%s] E-08 挑证 | mode=%s | 挑=%d 段 | spread=%s | 分数补足=%d | 兜底1=%d 处",
+                    "；类目兜底 %d 处" % len(p.get("category_fallback") or []) if p.get("category_fallback") else "",
+                    _ans_note)})
+                LOG.info("[%s] E-08 挑证 | mode=%s | 挑=%d 段 | spread=%s | 分数补足=%d | 兜底1=%d 处 | 可答性=%s | 缺=%s",
                          rid, p.get("mode"), p.get("n") or 0,
                          json.dumps(p.get("spread") or {}, ensure_ascii=False),
-                         p.get("backfill") or 0, len(p.get("category_fallback") or []))
+                         p.get("backfill") or 0, len(p.get("category_fallback") or []),
+                         p.get("answerable") or "-", p.get("ans_missing") or "-")
+            # T-03 类型补位（chunk-types 计划 M3）：只有 rag 侧真触发了才有这个键；
+            # 「池中无可补段」也算触发——补不到也要留账，便于复盘是没标签还是没候选。
+            if coverage.get("type_backfill"):
+                trace.append({"code": "T-03", "text": "类型补位：%s" % coverage["type_backfill"]})
             # E-09 核心页补位命中（R4 兜底 2）：core_boost 补位单独记账，不混入自然召回
             if ret.get("core_added"):
                 core_hits = sum(1 for e in (evidence or [])

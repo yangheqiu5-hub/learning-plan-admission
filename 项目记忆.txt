@@ -172,6 +172,8 @@
       桥接默认 vector 与 UI 对齐；canary 探针（/health 的 vector_ok）；
       向量故障（分数全 -1）→ degraded，不返回字面匹配段，生成侧按「无资料」作答；
       宽召回 100 → 按文件配额（保底 1 段/文件 + 0.7 分数门槛）→ final_k=8；
+      2026-11-25：final_k 按题型取值（政策事实题 final_k_policy=12，其余 8），
+      补足只取 ≥最高分×pad_score_ratio(0.6) 的段；整节扩展继承原分块 score；
       E-06 账本 + evidence_pool 可按 chunk_id 回捞；
       覆盖判定主体匹配剥学段前缀 + 学科词表 + 文件名匹配（修「高中语文→高中」反向）；
       最终段选取：每文件 ≤final_per_doc_cap，0 分段（整节补全）排在有向量分的段后面
@@ -699,6 +701,69 @@ doc/企微问答知识库.xlsx  394 条阿留/e生涯实测问答（字数基准
   web 结果并入证据继续编号+来源分级（官方域名白名单打标）；prompt web 分支
   （首句明示网络来源/官方优先/年份先核对/冲突两口径都摆）；失败 W-02 不阻塞
   主链路；回退 web_search.enabled=false。验证四题全过（覆盖题零误触发）。
+- 来源三档修订（2026-11-24，ADR-0029 追加小节）：域名判定只认点边界
+  （host==rule 或 endswith("."+rule)，hostname 取法自动去端口/userinfo），
+  修 fakeedu.cn 被判官方的漏洞；新增 content_farm_domains → official /
+  unofficial / unknown 三档，prompt 口径同步；official_first（模板恒关）
+  先搜官方域再放开全网；timeout 15→10；official_domains 写 [] 表示无官方域。
+- 联网加固（2026-11-24，ADR-0029 加固小节）：web_cfg 非 dict 回落空表
+  （config 写错不再 500）；空正文丢弃 + 截 max_results + 单条裁 1200 字；
+  拒绝重定向（防 Authorization 随 302 外发）；域名规则归一化 URL/星号写法；
+  URL 入口校验 + 前端 href esc；删 provider 键；空手不再打 W-01（server 记 W-02）。
+- chunk 级类型标注（2026-11-24，计划 .trae/documents/chunk-type-类型标注计划.md）：
+  入库时 ContextualChunker.run() 按正则写 chunk_types（数据/定义/依据/其他，
+  多值、纯规则、只看正文不拼卡片头）；注意实际加载的是 D:\项目\问答机器人\
+  kotaemon\libs（editable 映射），改本仓 libs 不生效；桥接 item 透出
+  chunk_types；应用侧 rag.py _ensure_types 按「问句 NEED_CUES 需要 + 证据缺失」
+  从候选池补 ≤2 段，trace T-03（计划写 T-01，与意图分类撞码，已改），
+  开关 rag.type_backfill（live true/模板 false）；
+  必须 upload_kotaemon.py --force 重建索引，否则旧 chunk 无标签。
+  顺手修 make_example.py 递归清空所有 api_key（原漏洞：rag.pick.api_key
+  会带进 config.example.json）。
+  M4 实施追加四条坑（2026-11-24 实测）：
+  ①入库卡死（11-24 下午 ingest-one/xuanke 那一轮）真因=theflow 残留缓存锁：
+  锁在 THEFLOW_TEMP_PATH/cache（ktem_app_data\theflow\cache），而
+  clear_stale_flow_lock 清的是 default_theflow_path()/cache（.theflow\cache）
+  ——两个目录不同，清错地方。症状：卡在「Got 0 page thumbnails」后 CPU 2-3%
+  空转永不返回。已改用 temp_path()/cache 清锁；手工清法=删该 diskcache 里的
+  __lock__ 键。
+  ②两份 libs 分叉确认：upload_kotaemon.py 的 sys.path.insert(0, 本仓 libs)
+  把 editable 映射（问答机器人那份）顶到后面——入库进程实际用**本仓**
+  rag/kotaemon/libs 的 contextual.py，与桥接运行时用的问答机器人那份相反。
+  chunk_types 打标已两边同步；今后改切分逻辑必须双改并 py_compile。
+  ③llama_index 节点 metadata 只收 str/int/float/None：chunk_types 存 list
+  会在建节点时抛 ValueError（M0 的「list 支持」只在 docstore 落盘层成立）。
+  改存逗号分隔串，桥接 _chunk_types() split 还原。
+  ④隔夜那次卡死与①不是一回事：ingest-xuanke2 18:07 启动，18:21:50 机器进
+  Modern Standby（Kernel-Power 506），08:58:06 才退出（507）；日志最后一行
+  停在「Removing old 08-156_正确做法.md」，09:03 进程被收。启动时已清锁，
+  症状也不是①的「Got 0 page thumbnails」空转，是休眠打断在 Removing old；
+  恢复后是否另有 I/O 死锁日志分不清。入库时禁止休眠，中断后用 --from 续跑。
+- chunk 级类型标注收尾（2026-11-25）：
+  ①全量重标完成：选科 179/179、职业 94/94、规划 12/12，0 错误；全库 4889/4898
+    chunk 带标签。余 9 个属已从语料删除的旧文件「集成电路-07-院校梯队与产业集群」
+    ——docstore 有 chunk 但 Source 无行、不在 manifest，检索不可见，属孤儿数据。
+  ②切碎修复：contextual._sections 要求标题数 ≥2；单标题长文件（多为「参考来源
+    清单」长表）没有整节原文，512 切分把 21 级档位表切成 4 段（253—507 字）。
+    给 28 份「单标题 + >1000 字」的选科文件在 H1 与正文间补一行 `## 标题`
+    （只加标题、不改正文；备份 .scratch/table-fix/backup/），重入后 05-051
+    生成 1,042 字整节原文（完整 21 级表），检索命中即整表返回。
+  ③upload_kotaemon.py 续跑增强：`--from <文件名>`（按脚本排序从该文件起重入，
+    隐含 --force；隔夜休眠中断后靠它续跑）与 `--only` 支持逗号分隔多文件
+    （改一批源文件后只重入这些，不必 28 次重载管线）。
+  ④整节扩展丢分修复（问答机器人 libs/pipelines.py）：_expand_sections 重建
+    RetrievedDocument 时补 score=doc.score——此前恒为 0，按分数排序会被排到最后，
+    等于「整节补全」反而选不中。注意两份 libs 分叉（见上）：桥接用问答机器人
+    那份，入库进程用本仓 rag/kotaemon/libs；本次改的是桥接用的那份。
+  ⑤证据预算按题型（2026-11-25，ADR-0012 口径扩展）：rag.final_k_policy=12
+    （命中 POLICY_WORDS 的政策事实题），其余 final_k=8；挑证不足时按分数补足，
+    但只取 ≥ 最高分 × rag.pick.pad_score_ratio（0.6）的段，避免放宽后塞低相关段。
+    挑证提示词加「政策事实题五类覆盖」要求（模式/计分赋分/时间门槛/专业要求/
+    组合策略），明示整表/整节档位是硬数字来源、不许因太细跳过。同题实测：
+    8 段 868 字 → 12 段 1,171 字，21 级 A/B 比例与 88/73 门槛被念出（引用整节）。
+  ⑥遗留：桥接 is_section 对整节扩展仍为 False（不认 is_section_expansion，仅显示）；
+    「750 分/每门 150」仍缺——04-032 总分拆解不在 12 份文件短名单（文件级初筛漏选）；
+    挑证模型（glm-4-flash）只挑 2 条、其余靠分数补足，模型自由裁量偏弱。
 - 待办（周四）：ADR/项目记忆随 docs 提交；合 main（stash-pop 归还那边 WIP）；
   career/path/talent/abroad 四官 manifest 关（general 留兜底）；主仓 config 四同步
   （host=0.0.0.0/share_pin/聚合代理/web_search）；同事指引替换占位（链接+口令）。

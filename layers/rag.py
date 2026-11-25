@@ -166,13 +166,18 @@ def normalize_items(items, field_map, limit=8, keep_category=False):
                                  or g("source") or ""),
                 "section_title": str(it.get(field_map.get("section_title") or "section_title") or ""),
                 "is_section": bool(it.get("is_section")),
+                # chunk 级类型标签（chunk-types 计划）：桥接返回列表，兼容旧索引
+                # 缺键与串格式；归一化丢了它，M3 的 _ensure_types 就永远判定「缺失」
+                "chunk_types": (it.get("chunk_types")
+                                if isinstance(it.get("chunk_types"), list)
+                                else [t for t in str(it.get("chunk_types") or "").split(",") if t]),
             })
             # 分类召回路径把桥接的 category 透传给挑证（R2）；其余路径不带该键，
             # 归一化结果与现状一致（回归底线）
             if keep_category and it.get("category") is not None:
                 out[-1]["category"] = str(it["category"])
         else:
-            out.append({"id": i + 1, "title": "片段 %d" % (i + 1), "content": clip_sentence(it, 1200), "source": "", "year": "", "publish_date": "", "org": "", "doc_no": "", "credibility": "", "links": [], "score": None, "rrf_score": None, "retrieval_source": "", "subject_match": None, "chunk_id": "", "file_name": "", "section_title": "", "is_section": False})
+            out.append({"id": i + 1, "title": "片段 %d" % (i + 1), "content": clip_sentence(it, 1200), "source": "", "year": "", "publish_date": "", "org": "", "doc_no": "", "credibility": "", "links": [], "score": None, "rrf_score": None, "retrieval_source": "", "subject_match": None, "chunk_id": "", "file_name": "", "section_title": "", "is_section": False, "chunk_types": []})
     return out
 
 
@@ -259,6 +264,89 @@ def _ev_key(it):
         return "c:" + cid
     return "t:%s|%s" % (it.get("file_name") or it.get("source") or "",
                         str(it.get("content") or "")[:60])
+
+
+# 问句需要什么类型的证据（chunk-types 计划 M3）：只认机器可判的说法，不猜意图。
+# 命中即认为该题需要这一类；证据里没有同类片段时才去候选池补，最多 2 段。
+NEED_CUES = {
+    "数据": ("怎么算", "多少分", "几分", "档位", "赋分", "换算", "比例"),
+    "定义": ("是什么", "定义", "区别", "哪种", "模式", "含义"),
+    "依据": ("依据", "政策", "文件", "规定", "通知", "官方"),
+}
+
+
+def _needed_types(question):
+    q = str(question or "")
+    return {t for t, cues in NEED_CUES.items() if any(c in q for c in cues)}
+
+
+def _ensure_types(question, evidence, pool, rag, rid="-", coverage=None):
+    """按「问句需要 + 证据缺失」补 1—2 段同类型片段（chunk-types 计划 M3）。
+
+    触发条件是机器可判定的：问句命中 NEED_CUES、且 evidence 里没有任何同
+    chunk_types 的片段。补位只从本次候选池取，按分数降序、不重复；补满
+    final_k 后在分数更低时替换最低分段。开关 rag.type_backfill 关闭时原样
+    返回（模板默认关）。这是「提高概率」不是保证：类别判错只可能多补一段，
+    不会顶掉比它分高的证据。
+
+    触发结果写回 coverage["type_backfill"]（一句可展示的账），server.py 据此
+    在 /api/prepare 的 trace 里追加 T-03 行；没触发就一个键都不多。
+    """
+    if not (rag or {}).get("type_backfill"):
+        return evidence
+    need = _needed_types(question)
+    if not need:
+        return evidence
+    have = set()
+    for it in evidence or []:
+        have.update(it.get("chunk_types") or [])
+    missing = need - have
+    if not missing:
+        return evidence
+    seen = {_ev_key(it) for it in evidence or []}
+    picked = []
+    for it in sorted(pool or [], key=lambda x: -float(x.get("score") or 0)):
+        if _ev_key(it) in seen:
+            continue
+        if not (set(it.get("chunk_types") or []) & missing):
+            continue
+        marked = dict(it)
+        marked["type_backfill"] = True
+        picked.append(marked)
+        seen.add(_ev_key(it))
+        if len(picked) >= 2:
+            break
+    if not picked:
+        note = "需要=%s 缺失=%s 池中无可补段" % ("/".join(sorted(need)), "/".join(sorted(missing)))
+        if isinstance(coverage, dict):
+            coverage["type_backfill"] = note
+        LOG.info("[%s] [rag] T-03 类型补位 | %s", rid or "-", note)
+        return evidence
+    before = len(evidence or [])
+    limit = max(1, int(rag.get("final_k") or 6))
+    out = list(evidence or [])
+    room = max(0, limit - len(out))
+    added = 0
+    take = picked[:room]
+    out.extend(take)
+    added += len(take)
+    for add in picked[room:]:
+        cand = [i for i, it in enumerate(out) if not it.get("type_backfill")]
+        if not cand:
+            break
+        idx = min(cand, key=lambda i: float(out[i].get("score") or 0))
+        if float(out[idx].get("score") or 0) < float(add.get("score") or 0):
+            out[idx] = add
+            added += 1
+    for i, it in enumerate(out, start=1):
+        it["id"] = i
+    # 补=实际插入段数：满额且候选分数低于现有证据时是 0——「想补」不等于「补进去了」。
+    note = "需要=%s 缺失=%s 补=%d 段（证据 %d→%d）" % (
+        "/".join(sorted(need)), "/".join(sorted(missing)), added, before, len(out))
+    if isinstance(coverage, dict):
+        coverage["type_backfill"] = note
+    LOG.info("[%s] [rag] T-03 类型补位 | %s", rid or "-", note)
+    return out
 
 
 def rerank(pool, ranked, final_k=6, per_doc_cap=3):
@@ -448,6 +536,11 @@ def rag_search(question, cfg, rid=None, hint=None, skip_coverage=False,
         return mock_evidence(question), "mock", {"status": "skipped"}, []
     query = question if not hint else "%s（已知条件：%s）" % (question, hint)
     final_k = max(1, int(rag.get("final_k") or 6))
+    # 题型化证据预算（2026-11-25）：政策事实题要念数字、覆盖「模式/计分赋分/
+    # 时间门槛/专业要求/组合策略」五段，固定 8 段常把整表挤掉；其它题型维持
+    # final_k。最终仍受桥接 30 段上限与提示词预算约束。
+    if any(w in str(question or "") for w in POLICY_WORDS):
+        final_k = max(final_k, int(rag.get("final_k_policy") or final_k))
     # 文件级检索（F2）配置：enabled/catalog/shortlist/min_files。开关关 = 完全走
     # v9 现路径（分类召回 + 核心页补位），一个字节都不变。
     fs_cfg = rag.get("file_select") or {}
@@ -644,7 +737,7 @@ def rag_search(question, cfg, rid=None, hint=None, skip_coverage=False,
                          rid or "-", len(digest))
             if file_info:
                 coverage["file_select"] = file_info
-            return evidence, "rag", coverage, items
+            return _ensure_types(question, evidence, items, dict(rag, final_k=final_k), rid, coverage), "rag", coverage, items
         kept, dropped = filter_by_coverage(items, coverage)
         if dropped:
             LOG.info("[%s] [rag] 覆盖判定=%s，剔除 %d 段未覆盖问题主体的证据（主体=%s，缺失=%s）",
@@ -661,7 +754,8 @@ def rag_search(question, cfg, rid=None, hint=None, skip_coverage=False,
         if file_info:
             coverage = dict(coverage)
             coverage["file_select"] = file_info
-        return _pick_diverse(kept, final_k, final_per_doc), "rag", coverage, items
+        final_ev = _pick_diverse(kept, final_k, final_per_doc)
+        return _ensure_types(question, final_ev, kept, dict(rag, final_k=final_k), rid, coverage), "rag", coverage, items
     except Exception as exc:
         LOG.warning("[%s] [rag] 调用失败：%s: %s | 已降级为内置示例资料", rid or "-", type(exc).__name__, exc)
         return mock_evidence(question), "mock-fallback", {"status": "skipped"}, []
@@ -827,7 +921,7 @@ PICK_PROMPT = """你是资料挑选员。下面是一次知识库检索的候选
 
 【整体覆盖判定】{cover}
 【判定缺失的要素】{missing}
-
+{policy_note}
 【类别说明】C=选科政策　P=学科规划　D=职业大典　I=集成电路
 【覆盖标注】主体匹配=与问题主体相关；未命中=桥接判定与问题主体不相关（该判定有误杀先例，仅供参考）；未判定=无标注。
 
@@ -839,9 +933,14 @@ PICK_PROMPT = """你是资料挑选员。下面是一次知识库检索的候选
 2. 不要因为某类条目多就多挑该类；问题同时涉及政策与职业时，相关类别都要有代表。
 3. 都不相关则 pick 为空数组，并在 reason 里说明（如「资料不足」）。
 4. spread 填每类各挑了几条（没挑的类填 0）。
+5. answerable 判「候选资料加起来能不能直接回答问题」，与「相关性」分开判断：
+   full=有能直接支撑答案的内容；partial=相关但只覆盖一部分（多数问题的正常情况，
+   拿不准就填 partial）；no=没有任何内容能支撑答案——资料与话题沾边不等于能答
+   （如问「××是什么」，资料只有条文没有定义，算 no）。missing 在非 full 时
+   填缺什么（如「缺官方定义」），full 填空串。
 
 【输出】只输出一个 JSON 对象，不要任何其他文字：
-{{"pick":[编号, ...], "spread":{{"C":n, "P":n, "D":n, "I":n}}, "reason":"不超过30字"}}"""
+{{"pick":[编号, ...], "spread":{{"C":n, "P":n, "D":n, "I":n}}, "answerable":"full|partial|no", "missing":"不超过20字", "reason":"不超过30字"}}"""
 
 
 def _pick_llm_cfg(pick_cfg, cfg):
@@ -879,10 +978,25 @@ def _model_pick(question, items, coverage, pick_cfg, cfg, rid, final_k, file_mod
         return None, {"reason": "模型未配置"}
     want = max(1, int(final_k or 8))
     missing = "、".join(m.get("value") or "" for m in (coverage or {}).get("missing") or []) or "（未标注）"
+    # 政策事实题：剧本要求按「模式/计分赋分/时间门槛/专业要求/组合策略」五段作答，
+    # 挑证必须给这五类留位——实测模型会默认挑 8 段概览，把「21 级档位表」这类
+    # 整节硬数字当“太细”跳过，答案于是只能写「以官方公布为准」。
+    policy_note = ""
+    if any(w in str(question or "") for w in POLICY_WORDS):
+        policy_note = (
+            "【政策事实题挑证要求】本题问的是政策/制度本身，按回答需要的五类给支撑：\n"
+            "①模式与科目（3+3/3+1+2、必考几门、从几门选几门、组合数）\n"
+            "②计分与赋分（总分、单科分值、档位表、级差、起止分）\n"
+            "③时间与门槛（合格考前提、报名与考试时间）\n"
+            "④专业选科要求（物化双选、不限选考比例）\n"
+            "⑤组合策略。\n"
+            "带整张表或整节档位的资料（如「21 级档位表」）是硬数字来源，不要因为看起来太细而跳过；"
+            "五类在候选里都有时，每类至少留 1 条，剩余名额再给最相关的内容。")
     prompt = PICK_PROMPT.format(
         question=str(question or "")[:200],
         cover=_pick_cover_note((coverage or {}).get("status")),
         missing=missing,
+        policy_note=policy_note,
         lines="\n".join(_pick_lines(items)),
         final_k=want)
     t0 = time.time()
@@ -901,6 +1015,13 @@ def _model_pick(question, items, coverage, pick_cfg, cfg, rid, final_k, file_mod
                     qclog.brief(str(text or ""), 40))
         return None, {"reason": "JSON 解析失败"}
     reason = str(obj.get("reason") or "")
+    # 可答性（答案级联网触发，2026-11-25）：挑证模型看过全部候选后对「能不能
+    # 回答问题」的判断，与挑几段（相关性）独立。缺字段/坏值给空串=无信号，
+    # 上层（server W-01）当旧模型兼容处理，不触发联网——回归底线。
+    answerable = str(obj.get("answerable") or "").strip().lower()
+    if answerable not in ("full", "partial", "no"):
+        answerable = ""
+    ans_missing = qclog.brief(str(obj.get("missing") or "").strip(), 40)
     raw = obj.get("pick") if isinstance(obj.get("pick"), list) else []
     valid = {it.get("id") for it in items or []}
     picked, seen = [], set()
@@ -926,15 +1047,22 @@ def _model_pick(question, items, coverage, pick_cfg, cfg, rid, final_k, file_mod
                 by_id = {it.get("id"): it for it in items or []}
                 return [by_id[i] for i in picked], {
                     "reason": qclog.brief(reason, 60), "spread": _spread_of(items, picked),
-                    "backfill": len(picked), "elapsed": round(time.time() - t0, 2)}
+                    "backfill": len(picked), "elapsed": round(time.time() - t0, 2),
+                    "answerable": answerable, "ans_missing": ans_missing}
             LOG.info("[%s] [rag] 挑证挑空（%s），按无资料作答", rid or "-", qclog.brief(reason, 30))
-            return [], {"reason": qclog.brief(reason, 60), "spread": {}}
+            return [], {"reason": qclog.brief(reason, 60), "spread": {},
+                        "answerable": answerable, "ans_missing": ans_missing}
         LOG.warning("[%s] [rag] 挑证空 pick 且 reason 未说明（%s），回退规则序", rid or "-", qclog.brief(reason, 30))
         return None, {"reason": "空 pick 无说明"}
     backfill = 0
     if len(picked) < want and "不足" not in reason:
         rest = sorted((it for it in items or [] if it.get("id") not in seen),
                       key=_pick_score, reverse=True)
+        # 只补「够格」的：低于最高分 × pad_score_ratio 的不往证据里塞。否则
+        # 题型预算一放宽（政策题 12 段），低相关段会把名额填满，等于白放宽。
+        top = max((_pick_score(it) for it in items or []), default=0.0)
+        floor = top * float(pick_cfg.get("pad_score_ratio") or 0.6)
+        rest = [it for it in rest if _pick_score(it) >= floor]
         for it in rest[:want - len(picked)]:
             picked.append(it["id"])
             seen.add(it["id"])
@@ -944,7 +1072,8 @@ def _model_pick(question, items, coverage, pick_cfg, cfg, rid, final_k, file_mod
                      rid or "-", len(picked) - backfill, backfill)
     by_id = {it.get("id"): it for it in items or []}
     info = {"reason": qclog.brief(reason, 60), "spread": _spread_of(items, picked),
-            "backfill": backfill, "elapsed": round(time.time() - t0, 2)}
+            "backfill": backfill, "elapsed": round(time.time() - t0, 2),
+            "answerable": answerable, "ans_missing": ans_missing}
     return [by_id[i] for i in picked], info
 
 
@@ -1016,7 +1145,8 @@ def _pick_evidence(question, items, coverage, rag, cfg, rid, final_k, file_mode=
 
     返回 (evidence, pick_info)：pick_info 随 coverage["pick"] 下发，含
     mode=model/rule（回退或 B 组口径时为 rule）、n、reason、spread、backfill、
-    category_fallback（兜底 1 记录）。超时/异常/JSON 失败一律回退规则序。
+    category_fallback（兜底 1 记录）、answerable/ans_missing（可答性，仅 model
+    模式有——答案级联网触发用）。超时/异常/JSON 失败一律回退规则序。
     file_mode 透传给 _model_pick（files 模式挑空兜底按分数补，见其 docstring）。
     """
     pick_cfg = rag.get("pick") or {}

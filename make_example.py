@@ -33,24 +33,31 @@ def keep_notes(cfg, template):
             keep_notes(cfg[k], template.get(k))
 
 
+def scrub_keys(obj):
+    """递归清空所有名为 api_key 的字段（任意嵌套层级）。
+
+    原来只清顶层 llm / intent.llm / web_search：`rag.pick.api_key` 与
+    `rag.file_select.llm.api_key` 一直漏在模板里，2026-11-24 实测把真实 key
+    写进了 config.example.json。改为全树扫描，新增配置段也不会再漏。
+    """
+    if isinstance(obj, dict):
+        for k, v in obj.items():
+            if k == "api_key":
+                obj[k] = ""
+            else:
+                scrub_keys(v)
+    elif isinstance(obj, list):
+        for v in obj:
+            scrub_keys(v)
+
+
 def main():
     if not os.path.exists(SRC):
         raise SystemExit("找不到 config.json")
     cfg = json.load(open(SRC, encoding="utf-8"))
 
-    cfg["llm"]["api_key"] = ""
+    scrub_keys(cfg)
     cfg["llm"]["enabled"] = False
-    if isinstance(cfg["llm"].get("fallback"), dict):
-        cfg["llm"]["fallback"]["api_key"] = ""
-    # intent.llm 的密钥同款清空（code-review 2026-11-23 抓的陈年坑：模板曾长期
-    # 携带非空 api_key——本脚本原来只清顶层 llm 两处）。所有嵌套 llm 配置段
-    # 一并扫一遍，密钥永不进模板。
-    for _sub in ("llm",):
-        seg = cfg.get(_sub) or {}
-        if isinstance(seg.get("llm"), dict):
-            seg["llm"]["api_key"] = ""
-    if isinstance((cfg.get("intent") or {}).get("llm"), dict):
-        cfg["intent"]["llm"]["api_key"] = ""
     cfg["rag"]["enabled"] = False
     # 实验开关模板必须是关闭态（v9 §4/§13「全部开关默认关」）：本机实验开着，
     # 不自动置关的话每次同步都会把 true 带回模板（ticket 04 实施时实测踩过）。
@@ -64,6 +71,8 @@ def main():
     # 模板带回默认关；digest_clip 是裁剪长度（非开关），保留现值即可。
     if isinstance(cfg["rag"].get("evidence"), dict):
         cfg["rag"]["evidence"]["digest_k"] = 0
+    # chunk 级类型补位（chunk-types 计划）：同属实验开关，模板恒关。
+    cfg["rag"]["type_backfill"] = False
     # lan-share 01/02 模板口径：host 默认只听本机（分享机设 0.0.0.0 属本机差异，
     # 不进模板）；share_pin 是内网分享口令，与 api_key 同级敏感，永不进模板。
     _app = cfg.setdefault("app", {})
