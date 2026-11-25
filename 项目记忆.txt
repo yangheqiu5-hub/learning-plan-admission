@@ -774,6 +774,9 @@ doc/企微问答知识库.xlsx  394 条阿留/e生涯实测问答（字数基准
     「本地资料没有覆盖点名的院校专业」并给出「物理+化学双选」+ 原文链接；
     「北京交通大学 人工智能专业」同触发；普通政策题（无实体）不误触发。
     prompt.py 的网络来源说明按 trigger 区分措辞（点名对象 vs 整个问题）。
+    提交：b91e6a2（触发+开关+文档）、978a781（修 hunk 回放丢 extra 的
+    TypeError，W-01 触发时才能正常拼提示词）；answer-no（整题不可答）触发
+    代码仍在工作区未提交（模板已带开关位、live true）。
 - 待办（周四）：ADR/项目记忆随 docs 提交；合 main（stash-pop 归还那边 WIP）；
   career/path/talent/abroad 四官 manifest 关（general 留兜底）；主仓 config 四同步
   （host=0.0.0.0/share_pin/聚合代理/web_search）；同事指引替换占位（链接+口令）。
