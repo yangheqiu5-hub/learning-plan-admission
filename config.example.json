@@ -1353,6 +1353,22 @@
       "moe.gov.cn",
       "edu.cn"
     ],
-    "_note": "联网检索兜底层（lan-share 票07，2026-11-23 拍板）：只在 E-05 none（本地未覆盖）或 V-03 blocked（年份超出）触发——机器可判定缺口，不给模型自由裁量。结果并入证据列表继续编号、网络来源标注、官方域名优先；失败/空按原无资料路径（W-02）不阻塞主链路。回退：enabled=false 全关。API key 与 llm 同级敏感，永不进模板。"
+    "official_first": false,
+    "content_farm_domains": [
+      "zhihu.com",
+      "baike.baidu.com",
+      "baijiahao.baidu.com",
+      "sohu.com",
+      "163.com",
+      "sina.com.cn",
+      "weibo.com",
+      "xiaohongshu.com",
+      "douyin.com",
+      "bilibili.com",
+      "toutiao.com"
+    ],
+    "_note": "联网检索兜底层（lan-share 票07，2026-11-23 拍板；2026-11-24 修订）：只在 E-05 none（本地未覆盖）或 V-03 blocked（年份超出）触发——机器可判定缺口，不给模型自由裁量。结果并入证据列表继续编号，来源分三档标注：官方（official_domains，相等或真子域，*.gov.cn 与 gov.cn 等价）/ 非官方平台（content_farm_domains，只作线索，不作政策依据）/ 未标注（公开资料，仅参考）；official_domains 显式写 [] 表示没有官方域，不再回落默认。official_first=true 时先限定官方域搜一次（该段超时压到 6 秒），空手再放开全网；模板恒关。失败/空按原无资料路径（W-02）不阻塞主链路。回退：enabled=false 全关 / official_first=false 回到单次全网检索。API key 与 llm 同级敏感，永不进模板。",
+    "on_answer_no": false,
+    "on_entity_gap": false
   }
 }

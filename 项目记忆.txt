@@ -764,6 +764,16 @@ doc/企微问答知识库.xlsx  394 条阿留/e生涯实测问答（字数基准
   ⑥遗留：桥接 is_section 对整节扩展仍为 False（不认 is_section_expansion，仅显示）；
     「750 分/每门 150」仍缺——04-032 总分拆解不在 12 份文件短名单（文件级初筛漏选）；
     挑证模型（glm-4-flash）只挑 2 条、其余靠分数补足，模型自由裁量偏弱。
+  ⑦实体缺口联网（2026-11-25，票07 的机器可判扩展）：问题点名「某校/某专业」
+    （院校后缀 ≥4 字、××专业；剥掉「哪所/想报/目标是」类前缀），而本次证据里
+    没有该名称 → 定向联网（查询=实体名+选考科目要求+北京，official_first），
+    结果按三档来源并入证据、W-01 记 trigger=entity-gap；搜不到才 W-02 明说。
+    子开关 web_search.on_entity_gap（live true/模板 false，make_example 恒关）。
+    与 answerable=no 的区别：后者=整题不可答，前者=整题可答但点名对象不在库。
+    实测「北京工业大学计算机专业」→ 4 条官方（bjut.edu.cn），回答首句声明
+    「本地资料没有覆盖点名的院校专业」并给出「物理+化学双选」+ 原文链接；
+    「北京交通大学 人工智能专业」同触发；普通政策题（无实体）不误触发。
+    prompt.py 的网络来源说明按 trigger 区分措辞（点名对象 vs 整个问题）。
 - 待办（周四）：ADR/项目记忆随 docs 提交；合 main（stash-pop 归还那边 WIP）；
   career/path/talent/abroad 四官 manifest 关（general 留兜底）；主仓 config 四同步
   （host=0.0.0.0/share_pin/聚合代理/web_search）；同事指引替换占位（链接+口令）。

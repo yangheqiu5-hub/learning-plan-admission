@@ -149,6 +149,33 @@ def kb_files_status(cfg):
     return {"rows": rows, "bridge_docs": docs, "consistent": consistent}
 
 
+# 实体缺口检测（2026-11-25）：问题点名「某校/某专业」，本次证据里又没出现该名称
+# ——机器可判的缺口，触发定向联网（官方域优先），而不是让家长自己去查。
+# 只认带院校后缀的全名（≥4 字）与「××专业」；「哪所大学」「一所大学」这类
+# 泛称先剥掉。词表外的实体宁可多搜一次，也不漏。
+_ENTITY_SCHOOL = re.compile(r"[\u4e00-\u9fa5A-Za-z]{2,12}(?:大学|学院|中学|附中|学校)")
+_ENTITY_MAJOR = re.compile(r"([\u4e00-\u9fa5]{2,10})专业")
+_ENTITY_NOISE = re.compile(
+    r"^(?:孩子|我家|他家|小孩|想报|报考|考上|考进|目标是|目标|哪所|一所|这所|那所|某所|什么|哪个|哪家|的|是|去|读|进|上|在|到|问|想|要|报)+")
+
+
+def _entity_gap(question, evidence):
+    """返回问题点名、但本次证据里没有出现的院校/专业名（可能为空）。"""
+    q = str(question or "")
+    ents = set()
+    for m in _ENTITY_SCHOOL.finditer(q):
+        name = _ENTITY_NOISE.sub("", m.group(0))
+        if len(name) >= 4:
+            ents.add(name)
+    for m in _ENTITY_MAJOR.finditer(q):
+        name = _ENTITY_NOISE.sub("", m.group(1))
+        if len(name) >= 2:
+            ents.add(name + "专业")
+    hay = "\n".join((e.get("file_name") or "") + "\n" + (e.get("content") or "")
+                    for e in evidence or [])
+    return sorted(x for x in ents if x not in hay)
+
+
 class Handler(BaseHTTPRequestHandler):
     server_version = "QichengLocal/1.0"
     protocol_version = "HTTP/1.1"
@@ -763,6 +790,7 @@ class Handler(BaseHTTPRequestHandler):
             # 不给模型「觉得资料不准就联网」的自由裁量——本地人工口径的
             # 权威性优先（Q10 档位漂移的教训：网页数字没经过人工校准）。
             web_trig = None
+            web_query = question
             # 「本地未覆盖」的两个机器可判信号（票07）：
             # ①E-05 none：短名单空回落全量检索后的覆盖判定 / 非 files 路径挑空；
             # ②文件挑选 LLM 明确挑 0 份（llm_mode=fallback 且 reason 以
@@ -777,8 +805,17 @@ class Handler(BaseHTTPRequestHandler):
                 web_trig = "kb-none"
             elif gate.get("status") == "blocked":
                 web_trig = "stale"
+            elif (cfg.get("web_search") or {}).get("on_entity_gap"):
+                # ④实体缺口（2026-11-25）：问题点名了某校/某专业，本次证据里
+                #   没有该名称——本地库不覆盖这个对象。这不是「整题没料」，
+                #   但对家长就是「问到了却没有答案」，所以定向搜官方域补证
+                #    （查询带上实体名+选考科目要求），搜不到才按 W-02 明说。
+                miss = _entity_gap(question, evidence)
+                if miss:
+                    web_trig = "entity-gap"
+                    web_query = "%s 选考科目要求 北京" % " ".join(miss[:2])
             if web_trig and websearch.enabled(cfg):
-                web_res = websearch.search(question, cfg, rid)
+                web_res = websearch.search(web_query, cfg, rid)
                 if web_res:
                     base = len(evidence or [])
                     for i, r in enumerate(web_res, 1):

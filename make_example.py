@@ -83,6 +83,8 @@ def main():
     _ws = cfg.setdefault("web_search", {})
     _ws["api_key"] = ""
     _ws["enabled"] = False
+    # 实体缺口触发（2026-11-25）：问题点名校/专业而证据里没有才联网，模板恒关
+    _ws["on_entity_gap"] = False
     if os.path.exists(DST):
         keep_notes(cfg, json.load(open(DST, encoding="utf-8")))
     for section, vals in TEMPLATE_OVERRIDE.items():
