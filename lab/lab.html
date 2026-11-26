@@ -80,7 +80,7 @@
   <aside>
     <div class="panel">
       <h3>智能体</h3>
-      <select id="agent"><option value="xueke">学科规划</option><option value="xuanke">高考选科</option></select>
+      <select id="agent"><option value="xueke">学科规划</option><option value="xuanke">高考选科</option><option value="l1">检核/求证（L1 直答）</option><option value="l2">决策/对比（L2 直答）</option><option value="l3">原因/依据（L3 直答）</option></select>
       <p class="hint">切换智能体 = 换剧本 + 重开新场。剧本是被试对象：在线编辑，保存即生效。</p>
     </div>
     <div class="panel">
@@ -95,12 +95,12 @@
       <p style="margin:8px 0 0"><button class="minor" id="newsession">重开新场</button></p>
       <p class="hint">本场每轮问答落双份留痕：lab/sessions/&lt;场次&gt;.jsonl + .md；每条家长消息计一轮，15 轮封顶。</p>
     </div>
-    <div class="panel">
+    <div class="panel" id="reportpanel">
       <h3>规划报告（详版九板块）</h3>
       <p style="margin:0 0 6px"><button class="minor go" id="genreport">生成规划报告</button></p>
       <p class="hint">聊天收口只出简版；九板块详版在这里单独生成，独立窗口排版展示。剧本热加载：改完剧本重新生成即可对比。</p>
     </div>
-    <div class="panel">
+    <div class="panel" id="scorepanel">
       <h3>复刻对照表</h3>
       <p style="margin:0 0 6px"><button class="minor go" id="openscore">出对照表（顾问收口后点）</button></p>
       <div id="scorebox" hidden>
@@ -141,10 +141,13 @@ const DIMS = {
     "既往准备与预案", "孩子自己的意愿", "老师意见（正反两面）", "改科成本与时间点", "家长心态与焦虑"]
 };
 const DIMTITLE = { xueke: "泡泡夏 13 维度（人工勾选）", xuanke: "选科 13 维度（草拟，待真实案例校准）" };
-const AGENT_LABEL = { xueke: "学科规划", xuanke: "高考选科" };
+const AGENT_LABEL = { xueke: "学科规划", xuanke: "高考选科", l1: "检核/求证", l2: "决策/对比", l3: "原因/依据" };
 const NOTE = {
   xueke: "你是家长，先发主诉开场（例：孩子一年级，拼音 b 和 d 分不清，读字还漏字跳字，怎么做规划？）。顾问会先问、不先答。",
-  xuanke: "你是家长，先发主诉开场（例：孩子高一要选科了，物理还行但学得累，想学计算机，纠结物化生还是物化地，怕选错锁死专业，怎么弄？）。顾问会先问、不先答。"
+  xuanke: "你是家长，先发主诉开场（例：孩子高一要选科了，物理还行但学得累，想学计算机，纠结物化生还是物化地，怕选错锁死专业，怎么弄？）。顾问会先问、不先答。",
+  l1: "你是家长，直接发一句求证（例：朋友家孩子 590 多分上了西交利物浦，这条路靠谱吗？）。L1 直答官不问诊，直接给判定。",
+  l2: "你是家长，直接发一道选择题（例：孩子英语零基础，英语课报线上还是线下？）。L2 直答官不问诊，直接拍板。",
+  l3: "你是家长，直接问一句为什么（例：孩子读字老漏字跳字，是不是眼睛有问题？）。L3 直答官不问诊，先破后立直接答。"
 };
 const S = { agent: "xueke", sid: "", msgs: [], busy: false, metrics: null };
 const $ = id => document.getElementById(id);
@@ -396,7 +399,14 @@ $("savepb").onclick = () => {
 };
 $("agent").onchange = () => {
   S.agent = $("agent").value;
-  loadPlaybook(); renderDims(); newSession();
+  // l1/l2/l3 是直答官（ADR-0033/0034/0035 验收）：九板块报告与 13 维对照表都是问诊专属，整板隐藏
+  const isDirect = (S.agent === "l1" || S.agent === "l2" || S.agent === "l3");
+  $("reportpanel").hidden = isDirect;
+  $("scorepanel").hidden = isDirect;
+  loadPlaybook();
+  if (isDirect) { $("dims").innerHTML = ""; $("dimhit").textContent = ""; $("dimtitle").textContent = ""; }
+  else renderDims();
+  newSession();
 };
 $("newsession").onclick = () => { if (S.busy || confirm("重开新场？本场留痕保留在 lab/sessions/")) newSession(); };
 $("openscore").onclick = openScore;

@@ -29,10 +29,15 @@ from core.llm import llm_stream_iter  # noqa: E402
 
 PORT = int(os.environ.get("LAB_PORT") or 8778)
 SESSIONS = os.path.join(LAB, "sessions")
-# 双智能体：剧本按智能体分文件；切换智能体=重开新场（由前端控制）
+# 智能体：剧本按智能体分文件；切换智能体=重开新场（由前端控制）。
+# l1/l2/l3 是 ADR-0033/0034/0035 验收用的直答官：不问诊，直接按五步给答案（问诊专属
+# 的九板块报告与对照表面板对直答官隐藏，由前端控制）。
 AGENTS = {
     "xueke": ("学科规划", os.path.join(LAB, "playbook.md")),
     "xuanke": ("高考选科", os.path.join(LAB, "playbook-xuanke.md")),
+    "l1": ("检核/求证", os.path.join(LAB, "playbook-l1.md")),
+    "l2": ("决策/对比", os.path.join(LAB, "playbook-l2.md")),
+    "l3": ("原因/依据", os.path.join(LAB, "playbook-l3.md")),
 }
 DEFAULT_AGENT = "xueke"
 MAX_ROUNDS = 15   # 每条家长消息计一轮，服务端封顶（ADR-0020 决策 9 双保险）
