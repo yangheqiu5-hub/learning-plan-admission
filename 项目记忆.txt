@@ -929,8 +929,13 @@ doc/企微问答知识库.xlsx  394 条阿留/e生涯实测问答（字数基准
      rag.type_backfill / rag.final_k_policy，且 llm.fallback 仍是 glm-4-flash
      （非聚合代理）——代码已是新版，配置不跟上会静默退回默认（单人/无联网）。
   2) 8777/8779 服务需 restart_all.bat 重启才加载合并后的代码。
-  3) 桥接 7871 被停过，恢复后先跑在线验收四题（L4 四题 / answerable 一题 /
-     实体缺口一题）再发链接。
+  3) 桥接恢复后先跑在线验收再发链接 —— **已于 2026-11-26 跑完**：L4 政策/概念（题1/2）、
+     answerable 联网（题2，W-01 4 条官方）、实体缺口（题5）全过；当日发现并修复路由 bug
+     （「计算机专业」被 learning「计算」抢走 → dispatch.py 实体抢占，476bd08），复测
+     官=admission、首句声明网络来源并给出物理方向要求；题3/4 走 learning 问诊官属设计
+     边界（不吃 L4 骨架，题3 只问不答、题4 先定义再问，剧本行为待统一）。报告：
+     test_results/accept-20261126.md（gitignored）。另澄清：consult 流本就共享
+     coverage_rule（联网说明可用），首轮「不吃联网」是验收脚本漏传 coverage 造成的误判。
 - 文档刷新（同日）：AGENTS.md 全面对齐（分支/新模块/端口/trace/QA/静态白名单/ADR
   编号/分享模式）；README 进度与启动段更新；GLOSSARY 补 0027—0032 术语；ADR
   0030/0031 补「大白话版」；新增 ADR-0032（L4 是什么五步通版，双版）。
