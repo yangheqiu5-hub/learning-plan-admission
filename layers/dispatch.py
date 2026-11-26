@@ -21,6 +21,16 @@ _GATE_SUBJECTS = ("语文", "数学", "英语", "外语")
 _GATE_ACTIONS = ("学习", "成绩", "复习", "预习", "练习", "刷题", "补习", "安排", "规划",
                 "提分", "打底", "积累", "启蒙", "磨耳朵")
 
+# 点名院校/专业抢占（2026-11-26 在线验收）：题「北京工业大学计算机专业」被 learning
+# 的「计算」2 字抢走，走问诊官只问不答，联网补的 4 条官方也没用上。规则：
+# 句子里有院校全名或「××专业」，且带选考/招生类口径 → 归 admission；
+# 纯学习语境（怎么学/怎么练/学习方法）不抢，避免「XX专业怎么学」被误转。
+_ENTITY_SCHOOL = re.compile(r"[\u4e00-\u9fa5]{2,8}(?:大学|学院|中学|小学|高级中学|职业技术学院)")
+_ENTITY_MAJOR = re.compile(r"[\u4e00-\u9fa5]{2,8}专业")
+_ENTITY_CUES = ("选考", "选科", "科目要求", "必选", "首选科目", "再选科目", "录取",
+                "分数线", "招生", "报考", "专业", "院校")
+_ENTITY_LEARN_EXCLUDE = ("怎么学", "如何学", "学习方法", "怎么练", "如何提高")
+
 def route_agent(question, cfg, prev_agent=None, ask_round=0):
     agents = load_experts(cfg=cfg)
     # 1) 制度语汇抢占：词根最长命中会把「体育类目标专业必选哪些科目」判给特长专家
@@ -50,6 +60,16 @@ def route_agent(question, cfg, prev_agent=None, ask_round=0):
         prev = next((a for a in agents if a["id"] == prev_agent), None)
         if prev:
             return prev, "inherit", "追问沿用上一轮专家「%s」（新问题会自动重新路由）" % prev["name"]
+    # 3) 点名院校/专业抢占（2026-11-26）：先于普通词根，避免「计算机专业」的
+    #    「计算」被 learning 抢走。只在带选考/招生口径时触发，纯学习语境让路。
+    m_school = _ENTITY_SCHOOL.search(question)
+    m_major = _ENTITY_MAJOR.search(question)
+    if (m_school or m_major) and any(c in question for c in _ENTITY_CUES) \
+            and not any(w in question for w in _ENTITY_LEARN_EXCLUDE):
+        adm = next((a for a in agents if a["id"] == "admission"), None)
+        if adm:
+            ent = (m_school or m_major).group(0)
+            return adm, "rule", "点名院校/专业「%s」→ 选考/招生口径" % ent
     best_agent, best_kw, best_len = None, None, 0
     for a in agents:
         for kw in a.get("keywords", []):
