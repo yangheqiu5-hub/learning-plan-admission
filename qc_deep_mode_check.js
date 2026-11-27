@@ -77,7 +77,7 @@ sandbox.globalThis = sandbox;
 
 /* 把脚本内的 const 符号挂出来供测试体引用（同 qc_profile_check.js 的做法） */
 const EXPOSE = '\n;globalThis.__t = { S, LS, deepFlow, applyHealth, bindDeepMode, aiEl, '
-  + 'curConv, newConv, save, load, md2html };\n';
+  + 'curConv, newConv, save, load, md2html, switchTab, updateDeepRowVisibility };\n';
 
 vm.createContext(sandbox);
 process.on('unhandledRejection', () => {});
@@ -123,7 +123,21 @@ q('#deepMode').checked = true;
 q('#deepMode').onchange();
 ok('拒绝后开关回滚', q('#deepMode').checked === false && T.deepFlow() === 'auto');
 
-/* 6. 报告按钮按 flow 显隐（aiEl 输出 innerHTML） */
+/* 6. 深度开关只在聊天页显示 */
+T.switchTab('profile');
+ok('档案页隐藏深度开关', q('#deepRow').classList.contains('hidden'));
+T.switchTab('chat');
+ok('切回聊天页显示深度开关', !q('#deepRow').classList.contains('hidden'));
+
+/* 7. 流式中途切开关：newConv 被挡 → 开关回滚、流不变 */
+T.S.streaming = true;
+confirmRet = true;
+q('#deepMode').checked = true;
+q('#deepMode').onchange();
+ok('流式中途切换被挡回滚', q('#deepMode').checked === false && T.deepFlow() === 'auto');
+T.S.streaming = false;
+
+/* 8. 报告按钮按 flow 显隐（aiEl 输出 innerHTML） */
 const mk = (m) => T.aiEl(Object.assign({ id: 'm', done: true, failed: false, kind: 'GENERAL', evidence: [], text: '测试回答' }, m)).innerHTML;
 ok('direct 轮不显示报告按钮', mk({ flow: 'direct' }).indexOf('生成规划报告') < 0);
 ok('consult 轮显示报告按钮', mk({ flow: 'consult' }).indexOf('生成规划报告') >= 0);

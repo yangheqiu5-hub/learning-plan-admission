@@ -23,6 +23,7 @@ const S = {
   pending: null,
   token: null,   // 轻账号令牌（lan-share 02）：null = 未登录/本地单人模式
   phone: null,
+  tab: 'chat',        // 当前视图（deep-row 只在聊天页显示）
   deepMode: false,    // 深度问诊开关（ADR-0036）：按整场对话生效，localStorage 记忆
   deepAllowed: true,  // 急停（app.deep_mode=false）时置 false：入口隐藏、一律按 auto
 };
@@ -67,6 +68,14 @@ function deepFlow() {
   return (S.deepAllowed !== false && S.deepMode) ? 'consult' : 'auto';
 }
 
+/* 深度开关行的可见性 = 允许深度 && 在聊天页；急停/切页都会收敛到这里 */
+function updateDeepRowVisibility() {
+  const row = $('#deepRow'), box = $('#deepMode');
+  const show = S.deepAllowed !== false && S.tab === 'chat';
+  if (row) row.classList.toggle('hidden', !show);
+  if (box) box.checked = S.deepAllowed !== false && S.deepMode;
+}
+
 /* 开关按整场对话生效：已经聊过就提示重开新对话，避免上下文与报告归属混乱 */
 function bindDeepMode() {
   const box = $('#deepMode');
@@ -77,7 +86,10 @@ function bindDeepMode() {
     const cur = curConv();
     if (cur && (cur.msgs || []).length) {
       if (!confirm('深度问诊按整场对话生效，切换会重开新对话。继续？')) { box.checked = !want; return; }
+      const prevId = S.activeConvId;
       newConv();
+      // 正在生成时 newConv 会拒绝切换——开关跟着回滚，不许中途改流
+      if (S.activeConvId === prevId) { box.checked = !want; return; }
     }
     S.deepMode = want;
     save(LS.deepMode, want);
@@ -169,9 +181,7 @@ function applyHealth(h) {
   S.health = h; S.online = true;
   // 深度问诊（ADR-0036）：app.deep_mode=false 为急停——入口隐藏，后端也会把 consult 按 auto
   S.deepAllowed = !(h.app && h.app.deep_mode === false);
-  const deepRow = $('#deepRow'), deepBox = $('#deepMode');
-  if (deepRow) deepRow.classList.toggle('hidden', !S.deepAllowed);
-  if (deepBox) deepBox.checked = S.deepAllowed && S.deepMode;
+  updateDeepRowVisibility();
   const badge = $('#modeBadge');
   const llmOn = h.llm && h.llm.ready;
   const ragOn = h.rag && h.rag.enabled;
@@ -361,9 +371,11 @@ function startAutoRetry() {
 
 /* ---------------- Tab ---------------- */
 function switchTab(name) {
+  S.tab = name;
   $$('.topnav button').forEach(b => b.classList.toggle('on', b.dataset.tab === name));
   $$('main.view').forEach(v => v.classList.toggle('active', v.id === 'view-' + name));
   $('#composer').style.display = name === 'chat' ? 'flex' : 'none';
+  updateDeepRowVisibility();
   if (name === 'profile') renderProfile();
   if (name === 'report') renderReports();
   if (name === 'career') renderCareer();
