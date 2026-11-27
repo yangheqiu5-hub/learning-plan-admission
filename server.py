@@ -177,6 +177,13 @@ def _entity_gap(question, evidence):
     return sorted(x for x in ents if x not in hay)
 
 
+class ConsultFallback(Exception):
+    """问诊生成在开口前失败（F-02）：交给标准流重答，不向家长报错。
+
+    只在 SSE 未开始时抛出——已经吐字的中途失败仍按 G-09 在原链路内报错。
+    """
+
+
 class Handler(BaseHTTPRequestHandler):
     server_version = "QichengLocal/1.0"
     protocol_version = "HTTP/1.1"
@@ -296,7 +303,9 @@ class Handler(BaseHTTPRequestHandler):
                 "rag": {"enabled": bool(cfg["rag"].get("enabled")), "url": cfg["rag"].get("url"),
                         "kb_files": kb_files_status(cfg)},
                 "occupation": occupation.status(),
-                "app": cfg.get("app", {}),
+                # health 是免登录口：app 段必须脱敏——share_pin 回传等于把口令发给内网任何人
+                # （2026-11-26 实测 8777 可未登录读到 share_pin，一并修）
+                "app": {k: v for k, v in (cfg.get("app") or {}).items() if k != "share_pin"},
                 # 前端据此决定要不要弹登录页（lan-share 02）
                 "auth": accounts.auth_enabled(cfg),
                 "mode": "real" if (llm_ready(cfg) or cfg["rag"].get("enabled")) else "mock",
@@ -381,29 +390,39 @@ class Handler(BaseHTTPRequestHandler):
         LOG.info("[%s] C-01 问诊轮 | 第 %d/%d 轮 | 历史 %d 条 | 提示词 %d 字 | 片段 %d 条 | 待决冲突=%s",
                  rid, ask_round + 1, cc["max_rounds"], len(history), sys_len, len(evidence),
                  "有" if pending else "无")
+        # F-02 深度回退（ADR-0036）：还没开口就失败（强制失败/未接模型/首字前报错）
+        # 不在问诊里报错，交给标准流重答——家长拿到直接回答，不空手。
+        if os.environ.get("QC_FORCE_CONSULT_FAIL") == "1":
+            raise ConsultFallback("QC_FORCE_CONSULT_FAIL")
+        if not llm_ready(cfg):
+            raise ConsultFallback("未接入模型")
+        it = llm_stream_iter(cfg, messages)
+        try:
+            first_piece = next(it, "")
+        except Exception as exc:
+            raise ConsultFallback(str(exc) or exc.__class__.__name__) from exc
         self._sse_start()
         out, first_at, closed = [], None, False
         try:
-            if llm_ready(cfg):
-                try:
-                    for piece in llm_stream_iter(cfg, messages):
-                        if first_at is None:
-                            first_at = time.time() - t_gen
-                            LOG.info("[%s] G-08 首字到达 %.1fs", rid, first_at)
-                        out.append(piece)
-                        self._sse_send({"t": piece})
-                except Exception as exc:
-                    LOG.warning("[%s] G-09 模型调用失败：%s", rid, exc)
-                    self._sse_send({"error": "%s" % exc})
-                    # 纯文本、零 Markdown：这句会进对话历史，带星号会被模型模仿（自传染）
-                    msg = ("\n\n这轮问诊没能生成（模型服务返回：%s）。直接再发一次刚才的话即可重试。\n" % exc)
-                    out.append(msg)
-                    self._sse_send({"t": msg})
-            else:
-                text0 = "（未接入模型，问诊模式暂不可用；请在 config.json 配置模型后再试。）"
-                out.append(text0)
-                for i in range(0, len(text0), 8):
-                    self._sse_send({"t": text0[i:i + 8]})
+            try:
+                if first_piece:
+                    first_at = time.time() - t_gen
+                    LOG.info("[%s] G-08 首字到达 %.1fs", rid, first_at)
+                    out.append(first_piece)
+                    self._sse_send({"t": first_piece})
+                for piece in it:
+                    if first_at is None:
+                        first_at = time.time() - t_gen
+                        LOG.info("[%s] G-08 首字到达 %.1fs", rid, first_at)
+                    out.append(piece)
+                    self._sse_send({"t": piece})
+            except Exception as exc:
+                LOG.warning("[%s] G-09 模型调用失败：%s", rid, exc)
+                self._sse_send({"error": "%s" % exc})
+                # 纯文本、零 Markdown：这句会进对话历史，带星号会被模型模仿（自传染）
+                msg = ("\n\n这轮问诊没能生成（模型服务返回：%s）。直接再发一次刚才的话即可重试。\n" % exc)
+                out.append(msg)
+                self._sse_send({"t": msg})
             text = "".join(out)
             _hay = (json.dumps(child_for_prompt or {}, ensure_ascii=False)
                     + child_brief(child_for_prompt or {}))
@@ -926,7 +945,12 @@ class Handler(BaseHTTPRequestHandler):
             # 问诊官：跳过类型判定与表单——问什么、何时收口由剧本在 chat 侧驱动。
             # 档案口径（用户专项要求）：档案进上下文、档案已有的不反问、
             # 冲突先口头问「按哪个算」，裁决只进会话（对话永不写回档案）。
-            if consult.consult_on(cfg, agent):
+            # 请求级对话形态（ADR-0036）：auto/consult/direct，缺省与非法值按 auto。
+            flow, flow_note, flow_code = consult.resolve_flow(cfg, agent, data)
+            if flow_code:
+                trace.append({"code": flow_code, "text": flow_note})
+                LOG.info("[%s] %s %s", rid, flow_code, flow_note)
+            if flow == "consult":
                 cc = consult.consult_cfg(cfg)
                 # `_` 内部状态（待决冲突/已裁决）跨轮接回：通用回灌只搬家长说的信息
                 consult.restore_internal(ctx, sess_ctx)
@@ -959,6 +983,8 @@ class Handler(BaseHTTPRequestHandler):
                     "answer_mode": None,
                     "profile_mask": mask,
                     "answer_note": note,
+                    "flow": "consult",
+                    "flow_note": "",
                     "pending_conflict": pend_inst,
                     "consult": {"round": ask_round + 1, "max_rounds": cc["max_rounds"]},
                     "evidence": evidence,
@@ -1187,6 +1213,8 @@ class Handler(BaseHTTPRequestHandler):
                 "answer_mode": answer_mode,
                 "profile_mask": mask,
                 "answer_note": answer_note,
+                "flow": flow,
+                "flow_note": flow_note,
                 "evidence": evidence,
                 "coverage": coverage,
                 "retrieval": coverage.get("retrieval") or {},
@@ -1255,10 +1283,20 @@ class Handler(BaseHTTPRequestHandler):
             answer_mode = (data.get("answer_mode") or "").strip() or None
             agents = load_experts(cfg=cfg)
             agent = next((a for a in agents if a["id"] == agent_id), agents[-1] if agents else {})
-            if consult.consult_on(cfg, agent):
-                # 问诊官：不走类型骨架，剧本 + 对话历史直接驱动这一轮
-                return self._chat_consult(cfg, rid, data, question, agent, child_for_prompt,
-                                          slots, evidence, coverage, gate, kind, note, t_gen)
+            flow, flow_note, flow_code = consult.resolve_flow(cfg, agent, data)
+            if flow_code:
+                LOG.info("[%s] %s %s", rid, flow_code, flow_note)
+            if flow == "consult":
+                # 问诊官（或请求强制深度）：不走类型骨架，剧本 + 对话历史直接驱动这一轮
+                try:
+                    return self._chat_consult(cfg, rid, data, question, agent, child_for_prompt,
+                                              slots, evidence, coverage, gate, kind, note, t_gen)
+                except ConsultFallback as exc:
+                    # F-02：开口前失败 → 落标准流重答，回答开头说明一句
+                    LOG.warning("[%s] F-02 深度问诊回退标准流：%s", rid, exc)
+                    fallback_note = "深度问诊暂时不可用，先给您直接回答"
+                    note = ((note + "；") if note else "") + fallback_note + \
+                        "；第一句必须写明这句说明，再按本题正常回答。"
             first_at = [None]
             out_chars = [0]
             out_text = []
@@ -1366,7 +1404,10 @@ class Handler(BaseHTTPRequestHandler):
             agent = next((a for a in agents if a["id"] == agent_id), agents[-1] if agents else {})
             # 问诊官的报告（ADR-0022）：整场对话 → 剧本九板块 Markdown 详版；
             # 旧会话没带 messages 时照旧走 JSON 报告，兼容两代报告并存
-            if consult.consult_on(cfg, agent) and data.get("messages"):
+            flow, flow_note, flow_code = consult.resolve_flow(cfg, agent, data)
+            if flow_code:
+                LOG.info("[%s] %s %s", rid, flow_code, flow_note)
+            if flow == "consult" and data.get("messages"):
                 LOG.info("[%s] ─────── 生成报告（问诊版）| 专家=%s | 对话 %d 条 | 片段=%d 条",
                          rid, agent["name"], len(data.get("messages") or []), len(evidence))
                 report = build_report_consult(cfg, agent, child, question,

@@ -49,6 +49,28 @@ def consult_on(cfg, agent):
     return bool(((agent or {}).get("consult") or {}).get("enabled"))
 
 
+def resolve_flow(cfg, agent, data):
+    """请求级对话形态（ADR-0036）：auto / consult / direct → 生效形态 + 提示 + trace 码。
+
+    返回 (effective, note, code)：effective ∈ {consult, direct}（direct=标准流）；
+    note/code 只在降级时非空——F-01 专家不支持深度、F-03 急停关闭深度。
+    缺省与非法值按 auto（= 按专家现状），与历史行为逐字节等价。
+    """
+    want = str((data or {}).get("flow") or "auto").strip().lower()
+    if want not in ("auto", "consult", "direct"):
+        want = "auto"
+    default = "consult" if consult_on(cfg, agent) else "direct"
+    if want == "consult":
+        if not bool(((cfg or {}).get("app") or {}).get("deep_mode", True)):
+            return default, "深度问诊已关闭，按默认形态处理", "F-03"
+        if not consult_on(cfg, agent):
+            return default, "该专家暂不支持深度问诊，已按直接回答", "F-01"
+        return "consult", "", ""
+    if want == "direct":
+        return "direct", "", ""
+    return default, "", ""
+
+
 def consult_cfg(cfg):
     c = (cfg.get("intent") or {}).get("consult") or {}
     return {

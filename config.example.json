@@ -5,6 +5,7 @@
     "subtitle": "学业规划助手",
     "port": 8777,
     "watermark": "启程 · 内部体验版 · 请勿外传",
+    "deep_mode": true,
     "host": "127.0.0.1",
     "share_pin": ""
   },
