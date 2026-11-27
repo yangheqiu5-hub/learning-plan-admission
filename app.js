@@ -8,7 +8,8 @@ const $$ = (s, r) => Array.from((r || document).querySelectorAll(s));
 // 结果第一次同步后本地缓存就再也不会被服务端覆盖。补上真实键名。
 const LS = { profile: 'qc_profile', sessions: 'qc_sessions', reports: 'qc_reports',
              convs: 'qc_convs', synced: 'qc_synced', nudgeSeen: 'qc_nudge_seen',
-             token: 'qc_token', phone: 'qc_phone', syncedAcc: 'qc_synced_acc' };
+             token: 'qc_token', phone: 'qc_phone', syncedAcc: 'qc_synced_acc',
+             deepMode: 'qc_deep_mode' };
 
 const S = {
   health: null,
@@ -22,6 +23,8 @@ const S = {
   pending: null,
   token: null,   // 轻账号令牌（lan-share 02）：null = 未登录/本地单人模式
   phone: null,
+  deepMode: false,    // 深度问诊开关（ADR-0036）：按整场对话生效，localStorage 记忆
+  deepAllowed: true,  // 急停（app.deep_mode=false）时置 false：入口隐藏、一律按 auto
 };
 
 const AGENT_COLOR = {
@@ -56,6 +59,30 @@ function toast(msg) {
    漏一处就是「登录一切正常、点发送 401」（code-review P0-1 实测教训） */
 function authHeaders() {
   return S.token ? { 'X-QC-Token': S.token } : {};
+}
+
+/* 深度问诊（ADR-0036）：请求级 flow——开关打开且未被急停时强制 consult，否则 auto。
+   三个请求（prepare / chat / report）必须带同一个值，漏一处就是两端分叉。 */
+function deepFlow() {
+  return (S.deepAllowed !== false && S.deepMode) ? 'consult' : 'auto';
+}
+
+/* 开关按整场对话生效：已经聊过就提示重开新对话，避免上下文与报告归属混乱 */
+function bindDeepMode() {
+  const box = $('#deepMode');
+  if (!box) return;
+  box.checked = (S.deepAllowed !== false) && S.deepMode;
+  box.onchange = () => {
+    const want = box.checked;
+    const cur = curConv();
+    if (cur && (cur.msgs || []).length) {
+      if (!confirm('深度问诊按整场对话生效，切换会重开新对话。继续？')) { box.checked = !want; return; }
+      newConv();
+    }
+    S.deepMode = want;
+    save(LS.deepMode, want);
+    toast(want ? '已开启深度问诊：先问后答，收口后可生成九板块报告' : '已切回直接回答');
+  };
 }
 
 async function api(path, body, signal) {
@@ -97,6 +124,7 @@ async function boot() {
   S.token = load(LS.token, null);
   S.phone = load(LS.phone, null);
   S.reports = load(LS.reports, []);
+  S.deepMode = !!load(LS.deepMode, false);
   initConvs();
 
   if (!S.profile.children.length) {
@@ -115,6 +143,7 @@ async function boot() {
   if (!S.profile.activeId) S.profile.activeId = S.profile.children[0].id;
 
   await connect(true);
+  bindDeepMode();
 
   renderKidChip();
   renderPresets();
@@ -138,6 +167,11 @@ async function boot() {
 /* ---------------- 连接本地服务 ---------------- */
 function applyHealth(h) {
   S.health = h; S.online = true;
+  // 深度问诊（ADR-0036）：app.deep_mode=false 为急停——入口隐藏，后端也会把 consult 按 auto
+  S.deepAllowed = !(h.app && h.app.deep_mode === false);
+  const deepRow = $('#deepRow'), deepBox = $('#deepMode');
+  if (deepRow) deepRow.classList.toggle('hidden', !S.deepAllowed);
+  if (deepBox) deepBox.checked = S.deepAllowed && S.deepMode;
   const badge = $('#modeBadge');
   const llmOn = h.llm && h.llm.ready;
   const ragOn = h.rag && h.rag.enabled;
@@ -774,8 +808,11 @@ function aiEl(m) {
     if (m.failed) {
       actions = '<div class="ai-actions"><button class="act primary" data-act="retry">重试这次回答</button></div>';
     } else {
+      // 九板块报告只在问诊轮出现（ADR-0036）：direct/auto 标准答不显示报告按钮；
+      // 历史消息没有 flow 字段时回退看 consult（老会话兼容）
+      const canReport = m.flow ? (m.flow === 'consult') : !!m.consult;
       actions = '<div class="ai-actions">'
-        + '<button class="act primary" data-act="report">生成规划报告</button>'
+        + (canReport ? '<button class="act primary" data-act="report">生成规划报告</button>' : '')
         + '<button class="act" data-act="copy">复制回答</button>'
         + (m.form ? '<button class="act" data-act="form">补充信息重答</button>' : '')
         + '</div>';
@@ -908,7 +945,7 @@ async function runTurn(m, question, extra, keepText, skipForm, touched, retry) {
       }
     }
     prep = await api('/api/prepare', {
-      qid: qid, question: question, profile: S.profile,
+      qid: qid, question: question, profile: S.profile, flow: deepFlow(),
       extra_slots: extra || {}, session_slots: (curConv() || {}).ctx || {},
       ask_round: askRound, force_answer: !!retry,
       prev_agent: prevAgent,
@@ -936,6 +973,10 @@ async function runTurn(m, question, extra, keepText, skipForm, touched, retry) {
   m.profileMask = prep.profile_mask || [];
   m.answerMode = prep.answer_mode || null;
   m.answerNote = prep.answer_note || '';
+  // flow 三态（ADR-0036）：生效形态 + 降级提示（专家不支持深度 / 急停）
+  m.flow = prep.flow || 'auto';
+  m.flowNote = prep.flow_note || '';
+  if (m.flowNote) toast(m.flowNote);
   // 问诊模式（ADR-0022）：轮次徽标数据 + 待决冲突（chat 侧带给顾问口头问「按哪个算」）
   m.consult = prep.consult || null;
   m.pendingConflict = prep.pending_conflict || '';
@@ -986,7 +1027,7 @@ async function runTurn(m, question, extra, keepText, skipForm, touched, retry) {
       headers: Object.assign({ 'Content-Type': 'application/json' }, authHeaders()),
       signal: ctrl.signal,
       body: JSON.stringify({
-        qid: qid,
+        qid: qid, flow: deepFlow(),
         question: question, agent_id: prep.agent.id, slots: prep.slots,
         evidence: prep.evidence, coverage: prep.coverage,
         gate: prep.gate, kind: prep.kind, profile: S.profile,
@@ -1470,7 +1511,7 @@ async function makeReport(m) {
   toast('正在生成报告…');
   try {
     const r = await api('/api/report', {
-      qid: m.qid || '', question: m.question, agent_id: m.agent.id, slots: m.slots || {},
+      qid: m.qid || '', flow: m.flow || deepFlow(), question: m.question, agent_id: m.agent.id, slots: m.slots || {},
       evidence: m.evidence || [], gate: m.gate || {}, kind: m.kind || 'GENERAL', profile: S.profile,
       // 问诊官（ADR-0022）：整场对话生成九板块 Markdown 详版；其他官照旧 JSON 报告
       messages: consultMessages(),
