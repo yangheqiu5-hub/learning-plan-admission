@@ -33,6 +33,42 @@ const AGENT_COLOR = {
   abroad: '#1a5f7a', career: '#8a5a12', general: '#5e6e7e',
 };
 
+/* 等待小文案（WorkBuddy 同款做法）：检索/思考期间每 3 秒换一句，让家长知道「没卡住」。
+   口径：全部生活化，不出现检索/生成/模型这类技术词；用户是孩子和家长。 */
+const WORK_LINES = [
+  '正在翻书找资料…',
+  '先别急，我在认真想…',
+  '正在把资料核对一遍…',
+  '马上就好，正在组织语言…',
+  '让我把思路再理一理…',
+  '正在查证数字，怕说错…',
+  '快好了，再等我一下…',
+  '正在想怎么讲最清楚…',
+  '有点复杂，我再仔细看看…',
+  '这就来，先把依据找齐…',
+];
+
+function pickWorkLine(prev) {
+  let s = WORK_LINES[(Math.random() * WORK_LINES.length) | 0];
+  if (s === prev) s = WORK_LINES[(WORK_LINES.indexOf(s) + 1) % WORK_LINES.length];
+  return s;
+}
+
+/* 全局轮换器：只改等待中的文案节点，不重绘整条消息——与 patchAi 增量重绘互不干扰。
+   DOM 桩里 $$('.work-text') 为空数组，空转无副作用。 */
+setInterval(function () {
+  $$('.work-text').forEach(function (el) {
+    if (el._fading) return;
+    el._fading = true;
+    el.style.opacity = '0';
+    setTimeout(function () {
+      el.textContent = pickWorkLine(el.textContent);
+      el.style.opacity = '1';
+      el._fading = false;
+    }, 260);
+  });
+}, 3000);
+
 const PRESETS = [
   { q: '写作业坐不住，一会儿喝水、一会上厕所，怎么办？', tip: '学习习惯 · 会先追问细节' },
   { q: '孩子三年级数学总粗心，会做的题也做错', tip: '学习方法 · 信息够，直接作答' },
@@ -170,7 +206,8 @@ async function boot() {
   let justLogged = false;
   try { justLogged = sessionStorage.getItem('qc_just_logged_in') === '1'; } catch (e) {}
   updateNudge();
-  const needLogin = !!(S.health && S.health.auth && !S.token);
+  // 本机回环免登录（2026-11-27）：health.local=true 时本机不弹登录页
+  const needLogin = !!(S.health && S.health.auth && !S.health.local && !S.token);
   if (!needLogin && !profileReady() && S.online && (justLogged || !load(LS.nudgeSeen, false))) {
     setTimeout(showProfileNudge, 300);
   }
@@ -216,14 +253,16 @@ async function connect(first) {
     const h = await api('/api/health');
     applyHealth(h);
     hideOffline();
-    if (h && h.auth && !S.token) {
-      // 账号模式未登录（lan-share 02）：弹登录页，档案同步等登录后再做
+    if (h && h.auth && !h.local && !S.token) {
+      // 账号模式未登录（lan-share 02）：弹登录页，档案同步等登录后再做。
+      // 本机回环免登录（2026-11-27）：127.0.0.1 打开不弹登录页，直接进；
+      // 档案走下方单人口径（本机带旧令牌时仍是账号口径，互不打扰）
       showLogin();
       return true;
     }
     try {
       const sp = await api('/api/profile');
-      if (h && h.auth) {
+      if (h && h.auth && S.token) {
         // 账号模式：档案跟账号走——每人一个服务器槽，互不污染。
         // 服务器有档案 → 首次拉下来（每账号只拉一次，本地改动不被覆盖）；
         // 服务器空而本地有真档案 → 首次绑定上传；换账号/换设备都能续上。
@@ -811,7 +850,9 @@ function aiEl(m) {
         ? ack + '<p class="wait-note">写回答之前，想先跟您确认几项信息，这样结论会更贴合您家孩子。<br>'
           + '不想填也没关系，直接跳过，我按通用情况来答。</p>'
           + '<button class="act primary wait-btn" data-act="form">补充这几项信息</button>'
-        : '<p style="color:#93a1af">' + (m.agent ? m.agent.name + '正在组织答案…' : '正在理解您的问题…') + '</p>')
+        : '<div class="work"><span class="work-dots"><i></i><i></i><i></i></span>'
+          + '<span class="work-text">' + (m.agent ? m.agent.name + '正在组织答案…' : '正在认真看您的问题…')
+          + '</span></div>')
     + (m.streaming ? '<span class="caret"></span>' : '') + '</div>'
     + (footText ? '<div class="ai-foot">' + esc(footText) + '</div>' : '');
 
@@ -903,7 +944,7 @@ function setBusy(busy) {
   b.classList.toggle('stop', busy);
   b.innerHTML = busy ? ICON_STOP : ICON_SEND;
   const inp = $('#input');
-  if (busy) inp.placeholder = '正在深度思考中…';
+  if (busy) inp.placeholder = '正在认真想，马上就好…';
   else updatePlaceholder();
 }
 
@@ -1520,7 +1561,7 @@ function collectProfile() {
 let readerRepId = null;   // 预览层当前展示的是哪一份，删它时要能顺手关掉
 async function makeReport(m) {
   if (!S.online) { toast('未连接本地服务'); return; }
-  toast('正在生成报告…');
+  toast('正在写规划报告，稍等片刻…');
   try {
     const r = await api('/api/report', {
       qid: m.qid || '', flow: m.flow || deepFlow(), question: m.question, agent_id: m.agent.id, slots: m.slots || {},

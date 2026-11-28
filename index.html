@@ -215,6 +215,14 @@ a.ref:hover{background:var(--brand);color:#fff}
 .act.primary:hover{opacity:.92;color:#fff}
 .caret{display:inline-block;width:2px;height:14px;background:var(--brand);vertical-align:-2px;animation:bl 1s steps(2) infinite}
 @keyframes bl{50%{opacity:0}}
+/* 等待小文案（WorkBuddy 同款）：三点依次跳动 + 句子淡出淡入轮换，让家长知道没卡住 */
+.work{display:inline-flex;align-items:center;gap:9px;margin:8px 0 6px;font-size:14px;color:#93a1af}
+.work-dots{display:inline-flex;gap:3.5px;flex:none}
+.work-dots i{width:5px;height:5px;border-radius:50%;background:var(--brand);animation:workdot 1.25s ease-in-out infinite}
+.work-dots i:nth-child(2){animation-delay:.18s}
+.work-dots i:nth-child(3){animation-delay:.36s}
+@keyframes workdot{0%,64%,100%{transform:translateY(0);opacity:.4}32%{transform:translateY(-4px);opacity:1}}
+.work-text{transition:opacity .24s ease}
 /* ---------- 输入 ---------- */
 .composer{
   flex:none;display:flex;gap:8px;align-items:flex-end;

@@ -259,16 +259,20 @@ class Handler(BaseHTTPRequestHandler):
             return True
         if path in self.AUTH_EXEMPT or not path.startswith("/api/"):
             return True
-        # 管理台只开给本机（lan-share 03）：能摸到 127.0.0.1 的就是这台机器的主人，
-        # 让老板在自己电脑上还要给自己输令牌没有意义；接口层另有 _local_admin 二次校验。
-        if path.startswith("/api/admin/") and self._local_admin():
-            return True
+        # 先认令牌，再按来源放行（2026-11-27 本机免登录）。
+        # 顺序很重要：带了有效令牌就一律按照令牌归属账号走（本机登录过的账号档案仍生效，
+        # 不会被「本机免登录」顶掉）；没令牌时，回环请求放行（本机主人），qc_phone 为 None
+        # → 档案走共享 data/profile.json 单人口径；非回环（同事内网 IP）仍要令牌 401。
+        # 注意：本机用局域网 IP 打开自己（如 10.x.x.x）来源不是回环，按同事口径要令牌
+        # ——本机请用 127.0.0.1；管理台另有 _local_admin 二次校验（lan-share 03）。
         phone = accounts.check_token(self.headers.get("X-QC-Token"))
-        if not phone:
-            self._json({"error": "unauthorized", "message": "请先登录"}, 401)
-            return False
-        self.qc_phone = phone
-        return True
+        if phone:
+            self.qc_phone = phone
+            return True
+        if self._local_admin():
+            return True
+        self._json({"error": "unauthorized", "message": "请先登录"}, 401)
+        return False
 
     def _log_account(self, rid):
         """每题日志头部记一行账号（lan-share 02）：归因是谁在问。"""
@@ -306,8 +310,10 @@ class Handler(BaseHTTPRequestHandler):
                 # health 是免登录口：app 段必须脱敏——share_pin 回传等于把口令发给内网任何人
                 # （2026-11-26 实测 8777 可未登录读到 share_pin，一并修）
                 "app": {k: v for k, v in (cfg.get("app") or {}).items() if k != "share_pin"},
-                # 前端据此决定要不要弹登录页（lan-share 02）
+                # 前端据此决定要不要弹登录页（lan-share 02）；
+                # local=本机回环（2026-11-27）：本机免登录直接进，同事从内网 IP 进来才弹
                 "auth": accounts.auth_enabled(cfg),
+                "local": self._local_admin(),
                 "mode": "real" if (llm_ready(cfg) or cfg["rag"].get("enabled")) else "mock",
             })
         if path == "/api/profile":
