@@ -53,3 +53,6 @@ logs_rag/
 
 # 复刻实验台：每场实验的对话留痕与对照表（重要场次结果人工归档进 docs/）
 lab/sessions/
+
+# 发布脚本本地状态（记录上次发布的 commit，不进版本控制）
+deploy/.last_deployed
