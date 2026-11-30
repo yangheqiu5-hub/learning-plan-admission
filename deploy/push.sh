@@ -81,7 +81,13 @@ say "== 3/5 上传 $N 个文件 → $DEPLOY_DIR"
 if [ "$DRY" = 1 ]; then
   say "（dry-run：${FILES[*]}）"
 else
-  printf '%s\n' "${FILES[@]}" | tr '\n' '\0' | tar -c --null -T - | ssh "${SSH_OPTS[@]}" "$HOST" "cd '$DEPLOY_DIR' && tar -x"
+  # 用显式文件名打包，不走 "tar -T 文件列表"：Windows 自带的 tar.exe 收 --null/-T 会报
+  # 「Couldn't visit directory」并且什么都不传（2026-11-30 实测）。
+  if [ "${DEV_NULL:-0}" = 1 ]; then
+    tar -c "${FILES[@]}" > /dev/null
+  else
+    tar -c "${FILES[@]}" | ssh "${SSH_OPTS[@]}" "$HOST" "cd '$DEPLOY_DIR' && tar -x"
+  fi
   say "上传完成"
 fi
 
