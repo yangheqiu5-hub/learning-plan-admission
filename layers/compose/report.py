@@ -66,7 +66,8 @@ def build_report(question, agent, child, slots, evidence, gate, kind, cfg):
     }
 
 
-def build_report_consult(cfg, agent, child, question, messages, evidence, gate, kind, slots=None):
+def build_report_consult(cfg, agent, child, question, messages, evidence, gate, kind, slots=None,
+                        intent=None):
     """问诊版九板块报告（ADR-0022）：整场对话 → 剧本「第二层 · 规划报告」→ Markdown 详版。
 
     与旧版 JSON 报告（build_report）并存：问诊官走这条，其余官照旧。
@@ -81,7 +82,11 @@ def build_report_consult(cfg, agent, child, question, messages, evidence, gate, 
         for m in (messages or [])
         if isinstance(m, dict) and m.get("role") in ("user", "assistant")
         and str(m.get("content") or "").strip())
-    parts = [playbook, "【孩子档案】\n%s" % profile_facts(child)]
+    parts = [playbook]
+    if intent:
+        # P2（2026-11-28）首轮主诉类型锚：给报告撰写器定调，避免把概念/事实题写成方案报告
+        parts.append("本场对话主诉类型：%s %s" % (intent.get("id"), intent.get("name")))
+    parts.append("【孩子档案】\n%s" % profile_facts(child))
     if slots:
         parts.append("已知信息：%s" % json.dumps(slots, ensure_ascii=False))
     if evidence:

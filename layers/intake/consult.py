@@ -226,14 +226,33 @@ def _no_evidence_rule(evidence):
             "这些一律属于「资料没有」，不许用常识补。")
 
 
+# 五类 → 剧本走法提示（P2 2026-11-30 修正）：问诊轮的「先问还是先答」由类型定——
+# 事实/概念类直接答（治「只问不答」），决策/方案类先问后答（剧本三分里的反推链路），
+# 原因类差别诊断。初版注的是五类「回答层」样式（决策类=先给推荐与备选），qc_flow_check
+# 题3 实测会把给结论提前到问诊轮、物化抢先出场，反推链路被跳过——收口表述才轮到回答层。
+_TYPE_HINT = {
+    "L1": "求证类：先给判定（成立/部分成立/不成立）与依据，再衔接接下来怎么核实",
+    "L2": "选择规划类：按剧本反推链路先问清条件（方向/现状/资源），问够再给推荐与备选，本轮不抢跑给结论",
+    "L3": "原因类：先按剧本差别诊断式弄清孩子的具体情况，再展开破立分析",
+    "L4": "概念/信息类：资料里有答案就直接答（政策制度题按数字骨架全景作答），不要只问不答",
+    "L5": "方案类：先问够关键条件（方向/现状/资源）再给方案，问诊期间不下最终结论",
+}
+
+
 def build_messages(cfg, agent, child, question, slots, evidence, gate, kind, coverage,
-                   history, ask_round, note="", pending=""):
-    """问诊轮消息组装：剧本（system）+ 档案 + 已知 + 资料 + 对话历史（实验台同构）。"""
+                   history, ask_round, note="", pending="", intent=None):
+    """问诊轮消息组装：剧本（system）+ 类型 + 档案 + 已知 + 资料 + 对话历史（实验台同构）。"""
     cc = consult_cfg(cfg)
     playbook = load_playbook(agent) or (
         "你是「%s」，负责%s。与家长做多轮对话式问诊：每轮问一至三个短问题，问够了再给简版结论。"
         % (agent["name"], agent["persona"]))
     blocks = [playbook]
+    hint = _TYPE_HINT.get((intent or {}).get("id") or "")
+    if hint:
+        # 类型与剧本三分（政策事实/选择规划/当下问题）不是一套分类，这里只注入「走法」
+        # （先问还是先答）；收口表述仍由剧本五类回答层支配，剧本保有最终裁量权。
+        blocks.append("【本场主诉类型】%s %s——主诉已判定，按「%s」的走法执行，"
+                      "不要现场改判其他类。" % (intent.get("id"), intent.get("name"), hint))
     if child is not None:
         blocks.append("【孩子档案】\n%s" % profile_facts(child))
     if slots:

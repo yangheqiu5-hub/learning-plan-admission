@@ -389,9 +389,18 @@ class Handler(BaseHTTPRequestHandler):
         ask_round = max(0, int(data.get("ask_round") or 0))
         history = data.get("messages") or []
         pending = (data.get("consult_pending") or "").strip()
+        # P2（2026-11-28）类型注入：主诉 = 对话里第一条家长发言，与 prepare 首轮写入的是
+        # 同一条缓存记录（键=主诉原文）；evidence 不传 → 吃缓存，不重发判定模型。
+        intent = None
+        first_user = next((str(m.get("content") or "").strip()
+                           for m in (history or [])
+                           if isinstance(m, dict) and m.get("role") == "user"
+                           and str(m.get("content") or "").strip()), "") or (question or "")
+        if first_user:
+            intent, _why = detect_intent(first_user, cfg, child_for_prompt, agent, want_ask=False)
         messages = consult.build_messages(
             cfg, agent, child_for_prompt, question, slots, evidence, gate, kind, coverage,
-            history, ask_round, note=note, pending=pending)
+            history, ask_round, note=note, pending=pending, intent=intent)
         sys_len = sum(len(m.get("content") or "") for m in messages)
         LOG.info("[%s] C-01 问诊轮 | 第 %d/%d 轮 | 历史 %d 条 | 提示词 %d 字 | 片段 %d 条 | 待决冲突=%s",
                  rid, ask_round + 1, cc["max_rounds"], len(history), sys_len, len(evidence),
@@ -947,6 +956,17 @@ class Handler(BaseHTTPRequestHandler):
                      rid, len(slots), json.dumps(slots, ensure_ascii=False) if slots else "-",
                      len(missing), ",".join(s["key"] for s in missing) or "-", time.time() - t)
 
+            def _detect(*args, **kwargs):
+                # 旧并行版在 future.result() 上兜异常；改串行后要在这里接住，
+                # 否则一次判定异常会把整次 prepare 打成 500。
+                # 2026-11-28 上移到 consult 分支之前（P2）：问诊流首轮也要判类型，
+                # 原位置在 consult return 之后，分支内调用会 NameError。
+                try:
+                    return detect_intent(*args, **kwargs)
+                except Exception as exc:
+                    LOG.warning("[%s] T-00 判定异常：%s", rid, exc)
+                    return None, "判定异常（%s）" % type(exc).__name__
+
             # ── 对话式问诊（ADR-0022 两官试点）──────────────────────────────
             # 问诊官：跳过类型判定与表单——问什么、何时收口由剧本在 chat 侧驱动。
             # 档案口径（用户专项要求）：档案进上下文、档案已有的不反问、
@@ -979,6 +999,14 @@ class Handler(BaseHTTPRequestHandler):
                          rid, agent["name"], ask_round + 1, cc["max_rounds"],
                          "、".join(u["key"] for u in pend) or "-",
                          mode or "-", "ok" if consult.load_playbook(agent).strip() else "缺失")
+                # P2（2026-11-28）类型注入：首轮判一次类型（want_ask=False 只判类型，结果
+                # 进 INTENT_CACHE）；chat/报告侧按 messages 首条 user 取同一主诉吃缓存，
+                # 零额外调用。类型只作剧本分流提示——剧本自己有最终裁量权。
+                intent, intent_why = None, ""
+                if ask_round <= 0:
+                    intent, intent_why = _detect(question, cfg, child, agent, want_ask=False)
+                    LOG.info("[%s] T-00 类型（问诊首轮）| %s | %s", rid,
+                             (intent or {}).get("name", "未启用"), intent_why)
                 return self._json({
                     "agent": {"id": agent["id"], "name": agent["name"], "persona": agent["persona"]},
                     "trace": trace,
@@ -1008,7 +1036,7 @@ class Handler(BaseHTTPRequestHandler):
                     "gate": gate,
                     "kind": kind,
                     "child_brief": child_brief(child),
-                    "intent": None,
+                    "intent": {"id": intent["id"], "name": intent["name"]} if intent else None,
                     "session_context": ctx,
                     "mode": "mock" if not llm_ready(cfg) else "real",
                     "rag_source": ev_src,
@@ -1020,16 +1048,6 @@ class Handler(BaseHTTPRequestHandler):
             # 把轮次、已问槽位、本轮回答一起带过去，否则模型会把第一轮的问句再弹一遍。
             t_par = time.time()
             got_out = {}
-
-            def _detect(*args, **kwargs):
-                # 旧并行版在 future.result() 上兜异常；改串行后要在这里接住，
-                # 否则一次判定异常会把整次 prepare 打成 500。
-                try:
-                    return detect_intent(*args, **kwargs)
-                except Exception as exc:
-                    LOG.warning("[%s] T-00 判定异常：%s", rid, exc)
-                    return None, "判定异常（%s）" % type(exc).__name__
-
             ack, tree = "", []
             if restricted:
                 # 收紧模式：类型照判，但不规划追问——省掉一次 8—17s 的调用。
@@ -1414,11 +1432,18 @@ class Handler(BaseHTTPRequestHandler):
             if flow_code:
                 LOG.info("[%s] %s %s", rid, flow_code, flow_note)
             if flow == "consult" and data.get("messages"):
+                msgs = data.get("messages") or []
                 LOG.info("[%s] ─────── 生成报告（问诊版）| 专家=%s | 对话 %d 条 | 片段=%d 条",
-                         rid, agent["name"], len(data.get("messages") or []), len(evidence))
+                         rid, agent["name"], len(msgs), len(evidence))
+                # P2（2026-11-28）报告同带首轮主诉类型：与 chat 侧同一主诉，吃同一缓存
+                _fu = next((str(m.get("content") or "").strip()
+                            for m in msgs
+                            if isinstance(m, dict) and m.get("role") == "user"
+                            and str(m.get("content") or "").strip()), "") or (question or "")
+                _intent, _ = detect_intent(_fu, cfg, child, agent, want_ask=False)
                 report = build_report_consult(cfg, agent, child, question,
-                                              data.get("messages") or [], evidence, gate,
-                                              kind, slots=slots)
+                                              msgs, evidence, gate,
+                                              kind, slots=slots, intent=_intent)
                 report["disclaimer"] = DISCLAIMER_TEXT[kind]
                 report["watermark"] = cfg.get("app", {}).get("watermark", "")
                 report["generated_at"] = time.strftime("%Y-%m-%d %H:%M")
