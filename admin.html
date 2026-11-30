@@ -15,14 +15,15 @@ body { font: 14px/1.6 "PingFang SC", "Microsoft YaHei", sans-serif; color: var(-
 .top input[type=date], .top select, .top input[type=search] {
   border: 1px solid var(--line); border-radius: 8px; padding: 7px 10px; font-size: 13px; background: #fff; outline: none;
 }
-.top input[type=search] { width: 240px; }
+.top input[type=search] { width: 220px; }
+.top select { max-width: 220px; }
 .tab { border: 1px solid var(--line); background: #fff; border-radius: 8px; padding: 7px 14px; font-size: 13px; cursor: pointer; color: var(--dim); }
 .tab.on { background: var(--blue); border-color: var(--blue); color: #fff; }
 .count { font-size: 12.5px; color: var(--dim); }
 table { width: 100%; border-collapse: collapse; background: #fff; border-radius: 10px; overflow: hidden; box-shadow: 0 1px 4px rgba(20,35,50,.06); }
 th, td { padding: 9px 10px; text-align: left; font-size: 13px; border-bottom: 1px solid #edf2f6; vertical-align: top; }
 th { color: var(--dim); font-weight: 500; font-size: 12.5px; background: #f8fafc; white-space: nowrap; }
-td.q { max-width: 340px; }
+td.q { max-width: 320px; }
 td .qq { cursor: pointer; }
 td .qq:hover { color: var(--blue); }
 .mono { font-family: Consolas, monospace; font-size: 12.5px; }
@@ -47,15 +48,19 @@ pre { margin-top: 8px; background: #20272e; color: #cfe3d8; padding: 12px; borde
     <span class="sp"></span>
     <button class="tab on" id="tabQ">问题流</button>
     <button class="tab" id="tabA">账号</button>
-    <input type="date" id="day">
-    <input type="search" id="filter" placeholder="按账号/问题过滤">
+    <input type="date" id="dayFrom" title="起始日期">
+    <span class="dim">—</span>
+    <input type="date" id="dayTo" title="结束日期">
+    <select id="accSel" title="按账号过滤"><option value="">全部账号</option></select>
+    <input type="search" id="filter" placeholder="关键词：题目 / qid">
+    <button class="tab" id="exportBtn">导出 CSV</button>
     <button class="tab" id="refresh">刷新</button>
     <span class="count" id="count"></span>
   </div>
 
   <div id="viewQ">
     <table>
-      <thead><tr><th>时间</th><th>账号</th><th>问题</th><th>官</th><th>字数</th><th>耗时</th><th>证据</th><th>警告</th></tr></thead>
+      <thead><tr><th>日期</th><th>时间</th><th>账号</th><th>问题</th><th>官</th><th>字数</th><th>耗时</th><th>证据</th><th>警告</th></tr></thead>
       <tbody id="qrows"></tbody>
     </table>
   </div>
@@ -72,48 +77,61 @@ pre { margin-top: 8px; background: #20272e; color: #cfe3d8; padding: 12px; borde
 <script>
 const $ = s => document.querySelector(s);
 const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-let ITEMS = [], DAY = '';
+const pad2 = n => String(n).padStart(2, '0');
+let ITEMS = [], DAY_FROM = '', DAY_TO = '', ACC_CACHE = null;
 
 function today8() {
   const d = new Date();
-  return '' + d.getFullYear() + String(d.getMonth()+1).padStart(2,'0') + String(d.getDate()).padStart(2,'0');
+  return '' + d.getFullYear() + pad2(d.getMonth()+1) + pad2(d.getDate());
+}
+function dayAgo8(n) {
+  const d = new Date();
+  d.setDate(d.getDate() - n);
+  return '' + d.getFullYear() + pad2(d.getMonth()+1) + pad2(d.getDate());
+}
+function toInput(d8) { return d8.slice(0,4) + '-' + d8.slice(4,6) + '-' + d8.slice(6,8); }
+function fromInput(v) { return (v || '').replaceAll('-', '') || today8(); }
+
+function currentQuery(limit) {
+  let from = fromInput($('#dayFrom').value);
+  let to = fromInput($('#dayTo').value);
+  if (from > to) { const t = from; from = to; to = t; }
+  return new URLSearchParams({from: from, to: to, account: $('#accSel').value, q: $('#filter').value.trim(), limit: String(limit || 500)});
 }
 
-async function loadSummary() {
-  const day = ($('#day').value || '').replaceAll('-', '') || today8();
-  DAY = day;
-  const r = await fetch('/api/admin/summary?day=' + day);
+async function loadSearch() {
+  const p = currentQuery(500);
+  const r = await fetch('/api/admin/search?' + p.toString());
   const j = await r.json();
   ITEMS = j.items || [];
+  DAY_FROM = j.from || p.get('from');
+  DAY_TO = j.to || p.get('to');
+  let count = ITEMS.length + ' 题';
+  if (j.truncated) count += '（仅显示前 ' + ITEMS.length + ' 条，请缩小范围或用导出）';
+  $('#count').textContent = count;
   renderQ();
-}
-
-function passes(it) {
-  const f = $('#filter').value.trim();
-  if (!f) return true;
-  return (it.account || '').includes(f) || (it.question || '').includes(f) || (it.qid || '').includes(f);
+  loadAccounts().catch(() => {});
 }
 
 function renderQ() {
   const tb = $('#qrows');
-  const list = ITEMS.filter(passes);
-  $('#count').textContent = list.length + ' 题';
-  tb.innerHTML = list.map(it => `
+  tb.innerHTML = ITEMS.map(it => `
     <tr>
+      <td class="mono">${esc(it.day || '')}</td>
       <td class="mono">${esc(it.time)}</td>
       <td>${esc(it.account || '—')}</td>
-      <td class="q"><span class="qq" data-f="${esc(it.file)}">${esc(it.question || '(未记录)')}</span></td>
+      <td class="q"><span class="qq" data-d="${esc(it.day)}" data-f="${esc(it.file)}">${esc(it.question || '(未记录)')}</span></td>
       <td>${esc(it.agent || '—')}</td>
       <td class="mono">${it.chars == null ? '—' : it.chars}</td>
       <td class="mono">${it.elapsed == null ? '—' : it.elapsed.toFixed(1) + 's'}</td>
       <td class="mono">${it.evidence == null ? '—' : it.evidence}</td>
       <td class="mono">${it.warnings ? '<span class="warn">' + it.warnings + '</span>' : '0'}</td>
-    </tr>`).join('') || '<tr><td colspan="8" class="err">这一天还没有提问记录</td></tr>';
-  tb.querySelectorAll('.qq').forEach(el => el.onclick = () => showDetail(el.dataset.f));
+    </tr>`).join('') || '<tr><td colspan="9" class="err">这个区间还没有提问记录</td></tr>';
+  tb.querySelectorAll('.qq').forEach(el => el.onclick = () => showDetail(el.dataset.d, el.dataset.f));
 }
 
-function showDetail(file) {
-  const it = ITEMS.find(x => x.file === file);
+function showDetail(day, file) {
+  const it = ITEMS.find(x => x.file === file && x.day === day);
   if (!it) return;
   const d = $('#detail');
   d.style.display = '';
@@ -122,7 +140,7 @@ function showDetail(file) {
     <div class="meta">
       <span>账号：${esc(it.account || '—')}</span>
       <span>官：${esc(it.agent || '—')}</span>
-      <span>时间：${esc(it.time)}</span>
+      <span>时间：${esc(it.day || '')} ${esc(it.time)}</span>
       <span>耗时：${it.elapsed == null ? '—' : it.elapsed.toFixed(1) + 's'}</span>
       <span>字数：${it.chars == null ? '—' : it.chars}</span>
       <span>证据：${it.evidence == null ? '—' : it.evidence + ' 段'}</span>
@@ -133,7 +151,7 @@ function showDetail(file) {
     <details><summary>完整日志原文</summary><pre id="rawlog">加载中…</pre></details>`;
   const ans = d.querySelector('#detailAns');
   const pre = d.querySelector('#rawlog');
-  fetch('/api/admin/log?day=' + DAY + '&file=' + encodeURIComponent(file))
+  fetch('/api/admin/log?day=' + encodeURIComponent(day) + '&file=' + encodeURIComponent(file))
     .then(r => r.json())
     .then(j => {
       ans.textContent = j.answer || '（此题日志未记回答全文——旧日志或生成中断）';
@@ -143,21 +161,29 @@ function showDetail(file) {
 }
 
 async function loadAccounts() {
-  const r = await fetch('/api/admin/accounts');
-  const j = await r.json();
+  if (!ACC_CACHE) {
+    const r = await fetch('/api/admin/accounts');
+    const j = await r.json();
+    ACC_CACHE = j.items || [];
+  }
+  const list = ACC_CACHE;
+  const sel = $('#accSel');
+  const cur = sel.value;
+  sel.innerHTML = '<option value="">全部账号</option>' + list.map(a =>
+    '<option value="' + esc(a.phone) + '">' + esc((a.name || '未命名') + '（' + a.phone + '）') + '</option>'
+  ).join('');
+  sel.value = cur;
   const tb = $('#arows');
-  const list = (j.items || []);
   tb.innerHTML = list.map(a => `
     <tr>
       <td class="mono">${esc(a.phone)}</td>
-      <td><span class="qq" data-p="${esc(a.phone)}" data-n="${esc(a.name)}" style="cursor:pointer;color:var(--blue)">${esc(a.name)}</span></td>
+      <td><span class="qq" data-p="${esc(a.phone)}" style="cursor:pointer;color:var(--blue)">${esc(a.name)}</span></td>
       <td class="dim">${esc(a.created || '')}</td>
       <td class="dim">${esc(a.last_seen || '')}</td>
       <td class="kids">${(a.kids || []).map(k => esc((k.name || '未填') + '｜' + (k.grade || '?') + '｜' + (k.district || '?'))).join('；') || '（还没建档案）'}</td>
     </tr>`).join('') || '<tr><td colspan="5" class="err">还没有账号登录过</td></tr>';
-  // 点账号名 → 切回问题流并按该账号过滤（跨天看：改日期再看）
   tb.querySelectorAll('.qq').forEach(el => el.onclick = () => {
-    $('#filter').value = el.dataset.p;
+    $('#accSel').value = el.dataset.p;
     switchTab('Q');
   });
 }
@@ -168,19 +194,33 @@ function switchTab(which) {
   $('#tabA').classList.toggle('on', !q);
   $('#viewQ').style.display = q ? '' : 'none';
   $('#viewA').style.display = q ? 'none' : '';
-  if (!q) loadAccounts();
+  if (q) loadSearch(); else loadAccounts().catch(() => {});
 }
 
 $('#tabQ').onclick = () => switchTab('Q');
 $('#tabA').onclick = () => switchTab('A');
-$('#refresh').onclick = () => { switchTab($('#tabA').classList.contains('on') ? 'A' : 'Q'); };
-$('#filter').oninput = () => renderQ();
-$('#day').onchange = () => loadSummary();
+$('#refresh').onclick = () => { ACC_CACHE = null; switchTab($('#tabA').classList.contains('on') ? 'A' : 'Q'); };
+$('#dayFrom').onchange = loadSearch;
+$('#dayTo').onchange = loadSearch;
+$('#accSel').onchange = loadSearch;
+
+let debounceTimer = null;
+$('#filter').oninput = () => {
+  clearTimeout(debounceTimer);
+  debounceTimer = setTimeout(loadSearch, 300);
+};
+$('#filter').onkeydown = e => { if (e.key === 'Enter') { clearTimeout(debounceTimer); loadSearch(); } };
+
+$('#exportBtn').onclick = () => {
+  const p = currentQuery(1000);
+  window.open('/api/admin/export?' + p.toString(), '_blank');
+};
 
 (function init() {
   const t = today8();
-  $('#day').value = t.slice(0,4) + '-' + t.slice(4,6) + '-' + t.slice(6,8);
-  loadSummary().catch(() => { $('#count').textContent = '加载失败（管理台仅限本机访问）'; });
+  $('#dayFrom').value = toInput(t);
+  $('#dayTo').value = toInput(t);
+  loadSearch().catch(() => { $('#count').textContent = '加载失败（管理台仅限本机访问）'; });
 })();
 </script>
 </body>

@@ -228,6 +228,17 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(data)
 
+    def _csv(self, text, filename):
+        """导出 CSV（管理台 A 块）：UTF-8-SIG 让 Excel 直接认出中文，不用另存。"""
+        data = b"\xef\xbb\xbf" + str(text or "").encode("utf-8")
+        self.send_response(200)
+        self.send_header("Content-Type", "text/csv; charset=utf-8")
+        self.send_header("Content-Disposition", 'attachment; filename="%s"' % filename)
+        self.send_header("Content-Length", str(len(data)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(data)
+
     def _sse_start(self):
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream; charset=utf-8")
@@ -259,9 +270,12 @@ class Handler(BaseHTTPRequestHandler):
             return True
         if path in self.AUTH_EXEMPT or not path.startswith("/api/"):
             return True
-        # 管理台只开给本机（lan-share 03）：能摸到 127.0.0.1 的就是这台机器的主人，
-        # 让老板在自己电脑上还要给自己输令牌没有意义；接口层另有 _local_admin 二次校验。
-        if path.startswith("/api/admin/") and self._local_admin():
+        # 本机回环一律放行（2026-11-27 本机免登录）：能摸到 127.0.0.1 的就是这台机器
+        # 的主人，管理台（lan-share 03）早就是这个口径，现在扩展到全部接口——本机打开
+        # 不用输手机号和口令，同事从内网 IP 进来照样要令牌。本机未带令牌时 qc_phone
+        # 为 None，档案走共享 data/profile.json（单人口径）。注意：本机用局域网 IP
+        # 打开自己（如 10.x.x.x）来源不是回环，按同事口径要令牌——本机请用 127.0.0.1。
+        if self._local_admin():
             return True
         phone = accounts.check_token(self.headers.get("X-QC-Token"))
         if not phone:
@@ -306,8 +320,10 @@ class Handler(BaseHTTPRequestHandler):
                 # health 是免登录口：app 段必须脱敏——share_pin 回传等于把口令发给内网任何人
                 # （2026-11-26 实测 8777 可未登录读到 share_pin，一并修）
                 "app": {k: v for k, v in (cfg.get("app") or {}).items() if k != "share_pin"},
-                # 前端据此决定要不要弹登录页（lan-share 02）
+                # 前端据此决定要不要弹登录页（lan-share 02）；
+                # local=本机回环（2026-11-27）：本机免登录直接进，同事从内网 IP 进来才弹
                 "auth": accounts.auth_enabled(cfg),
+                "local": self._local_admin(),
                 "mode": "real" if (llm_ready(cfg) or cfg["rag"].get("enabled")) else "mock",
             })
         if path == "/api/profile":
@@ -348,6 +364,26 @@ class Handler(BaseHTTPRequestHandler):
             if not self._local_admin():
                 return self._json({"error": "not found"}, 404)
             return self._json({"items": adminview.accounts_view()})
+        if path == "/api/admin/search":
+            # 管理台 · 跨天问题流（A 块）：日期区间 + 账号 + 关键词，只读日志
+            if not self._local_admin():
+                return self._json({"error": "not found"}, 404)
+            from urllib.parse import parse_qs, urlparse
+            qs = parse_qs(urlparse(self.path).query)
+            one = lambda k, d="": (qs.get(k) or [d])[0]
+            return self._json(adminview.search_questions(
+                one("from"), one("to"), one("account"), one("q"), one("limit", "500")))
+        if path == "/api/admin/export":
+            # 管理台 · 导出当前筛选结果为 CSV（同一套过滤，导出上限放宽到 1000 行）
+            if not self._local_admin():
+                return self._json({"error": "not found"}, 404)
+            from urllib.parse import parse_qs, urlparse
+            qs = parse_qs(urlparse(self.path).query)
+            one = lambda k, d="": (qs.get(k) or [d])[0]
+            res = adminview.search_questions(
+                one("from"), one("to"), one("account"), one("q"), one("limit", "1000"))
+            return self._csv(adminview.search_csv(res["items"]),
+                             "qicheng-questions-%s-%s.csv" % (res["from"], res["to"]))
         if path == "/api/sessions":
             return self._json(read_json(SESSION_PATH, {}))
         if path.startswith("/api/career/cards"):

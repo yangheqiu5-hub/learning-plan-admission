@@ -6,6 +6,8 @@
 不是给日志考试用的。每题文件的头两行是准的（时间戳文件名 + 「# 问题：」头），
 其余字段全靠正则从行里抠，抠不到留空。
 """
+import csv
+import io
 import json
 import os
 import re
@@ -52,8 +54,12 @@ def _files_of(day):
     return sorted((f for f in os.listdir(d) if _is_question_log(f)), reverse=True)
 
 
-def parse_one(day, fname):
-    """一个日志文件 → 一条摘要（字段宽容，缺了就是 None）。"""
+def parse_one(day, fname, with_text=True):
+    """一个日志文件 → 一条摘要（字段宽容，缺了就是 None）。
+
+    with_text=False 时跳过「回答全文」解析——跨天搜索只取指标，
+    省掉每行一次整文件 JSON 反序列化；全文仍由 read_log 按需取。
+    """
     path = os.path.join(LOGS_DIR, str(day), fname)
     try:
         with open(path, encoding="utf-8", errors="replace") as f:
@@ -71,7 +77,7 @@ def parse_one(day, fname):
             question = ln[len("# 问题："):].strip()
             break
     acc = _RE_ACCOUNT.search(raw)
-    text = extract_answer(raw)
+    text = extract_answer(raw) if with_text else None
     chars = _RE_CHARS.findall(raw)
     elapsed = _RE_ELAPSED.findall(raw)
     evid = _RE_EVID.findall(raw)
@@ -79,6 +85,7 @@ def parse_one(day, fname):
     agent = _RE_AGENT.search(raw)
     t = fname.split("-", 1)[0]
     return {
+        "day": str(day),
         "file": fname,
         "time": ("%s:%s:%s" % (t[0:2], t[2:4], t[4:6])) if len(t) >= 6 else t,
         "qid": qid_m.group(1),
@@ -166,3 +173,92 @@ def accounts_view():
 
 def today():
     return time.strftime("%Y%m%d")
+
+
+def _norm_day(value, fallback):
+    """'YYYYMMDD' 合法则原样返回，否则回落 fallback。"""
+    v = str(value or "").strip()
+    return v if re.fullmatch(r"\d{8}", v) else fallback
+
+
+def _day_dirs():
+    """logs/ 下所有真实存在的日期目录，新的在前。"""
+    if not os.path.isdir(LOGS_DIR):
+        return []
+    return sorted((d for d in os.listdir(LOGS_DIR)
+                   if re.fullmatch(r"\d{8}", d)
+                   and os.path.isdir(os.path.join(LOGS_DIR, d))), reverse=True)
+
+
+MAX_RANGE_DAYS = 92
+MAX_ROWS = 1000
+
+
+def search_questions(day_from=None, day_to=None, account="", q="", limit=500):
+    """管理台 · 跨天问题流（A 块）：日期区间 + 账号 + 关键词检索。
+
+    只读日志：按天倒序、天内按文件名（HHMMSS 前缀）倒序；命中到 limit 即停，
+    truncated 标记「还有更多没取」。日期与 limit 都钳制，坏参数不炸页面。
+    """
+    to_day = _norm_day(day_to, today())
+    from_day = _norm_day(day_from, to_day)
+    if from_day > to_day:
+        from_day, to_day = to_day, from_day
+    try:
+        limit = max(1, min(MAX_ROWS, int(limit)))
+    except (TypeError, ValueError):
+        limit = 500
+    in_range = [d for d in _day_dirs() if from_day <= d <= to_day]
+    truncated = len(in_range) > MAX_RANGE_DAYS
+    days = in_range[:MAX_RANGE_DAYS]
+    acc = str(account or "").strip()
+    kw = str(q or "").strip().lower()
+    items, scanned = [], 0
+    for day in days:
+        for fname in _files_of(day):
+            scanned += 1
+            one = parse_one(day, fname, with_text=False)
+            if not one:
+                continue
+            if acc:
+                label = one.get("account") or ""
+                if acc not in label and acc != (one.get("account_phone") or ""):
+                    continue
+            if kw and kw not in ((one.get("question") or "") + " " + (one.get("qid") or "")).lower():
+                continue
+            items.append(one)
+            if len(items) >= limit:
+                truncated = True
+                break
+        if len(items) >= limit:
+            break
+    return {"items": items, "scanned": scanned, "truncated": truncated,
+            "from": from_day, "to": to_day, "limit": limit}
+
+
+_CSV_COLUMNS = ("日期", "时间", "账号", "手机号", "qid", "问题", "专家",
+                "字数", "耗时(秒)", "证据(段)", "收口", "警告数", "日志文件")
+
+
+def _csv_cell(value):
+    """CSV 单元格：None→空串；'=+-@' 开头前置单引号，防 Excel 公式注入。"""
+    text = "" if value is None else str(value)
+    return "'" + text if text[:1] in ("=", "+", "-", "@") else text
+
+
+def search_csv(items):
+    """把 search_questions 的结果转成 CSV 文本（BOM 由 server 的 _csv 加）。"""
+    buf = io.StringIO()
+    writer = csv.writer(buf, lineterminator="\r\n")
+    writer.writerow(_CSV_COLUMNS)
+    for one in items or []:
+        writer.writerow([
+            _csv_cell(one.get("day")), _csv_cell(one.get("time")),
+            _csv_cell(one.get("account")), _csv_cell(one.get("account_phone")),
+            _csv_cell(one.get("qid")), _csv_cell(one.get("question")),
+            _csv_cell(one.get("agent")), _csv_cell(one.get("chars")),
+            _csv_cell(one.get("elapsed")), _csv_cell(one.get("evidence")),
+            _csv_cell(one.get("closed")), _csv_cell(one.get("warnings")),
+            _csv_cell(one.get("file")),
+        ])
+    return buf.getvalue()
