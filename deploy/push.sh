@@ -135,9 +135,14 @@ if [ "$OK" = 1 ]; then
   printf '%s' "$SHA" > "$STATE_FILE"
   # 台账第二列写「重启（原因）」还是「不重启」，让事后回看能立刻分辨要不要动服务器
   if [ "$RESTART" = 1 ]; then REL="重启（$REASON）"; else REL="不重启"; fi
-  printf '| %s | %s | %s | %s 个文件 | %s | ✅ 健康检查通过 |\n' \
-    "$NOW" "$SHA" "$SUBJ" "$CNT" "$REL" >> "$LOG_FILE"
-  say "发布完成：$SHA（$SUBJ）；发布记录已追加一行。"
+  # 去重：同一个 commit 重复发布（复查、补发）不再追加第二行，避免台账出现重影
+  if [ -f "$LOG_FILE" ] && grep -qE "^\| [^|]+ \| ${SHA} \|" "$LOG_FILE"; then
+    say "发布完成：$SHA（$SUBJ）；该提交已在发布记录中，本次跳过写入。"
+  else
+    printf '| %s | %s | %s | %s 个文件 | %s | ✅ 健康检查通过 |\n' \
+      "$NOW" "$SHA" "$SUBJ" "$CNT" "$REL" >> "$LOG_FILE"
+    say "发布完成：$SHA（$SUBJ）；发布记录已追加一行。"
+  fi
 else
   say "健康检查未通过，未写发布记录、未更新状态文件——请先排查。"
   exit 1
