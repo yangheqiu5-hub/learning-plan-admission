@@ -41,7 +41,7 @@ needs_restart() {
 }
 
 DRY=0
-[ "${1:-}" = "--dry" ] && DRY=1
+if [ "${1:-}" = "--dry" ]; then DRY=1; fi
 say() { printf '%s\n' "$*"; }
 die() { printf '错误：%s\n' "$*" >&2; exit 1; }
 
