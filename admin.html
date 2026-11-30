@@ -38,6 +38,12 @@ summary { cursor: pointer; font-size: 12.5px; color: var(--dim); }
 pre { margin-top: 8px; background: #20272e; color: #cfe3d8; padding: 12px; border-radius: 8px; font-size: 12px; line-height: 1.55; max-height: 420px; overflow: auto; white-space: pre-wrap; word-break: break-all; }
 .kids { font-size: 12.5px; color: var(--dim); }
 .err { padding: 30px; text-align: center; color: var(--dim); }
+.cards { display: flex; gap: 12px; flex-wrap: wrap; margin: 14px 0; }
+.card { flex: 1 1 150px; background: #fff; border-radius: 10px; padding: 12px 14px; box-shadow: 0 1px 4px rgba(20,35,50,.06); }
+.card b { display: block; font-size: 22px; margin-top: 4px; }
+.card.bad b { color: #c0392b; }
+.grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 14px; margin-bottom: 18px; }
+h3 { font-size: 14px; margin: 16px 0 8px; color: var(--dim); font-weight: 600; }
 </style>
 </head>
 <body>
@@ -48,12 +54,14 @@ pre { margin-top: 8px; background: #20272e; color: #cfe3d8; padding: 12px; borde
     <span class="sp"></span>
     <button class="tab on" id="tabQ">问题流</button>
     <button class="tab" id="tabA">账号</button>
+    <button class="tab" id="tabM">指标</button>
     <input type="date" id="dayFrom" title="起始日期">
     <span class="dim">—</span>
     <input type="date" id="dayTo" title="结束日期">
     <select id="accSel" title="按账号过滤"><option value="">全部账号</option></select>
     <input type="search" id="filter" placeholder="关键词：题目 / qid">
     <button class="tab" id="exportBtn">导出 CSV</button>
+    <button class="tab" id="feedbackBtn" title="每题一节 Markdown，含回答全文，可直接发给提反馈的同事">反馈清单</button>
     <button class="tab" id="refresh">刷新</button>
     <span class="count" id="count"></span>
   </div>
@@ -63,6 +71,21 @@ pre { margin-top: 8px; background: #20272e; color: #cfe3d8; padding: 12px; borde
       <thead><tr><th>日期</th><th>时间</th><th>账号</th><th>问题</th><th>官</th><th>字数</th><th>耗时</th><th>证据</th><th>警告</th></tr></thead>
       <tbody id="qrows"></tbody>
     </table>
+  </div>
+
+  <div id="viewM" style="display:none">
+    <div class="cards" id="cards"></div>
+    <div class="grid">
+      <div><h3>错误码 Top（WARNING 行）</h3><table><thead><tr><th>code</th><th>出现题数</th></tr></thead><tbody id="mcode"></tbody></table></div>
+      <div><h3>证据段数分布</h3><table><thead><tr><th>段数</th><th>题数</th></tr></thead><tbody id="mhist"></tbody></table></div>
+      <div><h3>按专家</h3><table><thead><tr><th>专家</th><th>题数</th><th>平均耗时</th></tr></thead><tbody id="magent"></tbody></table></div>
+    </div>
+    <h3>最慢的 10 题</h3>
+    <table>
+      <thead><tr><th>日期</th><th>时间</th><th>账号</th><th>问题</th><th>耗时</th><th>证据</th></tr></thead>
+      <tbody id="mslow"></tbody>
+    </table>
+    <p class="dim">统计口径：与「问题流」和 CSV 导出同一批题（同一日期区间/账号过滤，单次最多 1000 题）。证据 0 段 = 回答在无资料下生成，需重点看。</p>
   </div>
 
   <div id="viewA" style="display:none">
@@ -188,18 +211,52 @@ async function loadAccounts() {
   });
 }
 
+function fmt(v, unit) { return v == null ? '—' : ((Math.round(v * 10) / 10) + (unit || '')); }
+
+async function loadMetrics() {
+  const p = currentQuery(1000);
+  $('#count').textContent = '统计中…';
+  const r = await fetch('/api/admin/metrics?' + new URLSearchParams({from: p.get('from'), to: p.get('to'), account: p.get('account')}).toString());
+  const j = await r.json();
+  const t = j.totals || {};
+  $('#count').textContent = (j.from || '') + ' — ' + (j.to || '') + (j.truncated ? '（区间过大已截断）' : '');
+  $('#cards').innerHTML = [
+    ['题数', t.questions], ['参与账号', t.accounts],
+    ['平均首字', fmt(t.avg_elapsed, 's')], ['中位首字', fmt(t.median_elapsed, 's')],
+    ['平均证据', fmt(t.avg_evidence, ' 段')], ['警告总数', t.warnings],
+    ['证据 0 段', t.zero_evidence, t.zero_evidence > 0], ['未记收口', t.no_answer]
+  ].map(([k, v, bad]) => '<div class="card' + (bad ? ' bad' : '') + '">' + esc(k) + '<b>' + esc(v == null ? '—' : v) + '</b></div>').join('');
+  $('#mcode').innerHTML = (j.warnings_top || []).map(x => '<tr><td class="mono">' + esc(x.code) + '</td><td class="mono">' + esc(x.n) + '</td></tr>').join('') || '<tr><td colspan="2" class="err">区间内没有 WARNING</td></tr>';
+  $('#mhist').innerHTML = Object.keys(j.evidence_hist || {}).map(k => '<tr><td>' + esc(k) + ' 段</td><td class="mono">' + esc(j.evidence_hist[k]) + '</td></tr>').join('');
+  $('#magent').innerHTML = (j.by_agent || []).map(a => '<tr><td>' + esc(a.agent) + '</td><td class="mono">' + esc(a.n) + '</td><td class="mono">' + fmt(a.avg_elapsed, 's') + '</td></tr>').join('') || '<tr><td colspan="3" class="err">区间内没有提问</td></tr>';
+  const slow = (j.slowest || []);
+  $('#mslow').innerHTML = slow.map(it => '<tr><td class="mono">' + esc(it.day) + '</td><td class="mono">' + esc(it.time) + '</td><td>' + esc(it.account || '—') + '</td><td class="q"><span class="qq" data-d="' + esc(it.day) + '" data-f="' + esc(it.file) + '">' + esc(it.question || '(未记录)') + '</span></td><td class="mono">' + fmt(it.elapsed, 's') + '</td><td class="mono">' + esc(it.evidence == null ? '—' : it.evidence) + '</td></tr>').join('') || '<tr><td colspan="6" class="err">区间内没有提问</td></tr>';
+  $('#mslow').querySelectorAll('.qq').forEach(el => el.onclick = () => {
+    ITEMS = slow.map(x => Object.assign({}, x));
+    showDetail(el.dataset.d, el.dataset.f);
+  });
+}
+
 function switchTab(which) {
-  const q = which === 'Q';
+  const q = which === 'Q', a = which === 'A';
   $('#tabQ').classList.toggle('on', q);
-  $('#tabA').classList.toggle('on', !q);
+  $('#tabA').classList.toggle('on', a);
+  $('#tabM').classList.toggle('on', !q && !a);
   $('#viewQ').style.display = q ? '' : 'none';
-  $('#viewA').style.display = q ? 'none' : '';
-  if (q) loadSearch(); else loadAccounts().catch(() => {});
+  $('#viewA').style.display = a ? '' : 'none';
+  $('#viewM').style.display = (!q && !a) ? '' : 'none';
+  if (q) loadSearch();
+  else if (a) loadAccounts().catch(() => {});
+  else loadMetrics().catch(() => { $('#count').textContent = '加载失败（管理台仅限本机访问）'; });
 }
 
 $('#tabQ').onclick = () => switchTab('Q');
 $('#tabA').onclick = () => switchTab('A');
-$('#refresh').onclick = () => { ACC_CACHE = null; switchTab($('#tabA').classList.contains('on') ? 'A' : 'Q'); };
+$('#tabM').onclick = () => switchTab('M');
+$('#refresh').onclick = () => {
+  ACC_CACHE = null;
+  switchTab($('#tabA').classList.contains('on') ? 'A' : ($('#tabM').classList.contains('on') ? 'M' : 'Q'));
+};
 $('#dayFrom').onchange = loadSearch;
 $('#dayTo').onchange = loadSearch;
 $('#accSel').onchange = loadSearch;
@@ -214,6 +271,10 @@ $('#filter').onkeydown = e => { if (e.key === 'Enter') { clearTimeout(debounceTi
 $('#exportBtn').onclick = () => {
   const p = currentQuery(1000);
   window.open('/api/admin/export?' + p.toString(), '_blank');
+};
+$('#feedbackBtn').onclick = () => {
+  const p = currentQuery(200);
+  window.open('/api/admin/feedback.md?' + p.toString(), '_blank');
 };
 
 (function init() {

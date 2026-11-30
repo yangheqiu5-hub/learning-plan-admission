@@ -19,7 +19,9 @@ LOGS_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__
 
 _RE_QID = re.compile(r"\[([^\]]{3,80})\] ─────── 新问题")
 _RE_ACCOUNT = re.compile(r"账号：(.+?)（(\d+)）")
-_RE_AGENT = re.compile(r"R-01 路由 → ([^|]+)")
+# 不能写成 [^|]+：日志每行都以 "HH:MM:SS | " 开头，字符类会在换行处继续吃，
+# 把下一行的时间戳一起吞进专家名（实测「学科\n09:00:05」）。排除换行即可。
+_RE_AGENT = re.compile(r"R-01 路由 → ([^|\r\n]+)")
 _RE_CHARS = re.compile(r"输出=(\d+)字")
 _RE_ELAPSED = re.compile(r"耗时=([\d.]+)s")
 _RE_EVID = re.compile(r"命中=(\d+) 段")
@@ -262,3 +264,134 @@ def search_csv(items):
             _csv_cell(one.get("file")),
         ])
     return buf.getvalue()
+
+# ---------------- 管理台 B 块：指标看板 ----------------
+
+# trace code 只在 WARNING 行里抠：[E-05] / 「W-01 触发」这类都归一成「E-05」「W-01」。
+_RE_CODE = re.compile(r"\b([A-Z])-(\d{2})\b")
+
+
+def _codes_of(path):
+    """一天里每题日志的 WARNING 行 → trace code 列表（去重计数在 metrics 里做）。"""
+    codes = []
+    try:
+        with open(path, encoding="utf-8", errors="replace") as f:
+            for line in f:
+                if "| WARNING" not in line:
+                    continue
+                codes.extend("%s-%s" % m for m in _RE_CODE.findall(line))
+    except OSError:
+        pass
+    return codes
+
+
+def _median(values):
+    vals = sorted(v for v in values if v is not None)
+    if not vals:
+        return None
+    mid = len(vals) // 2
+    return vals[mid] if len(vals) % 2 else round((vals[mid - 1] + vals[mid]) / 2.0, 2)
+
+
+def metrics(day_from=None, day_to=None, account=""):
+    """管理台 · 指标看板（B 块）：把区间内的题日志聚成四组数。
+
+    只读日志，口径与 A 块导出一致（同一句 search_questions）：题数/耗时/证据/警告
+    的数字必须能和 CSV 对上，测试脚本 qc_admin_metrics.py 就是拿这条做断言的。
+    """
+    res = search_questions(day_from, day_to, account=account, limit=MAX_ROWS)
+    items = res["items"]
+    elaps = [it["elapsed"] for it in items if it.get("elapsed") is not None]
+    evids = [it["evidence"] for it in items if it.get("evidence") is not None]
+    by_agent = {}
+    for it in items:
+        key = it.get("agent") or "（未记录）"
+        slot = by_agent.setdefault(key, {"n": 0, "elapsed": []})
+        slot["n"] += 1
+        if it.get("elapsed") is not None:
+            slot["elapsed"].append(it["elapsed"])
+    agents = sorted(
+        ({"agent": k, "n": v["n"],
+          "avg_elapsed": round(sum(v["elapsed"]) / len(v["elapsed"]), 2) if v["elapsed"] else None}
+         for k, v in by_agent.items()),
+        key=lambda x: (-x["n"], x["agent"]))
+    code_count = {}
+    for day in sorted({it["day"] for it in items}):
+        for fname in _files_of(day):
+            path = os.path.join(LOGS_DIR, day, fname)
+            for code in _codes_of(path):
+                code_count[code] = code_count.get(code, 0) + 1
+    top = sorted(code_count.items(), key=lambda kv: (-kv[1], kv[0]))[:12]
+    hist = {"0": 0, "1-3": 0, "4-7": 0, "8+": 0}
+    for n in evids:
+        if n <= 0:
+            hist["0"] += 1
+        elif n <= 3:
+            hist["1-3"] += 1
+        elif n <= 7:
+            hist["4-7"] += 1
+        else:
+            hist["8+"] += 1
+    slow = sorted((it for it in items if it.get("elapsed") is not None),
+                  key=lambda it: -it["elapsed"])[:10]
+    zero = [it for it in items if it.get("evidence") == 0]
+    accounts = sorted({it["account_phone"] for it in items if it.get("account_phone")})
+    return {
+        "from": res["from"], "to": res["to"], "truncated": res["truncated"],
+        "totals": {
+            "questions": len(items),
+            "accounts": len(accounts),
+            "avg_elapsed": round(sum(elaps) / len(elaps), 2) if elaps else None,
+            "median_elapsed": _median(elaps),
+            "avg_evidence": round(sum(evids) / float(len(evids)), 2) if evids else None,
+            "warnings": sum(it.get("warnings") or 0 for it in items),
+            "zero_evidence": len(zero),
+            "no_answer": sum(1 for it in items if not it.get("closed")),
+        },
+        "by_agent": agents,
+        "warnings_top": [{"code": c, "n": n} for c, n in top],
+        "slowest": [{"day": it["day"], "time": it["time"], "file": it["file"],
+                     "account": it["account"], "question": it["question"],
+                     "elapsed": it["elapsed"], "evidence": it["evidence"]} for it in slow],
+        "evidence_hist": hist,
+    }
+
+
+# ---------------- 管理台 C 块：反馈清单导出 ----------------
+
+_RE_EVID_LINE = re.compile(r"命中=(\d+) 段")
+
+
+def feedback_markdown(day_from=None, day_to=None, account="", limit=200):
+    """管理台 · 反馈清单（C 块）：每题一节 Markdown，回答全文用引用块。
+
+    与 CSV 的分工：CSV 一行一题便于算数；这份给人读、可直接贴给提反馈的同事。
+    回答全文按需解析（with_text=True），所以条数钳到 limit（默认 200）。
+    """
+    res = search_questions(day_from, day_to, account=account, limit=limit)
+    out = ["# 启程 · 反馈清单 %s — %s" % (res["from"], res["to"]), ""]
+    out.append("共 %d 题%s。" % (len(res["items"]), "（已截断，请缩小日期区间）" if res["truncated"] else ""))
+    for it in res["items"]:
+        one = parse_one(it["day"], it["file"], with_text=True) or it
+        out.append("")
+        out.append("## %s %s · %s" % (one.get("day", ""), one.get("time", ""), one.get("account") or "未登录"))
+        out.append("")
+        out.append("**问题**：%s" % (one.get("question") or "（未记录）"))
+        out.append("")
+        out.append("- 专家：%s｜耗时：%s｜字数：%s｜证据：%s 段｜收口：%s｜警告：%s" % (
+            one.get("agent") or "—",
+            "%ss" % one["elapsed"] if one.get("elapsed") is not None else "—",
+            one.get("chars") if one.get("chars") is not None else "—",
+            one.get("evidence") if one.get("evidence") is not None else "—",
+            one.get("closed") or "—",
+            one.get("warnings") or 0))
+        out.append("- qid：%s｜日志：%s/%s" % (one.get("qid") or "—", one.get("day", ""), one.get("file", "")))
+        out.append("- trace code：%s" % ("、".join(_codes_of(os.path.join(LOGS_DIR, one["day"], one["file"]))[:8]) or "无"))
+        out.append("")
+        text = (one.get("text") or "").strip()
+        if not text:
+            out.append("> （本题日志未记回答全文——旧日志或生成中断）")
+        else:
+            for line in text.splitlines():
+                out.append("> " + line if line.strip() else ">")
+    return "\n".join(out) + "\n"

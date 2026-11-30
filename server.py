@@ -364,6 +364,44 @@ class Handler(BaseHTTPRequestHandler):
             if not self._local_admin():
                 return self._json({"error": "not found"}, 404)
             return self._json({"items": adminview.accounts_view()})
+        if path == "/api/admin/metrics":
+            # 管理台 · 指标看板（B 块，ADR-0039）：只读日志，口径与 A 块 search 一致
+            if not self._local_admin():
+                return self._json({"error": "not found"}, 404)
+            from urllib.parse import parse_qs, urlparse
+            qs = parse_qs(urlparse(self.path).query)
+            return self._json(adminview.metrics((qs.get("from") or [""])[0],
+                                                (qs.get("to") or [""])[0],
+                                                (qs.get("account") or [""])[0]))
+        if path in ("/api/admin/feedback", "/api/admin/feedback.md"):
+            # 管理台 · 反馈清单（C 块）：Markdown 正文，前端开新页下载 /api/admin/feedback.md
+            if not self._local_admin():
+                return self._json({"error": "not found"}, 404)
+            from urllib.parse import parse_qs, quote, urlparse
+            qs = parse_qs(urlparse(self.path).query)
+            limit = (qs.get("limit") or ["200"])[0]
+            try:
+                limit = max(1, min(adminview.MAX_ROWS, int(limit)))
+            except (TypeError, ValueError):
+                limit = 200
+            md = adminview.feedback_markdown((qs.get("from") or [""])[0],
+                                             (qs.get("to") or [""])[0],
+                                             (qs.get("account") or [""])[0],
+                                             limit=limit)
+            if path == "/api/admin/feedback":
+                return self._json({"markdown": md})
+            frm = (qs.get("from") or [""])[0] or adminview.today()
+            to = (qs.get("to") or [""])[0] or adminview.today()
+            name = "反馈清单-%s-%s.md" % (frm, to)
+            body = md.encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "text/markdown; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Content-Disposition", "attachment; filename*=UTF-8''%s"
+                             % quote(name, safe=""))
+            self.end_headers()
+            self.wfile.write(body)
+            return
         if path == "/api/admin/search":
             # 管理台 · 跨天问题流（A 块）：日期区间 + 账号 + 关键词，只读日志
             if not self._local_admin():
