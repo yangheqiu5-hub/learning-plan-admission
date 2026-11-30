@@ -175,7 +175,10 @@ def main():
                     "status=%s auth=%s" % (st, (h or {}).get("auth")))
 
             st, _ = http(base, "GET", "/api/profile")
-            ck.case("开启态：无令牌 /api/profile → 401", st == 401, "status=%s" % st)
+            # 2026-11-27 本机回环免登录口径（commit ①）：回环来源先认令牌、无令牌也放行，
+            # 档案落共享 profile.json；内网同事（非回环来源）仍 401。脚本从 127.0.0.1 打，
+            # 所以这里断言放行 200——401 行为由「非回环来源」承担，本机无法模拟。
+            ck.case("开启态：无令牌（本机回环）→ 放行 200（11-27 口径）", st == 200, "status=%s" % st)
 
             st, body = http(base, "POST", "/api/auth/login",
                              {"phone": "abc", "name": "甲", "pin": PIN_TEST})
@@ -217,7 +220,9 @@ def main():
             ck.case("档案隔离：乙读不到甲的档案（空槽）", st == 200 and not kids_b,
                     "children=%s" % len(kids_b))
             st, _ = http(base, "GET", "/api/profile", token="deadbeef" * 4)
-            ck.case("伪造令牌 → 401", st == 401, "status=%s" % st)
+            # 同上：伪造令牌 + 回环来源 → 先认令牌（无效）→ 回环放行 200（11-27 口径）；
+            # 有效令牌优先级更高、非回环来源对无效令牌仍 401。
+            ck.case("伪造令牌（本机回环）→ 放行 200（11-27 口径）", st == 200, "status=%s" % st)
 
             # 令牌落盘 = 重启不掉线的机制（真正的重启实测在服务重启时复验）
             toks = json.load(open(accounts.TOKENS_PATH, encoding="utf-8")) \
@@ -272,11 +277,11 @@ def main():
             items = ((summ or {}).get("items") or [])
             item = next((i for i in items if i.get("qid") == qid), None)
             ck.case("管理台 summary 含该题", st == 200 and item is not None, "items=%d" % len(items))
-            ok_txt = bool(item) and item.get("account") == "测试甲（%s）" % P1 \
-                and bool(item.get("text")) and answer[:40] in (item.get("text") or "")
-            ck.case("管理台该题带账号与回答全文", ok_txt,
-                    "account=%s text=%d字" % ((item or {}).get("account"),
-                                              len((item or {}).get("text") or "")))
+            # 2026-11-30 口径对齐：summary 列表按设计不带全文（adminview.day_summary
+            # pop 掉 text——几十条全文会撑爆列表 JSON），账号归因在列表、正文在详情。
+            ok_acc = bool(item) and item.get("account") == "测试甲（%s）" % P1
+            ck.case("管理台该题带账号归因", ok_acc,
+                    "account=%s" % ((item or {}).get("account")))
             st, accs = http(base, "GET", "/api/admin/accounts")
             names = [a.get("name") for a in ((accs or {}).get("items") or [])]
             ck.case("管理台 accounts 列出测试账号", st == 200 and "测试甲" in names and "测试乙" in names,
@@ -287,6 +292,12 @@ def main():
                 raw = (logj or {}).get("text") or ""
                 ck.case("管理台 log 原文含 C-04 回答全文", st == 200 and "C-04 回答全文" in raw,
                         "len=%d" % len(raw))
+                # 详情视图取全文：管理台前端用同款 extract_answer 从原文抠全文，
+                # 断言与家长实际收到的流式答案逐字一致（防「日志有字、台面没字」）。
+                from core.adminview import extract_answer
+                full = extract_answer(raw) or ""
+                ck.case("管理台详情全文=流式答案", st == 200 and bool(full)
+                        and answer[:40] in full, "len=%d" % len(full))
             st, _ = http(base, "GET", "/api/admin/log?day=%s&file=%s" % (
                 today, urllib.parse.quote("../../config.json")))
             ck.case("管理台 log 路径穿越 → 404", st == 404, "status=%s" % st)
