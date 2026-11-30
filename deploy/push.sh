@@ -98,12 +98,16 @@ RESTART=0
 REASON=""
 if [ -f "$STATE_FILE" ]; then LAST="$(cat "$STATE_FILE")"; fi
 if [ -z "$LAST" ]; then
+  # 首次发布（或状态文件丢失）没有基线可比：把整棵树算作改动，台账里就不是「— 个文件」
+  mapfile -t CHANGED < <(release_files)
   RESTART=1; REASON="首次发布"
 elif ! git merge-base --is-ancestor "$LAST" HEAD 2>/dev/null; then
   RESTART=1; REASON="状态文件指向的提交不在当前历史中（分支重写等）"
 else
   mapfile -t CHANGED < <(git diff --name-only "$LAST..HEAD")
-  if printf '%s\n' "${CHANGED[@]:-}" | needs_restart; then
+  # 直接展开 "${CHANGED[@]}"：bash 4.4+ 空数组展开为空串，但 set -u 在旧 bash 上会报未绑定，
+  # 用 ${CHANGED[@]+"${CHANGED[@]}"} 这种写法两者都安全。
+  if { [ ${#CHANGED[@]} -gt 0 ] && printf '%s\n' "${CHANGED[@]}"; } | needs_restart; then
     RESTART=1; REASON="改动含服务端代码/数据"
   else
     REASON="只改了前端，无需重启"
@@ -127,10 +131,12 @@ if [ "$OK" = 1 ]; then
   SHA="$(git rev-parse --short HEAD)"
   SUBJ="$(git log -1 --format=%s)"
   NOW="$(date '+%Y-%m-%d %H:%M')"
-  CNT=${#CHANGED[@]}; [ $CNT -gt 0 ] || CNT="—"
+  CNT=${#CHANGED[@]}
   printf '%s' "$SHA" > "$STATE_FILE"
+  # 台账第二列写「重启（原因）」还是「不重启」，让事后回看能立刻分辨要不要动服务器
+  if [ "$RESTART" = 1 ]; then REL="重启（$REASON）"; else REL="不重启"; fi
   printf '| %s | %s | %s | %s 个文件 | %s | ✅ 健康检查通过 |\n' \
-    "$NOW" "$SHA" "$SUBJ" "$CNT" "$([ $RESTART = 1 ] && echo 重启 || echo 不重启)" >> "$LOG_FILE"
+    "$NOW" "$SHA" "$SUBJ" "$CNT" "$REL" >> "$LOG_FILE"
   say "发布完成：$SHA（$SUBJ）；发布记录已追加一行。"
 else
   say "健康检查未通过，未写发布记录、未更新状态文件——请先排查。"
