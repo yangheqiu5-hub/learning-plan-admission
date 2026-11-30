@@ -408,7 +408,7 @@ a.ref:hover{background:var(--brand);color:#fff}
 .toast{
   position:absolute;left:50%;bottom:96px;transform:translateX(-50%) translateY(8px);
   background:rgba(27,39,51,.92);color:#fff;font-size:12.5px;padding:8px 14px;border-radius:9px;
-  opacity:0;transition:.2s;pointer-events:none;z-index:90;max-width:80%;text-align:center;line-height:1.5;
+  opacity:0;transition:.2s;pointer-events:none;z-index:120;max-width:80%;text-align:center;line-height:1.5;
 }
 .toast.on{opacity:1;transform:translateX(-50%)}
 .offline{
@@ -433,6 +433,7 @@ a.ref:hover{background:var(--brand);color:#fff}
 }
 .login-card b{font-size:17px}
 .login-tip{margin:0 0 4px;font-size:12.5px;color:#6b7a88;line-height:1.55}
+.login-err{margin:2px 0 0;font-size:12.5px;color:#c0392b;min-height:16px;line-height:1.4}
 .login-card input{
   border:1px solid #d5dee6;border-radius:8px;padding:10px 12px;font-size:14px;
   outline:none;background:#fbfcfd;
@@ -585,7 +586,8 @@ a.ref:hover{background:var(--brand);color:#fff}
       <p class="login-tip">输入手机号和姓名，用同事群里发的口令登录；第一次登录会自动建号，你的档案会跟着账号走。</p>
       <input id="loginPhone" type="tel" inputmode="numeric" placeholder="手机号" maxlength="15" autocomplete="tel" required>
       <input id="loginName" type="text" placeholder="姓名" maxlength="20" required>
-      <input id="loginPin" type="password" inputmode="numeric" placeholder="口令（同事群里发）" maxlength="6" autocomplete="off" required>
+      <input id="loginPin" type="password" placeholder="口令（同事群里发）" maxlength="32" autocomplete="off" required>
+      <p class="login-err" id="loginErr"></p>
       <button class="btn" id="loginBtn" type="submit">登录</button>
     </form>
   </div>

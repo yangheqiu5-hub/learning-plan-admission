@@ -1477,9 +1477,14 @@ class LocalServer(ThreadingHTTPServer):
     绑同一个端口而且两边都不报错，请求被系统随机分给新旧两个实例。
     表现是「改了 config 重启后行为没变」「日志分散在两个进程里」，很难查。
     关掉之后第二个实例会正常抛 OSError，走下面「已在运行」的分支。
+
+    Linux 上反过来：每次重启时端口上常留着上一实例的 TIME_WAIT（家长页面还在连、
+    浏览器 keep-alive 刚断），不开 SO_REUSEADDR 就绑不上，systemd 空转重试几十秒
+    （2026-11-30 线上实测）。Linux 的 SO_REUSEADDR 不允许两个活着的监听并存，只放行
+    TIME_WAIT 重绑，所以按平台开：Windows 关、其余开。
     """
 
-    allow_reuse_address = False
+    allow_reuse_address = sys.platform != "win32"
     allow_reuse_port = False
     daemon_threads = True
 

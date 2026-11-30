@@ -332,6 +332,8 @@ function showLogin() {
     f.addEventListener('submit', async (e) => {
       e.preventDefault();
       const btn = $('#loginBtn');
+      const errBox = $('#loginErr');
+      if (errBox) errBox.textContent = '';
       btn.disabled = true;
       btn.textContent = '登录中…';
       try {
@@ -349,6 +351,7 @@ function showLogin() {
         try { sessionStorage.setItem('qc_just_logged_in', '1'); } catch (e) {}
         location.reload();
       } catch (err) {
+        if (errBox) errBox.textContent = err.message || '登录失败';
         toast(err.message || '登录失败');
         btn.disabled = false;
         btn.textContent = '登录';
