@@ -36,7 +36,10 @@ def write_log(root, day, fname, qid, question, account, agent, elapsed, evid, cl
         rows.append("09:00:02 | INFO  | 账号：" + account + "（86138000001）")
     rows.append("09:00:03 | INFO  | R-01 路由 → " + agent)
     for code in warning_codes:
-        rows.append("09:00:05 | WARNING | [" + code + "] 检索降级")
+        if code:
+            rows.append("09:00:05 | WARNING | [" + code + "] 检索降级")
+        else:
+            rows.append("09:00:05 | WARNING | [rag] 挑证挑空（不带 trace code）")
     rows.append("09:00:09 | INFO  | 命中=" + str(evid) + " 段")
     rows.append("09:00:20 | INFO  | 收口=" + closed + " · 输出=" + str(len(question) * 3) + "字 · 耗时=" + str(elapsed) + "s")
     rows.append("09:00:21 | INFO  | C-04 回答全文｜" + json.dumps("## 建议\n先看" + question, ensure_ascii=False))
@@ -70,7 +73,7 @@ def main():
         write_log(root, "20261128", "090001-aaa-a1.log", "qc-demo-0001", "上海初三怎么选科",
                   "张妈妈", "选科", "3.5", 6, "是", [])
         write_log(root, "20261128", "091500-bbb-b2.log", "qc-demo-0002", "物理学不动",
-                  "", "学科", "12.25", 0, "否", ["E-05", "E-05"])
+                  "", "学科", "12.25", 0, "否", ["E-05", "E-05", ""])
         write_log(root, "20261129", "101500-ccc-c3.log", "qc-demo-0003", "职业规划",
                   "李爸爸", "规划", "7", 9, "是", ["W-01"])
         with open(os.path.join(root, "20261129", "rag-20261129.log"), "w", encoding="utf-8") as f:
@@ -84,11 +87,12 @@ def main():
         ok(t["accounts"] == 1, "参与账号=1（当前假数据同一手机号）（实际 %s）" % t["accounts"])
         ok(abs((t["avg_elapsed"] or 0) - 7.58) < 0.02, "平均耗时=7.58 （实际 %s）" % t["avg_elapsed"])
         ok(t["median_elapsed"] == 7, "中位耗时=7 （实际 %s）" % t["median_elapsed"])
-        ok(t["warnings"] == 3, "警告总数=3 （实际 %s）" % t["warnings"])
+        ok(t["warnings"] == 4, "警告总数=4（含 1 条未编码）（实际 %s）" % t["warnings"])
         ok(t["zero_evidence"] == 1, "证据 0 段=1 （实际 %s）" % t["zero_evidence"])
         ok(t["no_answer"] == 0, "未记收口=0（假数据三题都有收口标记）（实际 %s）" % t["no_answer"])
         ok([x["agent"] for x in m["by_agent"]] == sorted(["规划", "学科", "选科"]), "按专家分组（题数相同时按名称排序）")
         ok(m["warnings_top"][:1] == [{"code": "E-05", "n": 2}], "错误码 Top1=E-05 x2 （实际 %s）" % m["warnings_top"][:1])
+        ok(sum(x["n"] for x in m["warnings_top"]) == t["warnings"], "错误码统计之和 = 警告总数（差额归入（未编码））")
         ok(m["evidence_hist"] == {"0": 1, "1-3": 0, "4-7": 1, "8+": 1}, "证据分布 0/4-7/8+ 各 1")
         ok(m["slowest"][0]["file"] == "091500-bbb-b2.log", "最慢的是 12.25s 那题")
         ok(len(m["slowest"]) == 3, "最慢列表含 3 题")

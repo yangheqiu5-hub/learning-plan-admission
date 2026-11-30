@@ -279,7 +279,10 @@ def _codes_of(path):
             for line in f:
                 if "| WARNING" not in line:
                     continue
-                codes.extend("%s-%s" % m for m in _RE_CODE.findall(line))
+                # 没有 trace code 的 WARNING（如 [rag] 挑证挑空、[auth] 登录失败）也要计数，
+                # 否则「警告总数」和「错误码 Top」对不上，看板上会出现解释不了的差额。
+                found = ["%s-%s" % m for m in _RE_CODE.findall(line)]
+                codes.extend(found or ["（未编码）"])
     except OSError:
         pass
     return codes
