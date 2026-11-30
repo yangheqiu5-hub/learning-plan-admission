@@ -1,0 +1,14 @@
+[Unit]
+Description=启程 · 健康探针（内存/磁盘/桥接内存/负载/health，只提醒不自愈）
+After=network-online.target
+
+[Service]
+Type=oneshot
+User=ubuntu
+Group=ubuntu
+WorkingDirectory=/opt/qicheng/qicheng-consult
+Nice=10
+IOSchedulingClass=idle
+Environment=PYTHONUTF8=1
+TimeoutStartSec=60
+ExecStart=/usr/bin/python3 deploy/hc_probe.py

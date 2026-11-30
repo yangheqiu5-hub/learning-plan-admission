@@ -1382,6 +1382,15 @@
       "_note": "对话式问诊试点（ADR-0022）：列在 agents 里的专家走剧本驱动多轮问诊——跳过类型判定与表单，问什么/何时收口由 plugins/<id>/playbook.md（热加载）在 chat 侧决定；聊天回复全走简版口径，九板块详版经 /api/report 单独生成。manifest 的 consult.enabled 需同时为 true（双开关）。max_rounds=问诊轮次封顶（到达后系统注入强制收口），wrap_from=开始注入收口提示的轮次，history_max=送入模型的对话历史上限（条）。回退：把 agents 清空或 manifest 置 false 即回老流程，不改代码。"
     }
   },
+  "ops": {
+    "log_keep_days": 30,
+    "mem_available_mb": 200,
+    "disk_free_pct": 10,
+    "bridge_rss_mb": 1400,
+    "cpu_load_1m": 4.0,
+    "webhook_url": "",
+    "_note": "云端运维段（ADR-0037，2026-11-30）：deploy/log_retention.py 与 deploy/hc_probe.py 的阈值。探针每 5 分钟由 systemd timer 跑一次，越线写 logs/alerts.log + journald，同一直警 30 分钟内去抖；webhook_url 留空则只落本地日志。只提醒不自愈——app 由 Restart=always 兜底，探针不重启任何服务。改这些数字即时生效，无需重启。"
+  },
   "web_search": {
     "enabled": false,
     "api_key": "",

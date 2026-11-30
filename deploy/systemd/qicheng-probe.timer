@@ -1,0 +1,9 @@
+[Unit]
+Description=启程 · 每 5 分钟跑一次健康探针
+
+[Timer]
+OnBootSec=3min
+OnUnitActiveSec=5min
+
+[Install]
+WantedBy=timers.target
