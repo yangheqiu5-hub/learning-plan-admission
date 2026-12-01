@@ -384,7 +384,20 @@ function updateNudge() {
   if (!bar) return;
   bar.classList.toggle('hidden', profileReady());
   const go = $('#nudgeBarGo');
-  if (go && !go._bound) { go._bound = true; go.onclick = () => switchTab('profile'); }
+  if (go && !go._bound) {
+    go._bound = true;
+    // 不能只切 tab——用户可能已经停留在档案页，切了也什么都没变。
+    // 直接把“基本信息”卡片打开到编辑态，并聚焦到“就读年级”，这样“去完善”才有实质动作。
+    go.onclick = () => {
+      profSec = 'basic';
+      profEdit.basic = true;
+      switchTab('profile');
+      setTimeout(() => {
+        const sel = $('#view-profile select[data-f="grade"]');
+        if (sel) sel.focus();
+      }, 50);
+    };
+  }
 }
 
 function showProfileNudge() {
@@ -392,7 +405,20 @@ function showProfileNudge() {
   if (!m) return;
   m.classList.remove('hidden');
   const go = $('#nudgeGo'), later = $('#nudgeLater');
-  if (go && !go._bound) { go._bound = true; go.onclick = () => { m.classList.add('hidden'); switchTab('profile'); }; }
+  if (go && !go._bound) {
+    go._bound = true;
+    // 同一个坑：只切 tab 不进编辑态，用户点了没反应。直接打开编辑并聚焦年级。
+    go.onclick = () => {
+      m.classList.add('hidden');
+      profSec = 'basic';
+      profEdit.basic = true;
+      switchTab('profile');
+      setTimeout(() => {
+        const sel = $('#view-profile select[data-f="grade"]');
+        if (sel) sel.focus();
+      }, 50);
+    };
+  }
   if (later && !later._bound) { later._bound = true; later.onclick = () => { m.classList.add('hidden'); save(LS.nudgeSeen, true); }; }
 }
 
