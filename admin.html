@@ -42,6 +42,10 @@ pre { margin-top: 8px; background: #20272e; color: #cfe3d8; padding: 12px; borde
 .card { flex: 1 1 150px; background: #fff; border-radius: 10px; padding: 12px 14px; box-shadow: 0 1px 4px rgba(20,35,50,.06); }
 .card b { display: block; font-size: 22px; margin-top: 4px; }
 .card.bad b { color: #c0392b; }
+.pill { display: inline-block; padding: 1px 9px; border-radius: 10px; font-size: 12px; font-weight: 600; }
+.pill.ok { background: #e4f4e8; color: #1e7a3c; }
+.pill.warn { background: #fdf3e0; color: #96651a; }
+.pill.bad { background: #fbe6e4; color: #a3312a; }
 .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 14px; margin-bottom: 18px; }
 h3 { font-size: 14px; margin: 16px 0 8px; color: var(--dim); font-weight: 600; }
 </style>
@@ -64,6 +68,11 @@ h3 { font-size: 14px; margin: 16px 0 8px; color: var(--dim); font-weight: 600; }
     <button class="tab" id="feedbackBtn" title="每题一节 Markdown，含回答全文，可直接发给提反馈的同事">反馈清单</button>
     <button class="tab" id="refresh">刷新</button>
     <span class="count" id="count"></span>
+  </div>
+
+  <div class="detail" id="ops" style="margin-bottom: 14px">
+    <div class="cards" id="opsCards"></div>
+    <div id="opsAlerts" class="dim" style="margin-top: 10px"></div>
   </div>
 
   <div id="viewQ">
@@ -213,6 +222,35 @@ async function loadAccounts() {
 
 function fmt(v, unit) { return v == null ? '—' : ((Math.round(v * 10) / 10) + (unit || '')); }
 
+// 系统体检（ADR-0041）：与 deploy/hc_probe.py 读同一份 core/opsview.py 口径。
+// 非本机访问时 /api/admin/ops 返回 404，这里直接把整块藏掉，不露半截错误。
+async function loadOps() {
+  const r = await fetch('/api/admin/ops');
+  if (!r.ok) { $('#ops').style.display = 'none'; return; }
+  const j = await r.json();
+  const g = j.readings || {}, th = j.thresholds || {}, lg = j.logs || {};
+  const st = ({ green: ['ok', '健康'], yellow: ['warn', '近 24 小时有告警'], red: ['bad', '当前有告警'] })[j.status] || ['warn', '未知'];
+  const health = g.health || {};
+  const cells = [
+    ['<span class="pill ' + st[0] + '">' + st[1] + '</span>', '', false, '探针每 5 分钟一轮；阈值见 config.json → ops'],
+    ['可用内存', g.mem_available_mb == null ? null : g.mem_available_mb + (g.mem_total_mb ? ' / ' + g.mem_total_mb : '') + ' MB', g.mem_available_mb != null && g.mem_available_mb < th.mem_available_mb, '低于 ' + th.mem_available_mb + ' MB 告警'],
+    ['磁盘剩余', g.disk_free_pct == null ? null : g.disk_free_pct + '%', g.disk_free_pct != null && g.disk_free_pct < th.disk_free_pct, '低于 ' + th.disk_free_pct + '% 告警'],
+    ['桥接内存', g.bridge_rss_mb == null ? null : g.bridge_rss_mb + ' MB', g.bridge_rss_mb != null && g.bridge_rss_mb > th.bridge_rss_mb, '高于 ' + th.bridge_rss_mb + ' MB 告警'],
+    ['负载 1 分钟', g.load_1m, g.load_1m != null && g.load_1m > th.cpu_load_1m, '高于 ' + th.cpu_load_1m + ' 告警'],
+    ['服务健康', health.ok ? '正常' : (health.why || '失败'), !health.ok, '读本机 /api/health（含 llm.ready）'],
+    ['日志', lg.days + ' 天 / ' + (lg.size_mb >= 1 ? fmt(lg.size_mb, ' MB') : fmt(lg.size_kb, ' KB')), (lg.over_keep || []).length > 0, '保留 ' + th.log_keep_days + ' 天，每早 04:30 清理'],
+    ['最早日志', lg.oldest || '—', false, '最新在 ' + (lg.newest || '—')]
+  ];
+  $('#opsCards').innerHTML = cells.map(([k, v, bad, tip]) => '<div class="card' + (bad ? ' bad' : '') + '" title="' + esc(tip) + '">' + (v === '' ? k : esc(k) + '<b>' + esc(v == null ? '—' : v) + '</b>') + '</div>').join('');
+  const al = (j.alerts || []).slice(0, 5);
+  let html = al.length
+    ? '最近告警：<br>' + al.map(a => '<span class="mono">' + esc(a.ts) + '</span> ' + esc(a.text)).join('<br>')
+    : '最近没有告警（探针每 5 分钟一轮，阈值见 config.json → ops）';
+  if ((lg.over_keep || []).length) html += '<br><span class="warn">超出保留天数仍未清：' + esc(lg.over_keep.join('、')) + '（定时器每早 04:30 跑）</span>';
+  if (j.generated_at) html += '<br><span class="mono">本轮读数时间 ' + esc(j.generated_at) + '</span>';
+  $('#opsAlerts').innerHTML = html;
+}
+
 async function loadMetrics() {
   const p = currentQuery(1000);
   $('#count').textContent = '统计中…';
@@ -255,6 +293,7 @@ $('#tabA').onclick = () => switchTab('A');
 $('#tabM').onclick = () => switchTab('M');
 $('#refresh').onclick = () => {
   ACC_CACHE = null;
+  loadOps().catch(() => {});
   switchTab($('#tabA').classList.contains('on') ? 'A' : ($('#tabM').classList.contains('on') ? 'M' : 'Q'));
 };
 $('#dayFrom').onchange = loadSearch;
@@ -282,6 +321,7 @@ $('#feedbackBtn').onclick = () => {
   $('#dayFrom').value = toInput(t);
   $('#dayTo').value = toInput(t);
   loadSearch().catch(() => { $('#count').textContent = '加载失败（管理台仅限本机访问）'; });
+  loadOps().catch(() => {});
 })();
 </script>
 </body>

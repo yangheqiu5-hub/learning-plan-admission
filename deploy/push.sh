@@ -31,7 +31,7 @@ SSH_OPTS=(-o BatchMode=yes -o StrictHostKeyChecking=accept-new -i "$SSH_KEY")
 # grep -E 里反斜杠是字面量（不是转义引导），点号直接写 .
 release_files() {
   git ls-files \
-    | grep -E '^(server\.py|watchdog\.py|qclog\.py|make_example\.py|share_info\.py|config\.example\.json|requirements\.txt)$|^(core|layers|plugins|tools|data|deploy/systemd)/|^(app\.js|index\.html|admin\.html)$|^deploy/(log_retention|hc_probe)\.py$|^qc_answer_audit\.py$|^qc_tunnel_check\.py$' \
+    | grep -E '^(server\.py|watchdog\.py|qclog\.py|make_example\.py|share_info\.py|config\.example\.json|requirements\.txt)$|^(core|layers|plugins|tools|data|deploy/systemd)/|^(app\.js|index\.html|admin\.html)$|^deploy/(log_retention|hc_probe)\.py$|^qc_answer_audit\.py$|^qc_tunnel_check\.py$|^qc_ops_check\.py$' \
     | grep -vE '^data/(accounts|tokens)'
 }
 

@@ -41,7 +41,7 @@ from layers.dispatch import route_agent
 from layers.intake import consult
 from layers.intake.conditions import checklist_from_model, condition_mode
 from layers.intake.intent import ask_next, detect_intent, intent_postcheck, set_length_policy
-from core import accounts, adminview, refcheck
+from core import accounts, adminview, opsview, refcheck
 from core import websearch
 from layers.intake.slots import _apply_conflict, ask_conflict, judge_slots, plan_clarify
 from layers import occupation
@@ -403,6 +403,11 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(adminview.metrics((qs.get("from") or [""])[0],
                                                 (qs.get("to") or [""])[0],
                                                 (qs.get("account") or [""])[0]))
+        if path == "/api/admin/ops":
+            # 管理台 · 系统体检（ADR-0041）：现场读数 + 最近告警 + 日志占用，与 hc_probe 同一份口径
+            if not self._local_admin(cfg):
+                return self._json({"error": "not found"}, 404)
+            return self._json(opsview.snapshot(cfg, ROOT))
         if path in ("/api/admin/feedback", "/api/admin/feedback.md"):
             # 管理台 · 反馈清单（C 块）：Markdown 正文，前端开新页下载 /api/admin/feedback.md
             if not self._local_admin(cfg):

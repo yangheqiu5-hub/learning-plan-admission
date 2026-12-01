@@ -9,13 +9,18 @@
     - 今天与未来日期的目录不动；
     - 目录里有非 .log 文件（有人手动放的东西）时，整天保留并报出来。
 
+保留天数：默认读 config.json → ops.log_keep_days（兜底 30），改配置即生效；
+         --days 显式传参时以参数为准（临时排查用）。
+
 用法：
-    python3 log_retention.py --days 30 --root /opt/qicheng/qicheng-consult/logs
-    python3 log_retention.py --days 30 --root ./logs --dry     # 只打印计划
+    python3 log_retention.py --root /opt/qicheng/qicheng-consult/logs
+    python3 log_retention.py --root ./logs --dry              # 只打印计划
+    python3 log_retention.py --days 7 --root ./logs --dry     # 临时改口径看看会删什么
 
 输出一行摘要：保留=X 天 删除=Y 天 保护=Z 天（--dry 时删除只计数不落地）。
 """
 import argparse
+import json
 import os
 import re
 import shutil
@@ -119,17 +124,32 @@ def run(root, days, dry=False, today=None):
     return 0, keep, delete, protect
 
 
+def config_days(root):
+    """默认保留天数取 config.json → ops.log_keep_days；读不到/不合法就用 30。"""
+    try:
+        with open(os.path.join(root, "config.json"), encoding="utf-8-sig") as fp:
+            val = int(((json.load(fp).get("ops") or {}).get("log_keep_days")))
+        return val if val >= 1 else 30
+    except Exception:
+        return 30
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description="按天清理问答日志")
-    ap.add_argument("--days", type=int, default=30, help="保留最近多少天（默认 30）")
+    ap.add_argument("--days", type=int, default=None,
+                    help="保留最近多少天（默认读 config.json → ops.log_keep_days，兜底 30）")
     ap.add_argument("--root", default=os.path.join(os.path.dirname(os.path.abspath(__file__)),
                                                    "..", "logs"), help="logs 目录")
     ap.add_argument("--dry", action="store_true", help="只打印计划，不删除")
     args = ap.parse_args(argv)
-    if args.days < 1:
+    root = os.path.abspath(args.root)
+    days = args.days if args.days is not None else config_days(os.path.dirname(root))
+    if days < 1:
         print("--days 必须 ≥ 1", file=sys.stderr)
         return 2
-    run(os.path.abspath(args.root), args.days, dry=args.dry)
+    if args.days is None:
+        print("保留天数取自 config.json → ops.log_keep_days = %d" % days)
+    run(root, days, dry=args.dry)
     return 0
 
 

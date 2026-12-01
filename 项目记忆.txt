@@ -968,3 +968,20 @@ doc/企微问答知识库.xlsx  394 条阿留/e生涯实测问答（字数基准
   config.json 哈希跑前跑后一致（93a86d06bbd3539c）。
 - 未做：cloudflared 未安装、域名未定；HTTPS 实装另开一票。
 
+【2026-12-01 批6：告警可见性（ADR-0041）】
+- 现状盘点：hc_probe.py / log_retention.py / 两个 systemd timer 在批3（ADR-0037）就已上机
+  （qicheng-probe.timer 每 5 分钟真在跑，实测 mem=646 disk=68.5 bridge_rss=878 load=0.0）；
+  真正的缺口是「告警只有 ssh 才看得见」，以及 log_keep_days 写在 systemd 单元里没生效。
+- 新增 core/opsview.py：meminfo/disk_free_pct/bridge_rss_mb/cpu_load_1m/health_ok 各自读不到
+  返回 None；thresholds() 合并 ops 段（port 默认 0 → app.port → 8779）；evaluate() 是纯函数，
+  qc_ops_check.py 直接喂假读数覆盖每条分支；log_stats()/read_alerts()/snapshot() 供管理台。
+- deploy/hc_probe.py 重写为「只做探针的事」：去抖（30 分钟同类一次，.probe_state.json）、
+  落 alerts.log + journald、可选 webhook（失败写 webhook_error 行），读数判定全走 core/opsview。
+- deploy/log_retention.py 默认天数改读 config.json → ops.log_keep_days（--days 只作临时覆盖）；
+  deploy/systemd/qicheng-logretention.service 去掉 --days 30（改配置即生效）。
+- 管理台：新增 GET /api/admin/ops（_local_admin 限定）→ core/opsview.snapshot；admin.html 顶部
+  「系统体检」卡（绿/黄/红 + 可用内存/磁盘/桥接内存/负载/health/日志占用/最早日志 + 最近 5 条告警）。
+- qc_ops_check.py：58 项离线断言（假 meminfo、假 logs、假读数），全过。
+- 本地实跑 /api/admin/ops：status=green、disk 68.4%、logs 11 天 2.62 MB、over_keep 空。
+
+

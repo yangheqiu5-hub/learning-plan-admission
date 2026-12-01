@@ -1,5 +1,5 @@
 [Unit]
-Description=启程 · 问答日志按天清理（保留 30 天，含警告的天保留）
+Description=启程 · 问答日志按天清理（天数取 config.json → ops.log_keep_days，含警告的天保留）
 After=network-online.target
 
 [Service]
@@ -10,4 +10,5 @@ WorkingDirectory=/opt/qicheng/qicheng-consult
 Nice=10
 IOSchedulingClass=idle
 Environment=PYTHONUTF8=1
-ExecStart=/usr/bin/python3 deploy/log_retention.py --days 30
+# 不传 --days：让 config.json 的 ops.log_keep_days 说了算（ADR-0041）
+ExecStart=/usr/bin/python3 deploy/log_retention.py
