@@ -1016,6 +1016,14 @@ doc/企微问答知识库.xlsx  394 条阿留/e生涯实测问答（字数基准
 - 注意：换模型要同步 qc_llm_conf.py 的疑似名单（deepseek/reasoner/qwq/o1/o3/r1），
   否则体检会静默放过；make_example.py 不清 thinking，模板里保留 disabled。
 
+【2026-12-01 补：线上依据链接为空的根因与修复（KB_SOURCE_DIR）】
+- 现象：云端 rag 证据 org/links 全空，选科政策题角标不可点（与前端改动无关，11-30 起就有 WARNING）。
+- 根因：rag_bridge.py 的 _KB_DIR 默认 Windows 路径 D:\项目\261111高中选科\kb，服务器无此目录 →「溯源清单加载失败，来源字段将为空」。
+- 修复：上传 sources.jsonl（37 条官方来源）与 rag入库包/入库清单.jsonl（179 个文件）到 /opt/qicheng/kb/；
+  systemd override /etc/systemd/system/qicheng-bridge.service.d/kb.conf 加 Environment=KB_SOURCE_DIR=/opt/qicheng/kb，重启桥接。
+- 验证：journal「溯源清单已加载：179 个文件」；同一选科问题 12/12 证据带 bjeea.cn 官方链接，org=北京教育考试院。
+- 注意：规划/蓝皮书语料不在清单里，links 仍为空（设计如此）；换机/重装必须同步这两份清单，否则角标全部不可点。
+
 【2026-12-01 批9：空输出保底（ADR-0044）】
 - 背景：ADR-0043 关掉思考后 8/8 实测非空，但「模型正常结束却 0 字」没有兜底，页面会白屏。
 - 改动：server.py 流式段改 for _att in (1, 2)——第一次 0 字记 G-17 并重试一次；仍 0 字推兜底文案；异常仍走 G-09 不叠加。
