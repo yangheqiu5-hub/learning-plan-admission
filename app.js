@@ -791,8 +791,10 @@ function md2html(src, refs, streaming) {
     const line = lines[i];
     if (/^\s*$/.test(line)) { i++; continue; }
     if (/^\s*---+\s*$/.test(line)) { out.push('<hr>'); i++; continue; }
-    const h = line.match(/^\s*#{1,6}\s+(.*)$/);
-    if (h) { out.push('<h3>' + inline(h[1], refs) + '</h3>'); i++; continue; }
+    // 标题按 Markdown 级别落标签（2026-12-01 字号统一）：以前不管几级都出 <h3>，报告里
+    // 九板块标题全成小号次级标题、.doc h2 成了死规则。现在 # / ## → h2（板块），### 及更深 → h3（小节）。
+    const h = line.match(/^\s*(#{1,6})\s+(.*)$/);
+    if (h) { const lv = h[1].length <= 2 ? 'h2' : 'h3'; out.push('<' + lv + '>' + inline(h[2], refs) + '</' + lv + '>'); i++; continue; }
     // 表格
     if (/^\s*\|/.test(line) && i + 1 < lines.length && /^\s*\|[\s:|-]+\|?\s*$/.test(lines[i + 1])) {
       const rows = [];
@@ -843,21 +845,47 @@ function md2html(src, refs, streaming) {
    语义是「家长接着问我们」：点一下即作为新问题发送，同一会话里答得更具体。
    只收句尾带问号的行，其余内容原样保留；流式期间不转，生成完成重渲染时再转。 */
 function nextQChips(html) {
-  const m = html.match(/<h3>([^<]*下一步可以问[^<]*)<\/h3>([\s\S]*?)(?=<h3>|$)/i);
+  // 标题级别放开到 h2/h3（2026-12-01）：md2html 现在按 #/## 出 h2、### 出 h3，
+  // 这一章有可能是任一级，不能只认 <h3>，否则「下一步可以问」不再转成可点的 chips。
+  const m = html.match(/<(h2|h3)>([^<]*下一步可以问[^<]*)<\/\1>([\s\S]*?)(?=<h2>|<h3>|$)/i);
   if (!m) return html;
+  // 线上真实形态（2026-12-01 实测）：这一章下面直接是「……？」纯文本，没有列表符号；md2html
+  // 还会把相邻两行并进同一个 <p>。旧写法只认 <li>/<p> 且整段判一次，一句都转不出来。
+  // 现在按块、按行、按问号切到句子级，含问号的抽成 chips，其余留原处。
   const qs = [];
-  const keep = [];
-  m[2].replace(/<(li|p)>([\s\S]*?)<\/\1>/g, (_, tag, inner) => {
-    const txt = inner.replace(/<[^>]+>/g, '').trim();
-    if (txt && /[？?]\s*$/.test(txt)) qs.push(txt);
-    else if (txt) keep.push('<p>' + inner + '</p>');
-    return '';
-  });
+  // 分块拼接：把这一章拆成「块 → 行 → 句」，含问号的句子抽出来做 chips，其余按原顺序拼回去，
+  // 不能把块拆开后丢在原处的非问句（曾把「政策原文」清单整个漏掉）。
+  const blocks = [];
+  m[3].replace(/<(li|p)>([\s\S]*?)<\/\1>/g, (_, tag, inner) => { blocks.push({ tag, inner }); return ''; })
+    .split('\n').forEach(line => {
+      const t = line.trim();
+      if (t) blocks.push({ tag: 'p', inner: t });
+    });
+  let listOpen = false;
+  const out = blocks.map(b => {
+    const parts = [];
+    (b.inner || '').split('\n').forEach(raw => {
+      raw.split(/(?<=[？?])\s*/).forEach(piece => {
+        const t = piece.trim();
+        if (!t) return;
+        if (/[？?]$/.test(t)) qs.push(t);
+        else parts.push(t);
+      });
+    });
+    const closeList = () => { const s = listOpen ? '</ul>' : ''; listOpen = false; return s; };
+    if (!parts.length) return '';
+    if (b.tag === 'li') {
+      const open = listOpen ? '' : '<ul>';
+      listOpen = true;
+      return open + '<li>' + parts.join('') + '</li>';
+    }
+    return closeList() + '<p>' + parts.join(' ') + '</p>';
+  }).join('') + (listOpen ? '</ul>' : '');
   if (!qs.length) return html;
   const chips = '<div class="next-qs">' + qs.map(q =>
     '<button class="chip next-q" data-q="' + esc(q) + '">' + esc(q) + '</button>').join('') + '</div>';
-  return html.slice(0, m.index) + '<h3>' + m[1] + '</h3>'
-    + (keep.length ? keep.join('') : '') + chips
+  return html.slice(0, m.index) + '<' + m[1] + '>' + m[2] + '</' + m[1] + '>'
+    + out + chips
     + html.slice(m.index + m[0].length);
 }
 
