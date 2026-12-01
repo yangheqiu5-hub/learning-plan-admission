@@ -746,7 +746,7 @@ function renderKidChip() {
 }
 
 /* ---------------- Markdown ---------------- */
-/* 角标 → 官方原文超链接：证据 [n] 的主源链接（第一条），没有链接的证据保持纯角标。 */
+/* 角标 → 官方原文超链接：证据 [n] 的主源链接（第一条）；没有链接的角标不展示。 */
 function refLinks(m) {
   const map = {};
   ((m && m.evidence) || []).forEach(e => {
@@ -762,13 +762,11 @@ function inline(s, refs) {
   t = t.replace(/\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)/g, (_m0, label, url) =>
     '<a class="lnk" href="' + url + '" target="_blank" rel="noopener">' + label + '</a>');
   t = t.replace(/\[(\d+)\]/g, (_m0, n) => {
-    // 角标必须带方括号：[4][2] 两个相邻角标去掉括号会粘成「42」，
-    // 家长看到一个凭空冒出来的数字，还以为是正文的一部分。
+    // 产品决策（2026-12-01）：没有官方链接的角标不再展示给家长——角标直接消失，
+    // 不留裸数字；后端日志仍完整记录证据，不受此处前端渲染影响。
     const url = refs && refs[n];
-    const label = '[' + n + ']';
-    return url
-      ? '<a class="ref" href="' + esc(url) + '" target="_blank" rel="noopener" title="点开官方原文">' + label + '</a>'
-      : '<span class="ref">' + label + '</span>';
+    if (!url) return '';
+    return '<a class="ref" href="' + esc(url) + '" target="_blank" rel="noopener" title="点开官方原文">[' + n + ']</a>';
   });
   // 强调只留语义不留符号：粗斜体 → 粗体 → 斜体，从长到短依次吃掉
   t = t.replace(/\*\*\*([^*]+)\*\*\*/g, '<strong><em>$1</em></strong>');
@@ -921,23 +919,9 @@ function aiEl(m) {
     gate = '<div class="gate ' + cls + '">' + txt + '</div>';
   }
 
-  let ev = '';
-  if (m.done && m.evidence && m.evidence.length) {
-    // 标题也带上主源链接：角标是句子级溯源，这里是片段级溯源，两处都能点开核对
-    ev = '<details class="ev"><summary><span>依据链 · ' + m.evidence.length + ' 条</span><em>条文 / 机关 / 年份</em></summary><div class="ev-body">'
-      + m.evidence.map(e => {
-          const u = e.links && e.links.length ? e.links[0].url : '';
-          const title = u ? '<a class="lnk" href="' + esc(u) + '" target="_blank" rel="noopener">' + esc(e.title) + '</a>' : esc(e.title);
-          return '<div class="ev-item"><div class="t">[' + e.id + '] ' + title + '</div>'
-            + '<div class="c">' + esc(e.content) + '</div><div class="m">'
-            + '<span>机关：' + esc(e.org || '未标注') + '</span>'
-            + '<span>年份：' + esc(e.year || '未标注') + '</span>'
-            + '<span>' + esc(e.publish_date || '无发布日期') + '</span>'
-            + (e.doc_no ? '<span>文号：' + esc(e.doc_no) + '</span>' : '<span>文号：未标注</span>')
-            + '</div></div>';
-        }).join('')
-      + '</div></details>';
-  }
+  // 产品决策（2026-12-01）：聊天回答下方的“依据链”原始资料面板不再展示给家长——
+  // 文件名/机关/年份对家长没有意义，容易误读成官方出处；后端日志仍完整记录 m.evidence，不受影响。
+  const ev = '';
 
   let bodyText = m.text || '';
   let footText = '';
@@ -1704,7 +1688,7 @@ function renderReports() {
         + '</button></div>').join('') + '</div>'
       : '<div class="card"><div class="blank">还没有报告。<br>在任意一条回答下点「生成规划报告」，就能得到可导出 PDF 的结构化建议书。</div></div>')
     + '</div>'
-    + '<div class="sec"><h3>说明</h3><div class="card"><div class="card-body"><p class="hintline">报告带依据清单与免责说明，导出为 PDF 后可打印或转发。所有报告仅保存在本机浏览器。</p></div></div></div>'
+    + '<div class="sec"><h3>说明</h3><div class="card"><div class="card-body"><p class="hintline">报告保留正文与免责说明，导出为 PDF 后可打印或转发。所有报告仅保存在本机浏览器。</p></div></div></div>'
     + '<div style="height:14px"></div>';
 
   $$('.rep-main', box).forEach(el => el.onclick = () => {
@@ -1740,10 +1724,8 @@ function openReader(rep) {
     ? '<h2>分阶段行动</h2><table><thead><tr><th>阶段</th><th>重点</th><th>具体动作</th></tr></thead><tbody>'
     + rep.plan.map(p => '<tr><td>' + esc(p.phase) + '</td><td>' + esc(p.focus) + '</td><td>' + esc(p.actions) + '</td></tr>').join('')
     + '</tbody></table>' : '';
-  const ev = (rep.evidence || []).length
-    ? '<h2>依据清单</h2>' + rep.evidence.map(e => '<p style="font-size:12.5px;color:#5e6e7e">[' + e.id + '] ' + esc(e.title)
-      + '　机关：' + esc(e.org || '未标注') + '　年份：' + esc(e.year || '未标注') + (e.doc_no ? '　文号：' + esc(e.doc_no) : '') + '</p>').join('')
-    : '';
+  // 产品决策（2026-12-01）：报告末尾的“依据清单”原始资料列表不再展示给家长——日志里完整保留 rep.evidence。
+  const ev = '';
   const gate = rep.gate && rep.gate.status === 'blocked'
     ? '<p style="background:#fbeceb;color:#8a2b26;padding:8px 10px;border-radius:8px;font-size:12.5px">时效提示：目标年份 ' + rep.gate.target + ' 年，检索资料最新至 ' + (rep.gate.newest || '—') + ' 年，本报告未包含该年度政策。</p>' : '';
 
@@ -1759,7 +1741,7 @@ function openReader(rep) {
   readerRepId = rep.id || null;
 }
 
-// 问诊版报告（ADR-0022）：九板块 Markdown 正文 + 依据清单 + 免责脚注——与其他报告同壳不同芯。
+// 问诊版报告（ADR-0022）：九板块 Markdown 正文 + 免责脚注——与其他报告同壳不同芯。
 // 角标 [n] 走零符号渲染里的超链接映射（证据主源），表格/标题/加粗由 md2html 统一处理。
 function openConsultReader(rep) {
   const refs = {};
@@ -1769,10 +1751,9 @@ function openConsultReader(rep) {
   });
   const gate = rep.gate && rep.gate.status === 'blocked'
     ? '<p style="background:#fbeceb;color:#8a2b26;padding:8px 10px;border-radius:8px;font-size:12.5px">时效提示：目标年份 ' + rep.gate.target + ' 年，检索资料最新至 ' + (rep.gate.newest || '—') + ' 年，本报告未包含该年度政策。</p>' : '';
-  const ev = (rep.evidence || []).length
-    ? '<h2>依据清单</h2>' + rep.evidence.map(e => '<p style="font-size:12.5px;color:#5e6e7e">[' + e.id + '] ' + esc(e.title)
-      + '　机关：' + esc(e.org || '未标注') + '　年份：' + esc(e.year || '未标注') + (e.doc_no ? '　文号：' + esc(e.doc_no) : '') + '</p>').join('')
-    : '';
+  // 产品决策（2026-12-01）：报告末尾的“依据清单”原始资料列表不再展示给家长——
+  // 正文角标 [n] 仍可点开官方原文（refs 映射不变），日志里完整保留 rep.evidence。
+  const ev = '';
   $('#readerBody').innerHTML = '<div class="wm">' + esc(rep.watermark || '') + '</div>'
     + '<div class="doc"><h1>' + esc(rep.title) + '</h1>'
     + '<div class="meta"><span>' + esc(rep.child_brief || '') + '</span><span>主责：' + esc(rep.agent || '') + '</span><span>生成于 ' + esc(rep.generated_at || new Date(rep.createdAt).toLocaleString('zh-CN', { hour12: false })) + '</span></div>'
