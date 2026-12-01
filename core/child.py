@@ -9,6 +9,10 @@ import os
 import re
 import time
 
+import qclog
+
+LOG = qclog.get("app")
+
 _CN_NUM = {"一": "1", "二": "2", "三": "3", "四": "4", "五": "5", "六": "6"}
 
 
@@ -278,6 +282,239 @@ def self_grade(text):
             return g
     return None
 
+# ——「这句话到底算不算在说自家孩子现在的年级」———————————————
+# 槽位填 grade 时必须问这一句：家长列举学段（「小学三、四、五、六年级」）、
+# 泛指（「一二年级要不要学奥数」）、描述课本（「三年级的内容孩子都跟不上」）
+# 都不是在说自家孩子是哪年级，这时候要用档案里的年级（ADR-0042）。
+# 这里和 self_grade 的区别：self_grade 是冲突检测版，缺锚点一律不认；
+# 槽位版按「说了几个年级词」分级认——
+#   只有一个年级词、且不是列举 → 认（「三年级开始学奥数合适吗」）；
+#   多个年级词 → 只认带自家锚点、且认出来的是列举里的某一个（「三、四、五、六年级」）。
+_GRADE_RUN = re.compile(r"幼儿园\s*[小中大]班|初[一二三](?:年级)?|[七八九]年级|"
+                        r"高[一二三](?:年级)?|高中[一二三]年级|(?:小学)?[一二三四五六]年级")
+_GRADE_SPAN = re.compile(r"幼儿园|学前|小学|初中|高中|中职|大学")
+_SEP = "，,、。；;：:"
+# 「三年级的内容」「三年级的东西」「五年级的卷子」——说的是材料，不是孩子
+_BOUND = re.compile(r"^[的之][^，。；,]{0,2}?(?:东西|内容|知识点?|课本|教材|课程|卷子|书|课)")
+# 「孩子幼儿园大班」是家长在报年级，「孩子幼儿园大班怎么教」说别人 —— 只有紧接这个名词才算
+_SELF_NOUN = re.compile(r"孩子|娃|儿子|女儿|我家|咱家|我")
+# 「我家娃读初一」「读高二」——带读/上学动作的学段词，是家长在说自家孩子换学段了
+_EXPLICIT_CROSS = re.compile(r"^[初高][一二三]$")
+# 「初二数学考 70 分」——年级词打头的，多半是在说那门课/那次考试，不是在报自家孩子年级
+_LEAD_TOPIC = re.compile(r"^(?:[初高][一二三]|(?:小学)?[一二三四五六]年级)(?:的)?(?=数学|语文|英语|物理|化学|科学|考|题|课)")
+# 家里有两个孩子时说「三年级的是老二」「老大三年级，老二五年级」，说的不是档案里那个孩子
+_DEICTIC = re.compile(r"老二|老大|小的|大的|俩|两个|三个|分别|各自")
+_MULTI_CHILD = re.compile(r"^[，,、]?\s*(?:(?:是|就是|上|读|在|的那个|的那个孩子|的)\s*)?(?:老二|老大|小的|大的|两个|俩|三个)")
+
+
+def seq_grades(text):
+    """原文里出现的年级词，按出现顺序返回 (位置, 原文, 学段)。"""
+    return [(m.start(), m.group(0), _grade_span(m.group(0))) for m in _GRADE_RUN.finditer(text or "")]
+
+
+def grade_key(g):
+    """年级比较用的序号：幼儿园小/中/大班 = -1，一年级 = 0 … 高三 = 11。认不出返回 None。"""
+    g = (g or "").strip()
+    if not g:
+        return None
+    if g in KINDER_SEQ:
+        return -1
+    if g in GRADE_SEQ:
+        return GRADE_SEQ.index(g)
+    m = re.match(r"^(?:小学)?([一二三四五六1-6])年级$", g)
+    if m:
+        return int(_CN_NUM.get(m.group(1), m.group(1))) - 1
+    m = re.match(r"^初中([一二三123])年级?$", g)
+    if m:
+        return 5 + int(_CN_NUM.get(m.group(1), m.group(1)))
+    m = re.match(r"^高中([一二三123])年级?$", g)
+    if m:
+        return 8 + int(_CN_NUM.get(m.group(1), m.group(1)))
+    return None
+
+
+def grade_spans(text):
+    """原文里出现过的学段（小学/初中/高中/幼儿园…），用来说明「列举的是哪一档」。"""
+    return [m.group(0) for m in _GRADE_SPAN.finditer(text or "")]
+
+
+def _in_sequence(text, i):
+    """这个年级词是不是列表里的一项：「三、四年级」「三四年级」「三四五年级」。"""
+    if i <= 0:
+        return False
+    if text[i - 1] in "、,，/和与及~" or text[i - 1] in "一二三四五六七八九":
+        return True
+    head = text[:i].rstrip()
+    if head == "我":
+        return False
+    return head[-1:] in "一二三四五六七八九" and len(head) > 1
+
+
+def explicit_grade(text, child):
+    """这句话**明确提出**了自家孩子现在的年级吗？没有就返回 None（调用方回落到档案）。
+
+    child 是档案，只用来处理「一句话里出现两个年级」的情形：认那个带自家锚点、
+    而且确实在说自家孩子的；认不出来（比如「孩子现在三年级，老二五年级」)返回 None，
+    留给模型兜底或直接用档案。
+    """
+    text = text or ""
+    runs = seq_grades(text)
+    if not runs:
+        return None
+    mine = grade_key((child or {}).get("grade"))
+    mine_span = _span_key(_grade_span((child or {}).get("grade") or ""))
+    states = []
+    for i, src, span in runs:
+        window = text[max(0, i - 12):i]
+        anchored = i == 0 or (i > 0 and text[i - 1] in _SEP) or bool(_GRADE_SELF.search(window))
+        lead_topic = bool(_LEAD_TOPIC.match(text)) and not anchored
+        if _GRADE_OTHER.search(window) or _GRADE_PAST.search(window):
+            st = "other"
+        elif _in_sequence(text, i):
+            st = "seq"
+        elif _MULTI_CHILD.match(text[len(src) + i:]) and not _SELF_NOUN.search(window[-6:]):
+            # 「孩子三年级，老二五年级」——年级词后面紧跟老二/老大，说的不是档案里那个孩子
+            st = "other"
+        elif _BOUND.match(text[i + len(src):]) and not _SELF_NOUN.search(window[-6:]):
+            # 「三年级的内容孩子都跟不上」——说的是课本，不是孩子
+            st = "other"
+        elif _EXPLICIT_CROSS.match(src):
+            st = "bare" if lead_topic else "self"
+        elif anchored:
+            st = "self"
+        else:
+            # 开头就说的「五年级数学怎么补」「初二数学考 70 分」算在说孩子，但学段对不上档案时
+            # 只是「可能换了孩子」——由下面的跨学段分支挂起裁决，不直接改口径。
+            st = "self" if (anchored and not lead_topic) else "bare"
+        states.append((src, st, _span_key(span)))
+    if len(states) == 1:
+        # 只有一个年级词：列举/泛指/说别人/描述课本 → 不认；其余认（「三年级开始学奥数合适吗」）。
+        # 学段对不上档案的（档案三年级说「初二数学考 70 分」）：认，但挂起，交给家长裁决。
+        src, st, span = states[0]
+        src_at = text.find(src)
+        if st in ("other", "seq", "bare"):
+            return None
+        if mine_span and span and span != mine_span:
+            # 换个学段说（档案高二说「孩子现在五年级」或「五年级数学怎么补」）：这是家长在说
+            # 另一个年级的孩子，认——但交给「档案 vs 本次」裁决（slots.judge_slots 只挂起、
+            # 不直接改口径），别默默改掉档案。
+            return "conflict:" + guess_grade(src)
+        return guess_grade(src)
+    cands = states
+    if mine is not None:
+        # 两个以上年级词，且档案有年级：先排除「换了个学段」的（档案三年级说「初二数学考 70 分」）。
+        same_span = [s for s in states if s[2] and s[2] == mine_span]
+        if same_span:
+            cands = same_span
+    if len(cands) >= 2:
+        # 「孩子三年级，老二五年级」：先只留带自家锚点的；还剩两个就按档案年级对号，
+        # 再对不上又没说「老二/老大/两个」→ 认不出，交给模型兜底或直接用档案。
+        live = [s for s in cands if s[1] != "other"]
+        if live:
+            cands = live
+        narrowed = [s for s in live if s[1] == "self"]
+        if narrowed:
+            cands = narrowed
+        if len(cands) >= 2:
+            same = [s for s in cands if grade_key(guess_grade(s[0])) == mine]
+            if len(same) == 1:
+                cands = same
+            elif not _DEICTIC.search(text):
+                return None
+    src, st, _ = cands[0]
+    if st in ("other", "seq"):
+        return None
+    got = guess_grade(src)
+    if not got:
+        return None
+    return got if _span_key(_grade_span(got)) == _span_key(_grade_span(src)) else None
+
+
+_GRADE_SYS = (
+    "你在判断家长这句话有没有明确说出「自家孩子现在读几年级」。\n"
+    "规则：\n"
+    "1. 只有明确指向自家孩子（孩子/娃/儿子/女儿/我家/我儿子…）、且说的是现在的年级，才算说出。\n"
+    "2. 列举多个年级（三四年级、一二年级、各年级）、泛指课程或课本（三年级的内容）、说别人家孩子、"
+    "说以前或将来、说老二老大等另一个孩子——都不算说出自家孩子的年级。\n"
+    "3. 只输出 JSON：{\"grade\": \"四年级\"} 或 {\"grade\": null}。年级用"
+    "「幼儿园小班/中班/大班、一年级…六年级、初中一年级…初中三年级、高中一年级…高中三年级」这些写法。"
+)
+
+
+def grade_from_model(question, child, cfg, timeout=None):
+    """代码认不出「这句话报的是不是自家孩子」时才调模型（ADR-0042 方案②）。
+
+    explicit_grade 是确定性的主干：一句一个年级词、或带自家锚点的，代码直接判死，不调模型。
+    只有「一句话里出现两个以上年级、又分不清哪个是自家孩子」这类罕见情形才走到这里；
+    失败/超时/不合法一律返回 None，调用方回落到档案，绝不阻塞主流程。
+    """
+    from core.llm import _complete_with, _intent_model
+    m = _intent_model(cfg or {})
+    if not m:
+        return None
+    grade = ((child or {}).get("grade") or "").strip()
+    user = "家长问题：%s" % (question or "").strip()
+    if grade:
+        user += "\n（档案里记录的年级，仅供参考，不要因为档案是这个就照抄：%s）" % grade
+    try:
+        out = _complete_with(m, [{"role": "system", "content": _GRADE_SYS},
+                                 {"role": "user", "content": user}],
+                             max_tokens=m.get("max_tokens") or 1600, temperature=0,
+                             timeout=timeout or m.get("timeout"))
+    except Exception as exc:
+        LOG.warning("[G-16] 年级兜底模型调用失败（%s）：%s", m.get("model"), str(exc)[:120])
+        return None
+    obj = None
+    try:
+        text = (out or "").strip()
+        if text.startswith("```"):
+            text = text.strip("`").replace("json", "", 1).strip()
+        start, end = text.find("{"), text.rfind("}")
+        if start >= 0 and end > start:
+            obj = json.loads(text[start:end + 1])
+    except Exception:
+        obj = None
+    if not isinstance(obj, dict):
+        LOG.warning("[G-16] 年级兜底模型输出不是合法 JSON：%r", (out or "")[:90])
+        return None
+    val = obj.get("grade")
+    if val is None or (isinstance(val, str) and not val.strip()):
+        return None
+    got = norm_grade(str(val).strip())
+    if not got:
+        LOG.warning("[G-16] 年级兜底模型给出认不出的年级：%r", val)
+        return None
+    return got
+
+
+def _span_key(name):
+    """学段口径统一：一年级…六年级和「小学」同档，初/高/幼儿园各自一档。"""
+    if name in ("小学", "学前"):
+        return "小学"
+    if name == "初中":
+        return "初中"
+    if name == "高中":
+        return "高中"
+    if name == "幼儿园":
+        return "幼儿园"
+    return ""
+
+
+def _grade_span(g):
+    """年级写法 → 学段（小学/初中/高中/幼儿园）。认不出返回空串，比较时按「不同档」处理。"""
+    g = (g or "").strip()
+    if not g:
+        return ""
+    if g.startswith("幼儿园"):
+        return "幼儿园"
+    if g.startswith("初中") or re.match(r"^(?:初|七|八|九)", g):
+        return "初中"
+    if g.startswith("小学") or re.match(r"^(?:[一二三四五六12]年级|[一二三四五六])$", g):
+        return "小学"
+    if g.startswith("高中") or re.match(r"^(?:高|[七八九]年级|[七八九]$)", g):
+        return "高中"
+    return ""
+
 
 def clean_district(text):
     """把「北京市海淀区」这类前缀去掉，只留区县名。"""
@@ -344,7 +581,9 @@ def detect_updates(question, child):
     写入权限见 WRITE_POLICY：问题里提到的一律不落档，只作本轮事实。
     """
     out = []
-    g = self_grade(question)
+    # 用 explicit_grade 而不是 self_grade：只有「明确提出自家孩子现在几年级」才算冲突，
+    # 「三四年级怎么学」「初二数学考不好」都不该弹出「档案 VS 本次」的追问（ADR-0042）。
+    g = explicit_grade(question, child)
     old_g = (child.get("grade") or "").strip()
     # 档案本来就空时不叫冲突：家长是在补信息，不是跟档案打架。
     # 之前空档案也照样报「档案为「未填」，本次说「高一」」，追问里就冒出一条

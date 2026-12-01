@@ -39,6 +39,36 @@ def profile_facts(child):
     return "\n".join(lines)
 
 
+_GRADE_TAGS = ("（家长本次说明）", "（本会话已知）", "（本会话）")
+
+
+def reconcile_grade(child, slots):
+    """年级只留一个值，并且和【孩子档案】里的年级一处不差地相同（ADR-0042）。
+
+    线上实测：档案写三年级，提示词里【孩子档案】是三年级、【本次已知信息】却是
+    「孩子现在的年级：六年级」，模型按规则 12 认了六年级，页头还显示三年级——
+    同一个系统提示词里出现两个年级，模型迟早会挑错那个。
+    家长主动换年级 → 那个值带上「（家长本次说明）」，并明确告诉模型这次不用档案的年级；
+    其余来源一律用档案里的年级（档案为空时保留原值，让它去追问）。
+    """
+    if not isinstance(slots, dict) or "grade" not in slots:
+        return slots
+    out = dict(slots)
+    val = str(out.get("grade") or "")
+    marked = any(t in val for t in _GRADE_TAGS)
+    kid = ((child or {}).get("grade") or "").strip()
+    if not marked or "（家长本次说明）" not in val:
+        # 未标记，或者只有「（本会话已知）」这类残留标记：一律用档案（ADR-0042 闸门兜底）
+        out["grade"] = kid if kid else val.replace("（本会话已知）", "").replace("（本会话）", "").strip()
+    elif "（家长本次说明）" in val:
+        base = val.replace("（家长本次说明）", "").strip()
+        if kid:
+            out["grade"] = "%s（家长本次说明；这次不用档案里的「%s」）" % (base, kid)
+        else:
+            out["grade"] = base + "（家长本次说明）"
+    return out
+
+
 def coverage_rule(coverage):
     """只在一段可用证据都没有时，明确告诉模型「没有资料」。
 
@@ -135,6 +165,7 @@ def build_messages(question, agent, child, slots, evidence, gate, kind, intent=N
     # 槽位用中文标签给模型看：传 country/grade 这种英文 key，模型会当变量名而不是事实
     label_of = {s["key"]: (s.get("label") or s["key"]) for s in (agent.get("slots") or [])}
     label_of.setdefault("grade", "孩子现在的年级")
+    slots = reconcile_grade(child, slots)
     slot_lines = "\n".join("- %s：%s" % (label_of.get(k, k), v) for k, v in slots.items()) or "- 无额外补充信息"
     ev_lines = []
     for e in evidence:
@@ -305,7 +336,7 @@ def build_messages(question, agent, child, slots, evidence, gate, kind, intent=N
 9. 不要自称 AI，不要解释自己的输出格式。
 10. 政策类讲变化时用「原来……现在……」的对比句式；有时间节点用两列表格（时间 | 事项）。
 11. 「先做一件事」「给您的提醒」「下一步可以问」各只能出现一次，必须处在骨架规定的位置，正文各章内不得再出现同名或同义章节。「给您的提醒」只写时效提示与免责；「下一步可以问」只写建议家长**接着向我们提出**的问题，写成家长能直接发送的原句，禁止向家长索取信息的口吻。
-12. 【本次已知信息】与【孩子档案】冲突时以本次为准，并在第一句写明「按您说的 X 算」；两者一致时不要写这句话，直接答题。标注「按年级推算」的是推算值，不得当成家长确认过的事实，也不得据此编造具体年份的政策细节。
+12. 【本次已知信息】与【孩子档案】冲突时以「本次」为准，并在第一句写明「按您说的 X 算」；两者一致时不要写这句话，直接答题。但年级这条例外：只有标着「（家长本次说明）」的年级才以本次为准；没标这句的年级一律以【孩子档案】里的年级为准，提问里顺带提到的年级（如「三四年级怎么学」「初二数学考不好」）不算家长说明，不要拿它替换档案里的年级，也不要写「按您说的 X 算」。标注「按年级推算」的是推算值，不得当成家长确认过的事实，也不得据此编造具体年份的政策细节。
 13. 学段换算只引用【孩子档案】里「时间轴」给出的年份和年数，禁止自己拿年级去折算年份。档案没给时间轴时，只写「小学阶段」「初中阶段」这类学段说法，不写具体还有几年。
 14. 不解释自己的取舍，也不引用规则原话：正文里不出现「仅当……时适用」「按规范只写 2 个」「受字数限制」这类句子，只写结论本身。
 15. 首段结论必须落在家长问的那个对象上，不许换成一个相邻概念：问某所境外高校就答那所高校，问插班就答插班，不许答成内地统招、内地单列计划、别的国家或地区、或泛泛的「出国留学」。

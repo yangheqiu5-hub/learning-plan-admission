@@ -26,8 +26,8 @@ from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 
 import qclog
 
-from core.child import (child_brief, current_grade, detect_updates, loc_of,
-                        norm_region, stamp_grade_anchor, with_current_grade)
+from core.child import (child_brief, current_grade, detect_updates, explicit_grade,
+                        loc_of, norm_region, stamp_grade_anchor, with_current_grade)
 from core.config import (CONFIG_PATH, DATA, FAST, MIME, PROFILE_PATH, ROOT,
                          SESSION_PATH, ensure_config, load_config)
 from core.llm import (LLM_STATE, _complete_with, llm_candidates, llm_ready,
@@ -1039,6 +1039,11 @@ class Handler(BaseHTTPRequestHandler):
             for k, v in sess_ctx.items():
                 # _ 开头是问诊内部状态（决策树），不是家长说过的信息，不进槽位
                 if not (k and v) or k.startswith("_"):
+                    continue
+                # 年级只认「原话明确提出」（ADR-0042）：本会话里顺带提过的年级
+                # （「三四年级」「初二数学怎么提」）不是孩子的年级，不能压过档案。
+                if k == "grade" and not explicit_grade(question, child):
+                    LOG.info("[%s] S-02 年级判定：会话里的「%s」不是原话明确提出，按档案作答", rid, v)
                     continue
                 slots[k] = "%s（本会话已知）" % v
                 ctx[k] = v

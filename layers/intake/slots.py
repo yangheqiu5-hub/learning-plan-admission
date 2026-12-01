@@ -8,8 +8,9 @@ import re
 
 import qclog
 from core.child import (CITY_WORDS, COUNTRY_WORDS, GAOKAO_WORDS, clean_district,
-                        detect_updates, find_district, grade_idx, guess_grade,
-                        loc_of, norm_grade, school_year)
+                        detect_updates, explicit_grade, find_district, grade_from_model,
+                        grade_idx, guess_grade, loc_of, norm_grade, school_year,
+                        seq_grades)
 
 
 LOG = qclog.get("app")
@@ -24,7 +25,37 @@ DETAIL_WORDS = ["数学", "语文", "英语", "物理", "化学", "上课", "考
 DURATION_WORDS = ["两周", "一个月", "半年", "一年", "很久", "一直", "从小学", "开学", "最近", "上次"]
 
 
-def slot_from_question(slot, question, child):
+def grade_needs_model(question):
+    """代码认不出的情形才值得问一次模型：一句话里出现两个以上年级词。
+
+    纯正则能确定的（一句一个年级词、列举、课本、别人家孩子）一律不问模型——
+    每问多一次 1-2 秒调用不划算，而且规则写死才可复现、可解释（ADR-0042 决策 3）。
+    """
+    return len(seq_grades(question or "")) >= 2
+
+
+_GENERAL_LEAD = re.compile(
+    r"^(?:小学|初中|高中|幼儿园)?[一二三四五六七八九1-9]\s*年级(?:开始|的话|以后|的时候|要不要|该不该|怎么|如何|学|的)")
+
+
+def _general_grade_sentence(question):
+    """整句就是在泛指某个年级（「二年级开始学奥数合适吗」）？是的话不值得调模型（ADR-0042）。"""
+    return bool(_GENERAL_LEAD.match((question or "").strip()))
+
+
+def grade_timeout(cfg):
+    """兜底调用的超时：intent.grade_guard.timeout，缺省 6 秒。
+
+    这是「答不答题都要先过」的一步，宁可让它超时回落档案，也不能把主流程拖住。
+    """
+    gg = ((cfg or {}).get("intent") or {}).get("grade_guard") or {}
+    try:
+        return float(gg.get("timeout", 6) or 0) or 6.0
+    except Exception:
+        return 6.0
+
+
+def slot_from_question(slot, question, child, cfg=None):
     """只从当前这句话里抽取，返回 (值, 来源)。来源：input / profile"""
     key = slot["key"]
     opts = slot.get("options") or []
@@ -45,8 +76,27 @@ def slot_from_question(slot, question, child):
         m = re.search(r"(20\d{2})\s*年", question)
         return ("%s 年" % m.group(1), "input") if m else (None, None)
     if key == "grade":
-        # 通用槽位：孩子年级/学段。问题里提到以本次为准，否则看档案
-        g = guess_grade(question)
+        # 通用槽位：孩子年级/学段。只有原话**明确**说了自家孩子现在几年级才以本次为准，
+        # 否则一律用档案（用户口径 2026-12-01；ADR-0042）。
+        # 「小学三、四、五、六年级怎么规划」是列举、「三年级的内容都跟不上」说的是课本、
+        # 「孩子现在三年级，老二五年级」是两个孩子——这些都不算明确说，回落到档案。
+        g = explicit_grade(question, child)
+        if g and g.startswith("conflict:"):
+            # 跨学段换年级：认，但挂起，由 ask_conflict 让家长裁决（不走模型、不直接改口径）
+            return g[len("conflict:"):], "input_grade"
+        if g:
+            LOG.info("[S-02] 年级判定：原话明确提出「%s」，本次以它为准（档案 %s）",
+                     g, child.get("grade") or "未填")
+        if not g and not _general_grade_sentence(question) and grade_needs_model(question):
+            # 罕见情形（一句话两个孩子、又都没带「老二/老大」这类提示）：代码认不出才问一次模型，
+            # 失败/超时回落档案，绝不阻塞主流程。家长本来就在泛指某个年级（「小学三、四、五、
+            # 六年级」「二年级开始学奥数」）时不问——问出来的也不是自家孩子现在的年级。
+            try:
+                g = grade_from_model(question, child, cfg, timeout=grade_timeout(cfg))
+            except Exception as exc:  # 兜底本身不能把主流程带崩（ADR-0042）
+                LOG.warning("[G-16] 年级模型兜底失败：%s → 回落档案", exc)
+                g = None
+            LOG.info("[S-02] 年级判定：代码认不出，模型兜底 → %s", g or "无（回落到档案）")
         if g:
             return g.replace("小学", "").replace("初中", "初").replace("高中", "高"), "input"
         if child.get("grade"):
@@ -125,11 +175,15 @@ def ask_conflict(question, child, answered=()):
             "why": "这两个值对应的路线和时间窗口完全不同，按错了整篇都白写",
             "options": [
                 "按我刚说的（%s，我是在举例或说别人家的孩子）" % u["value"],
+                # 年级多给一条中性选项：换个年级问多半不是笔误，而是想按另一个年级看
+                "按我刚说的（%s，这次就按这个年级看）" % u["value"],
                 "按照档案（%s，我问题里面的信息写错了）" % old,
                 "两种都给出答案",
                 "还不确定",
             ],
-            "rec": "按我刚说的（%s，我是在举例或说别人家的孩子）" % u["value"],
+            # 年级默认推「就按这个年级看」：家长主动换年级问，多半是想按新年级看规划
+            "rec": ("按我刚说的（%s，这次就按这个年级看）" if u["key"] == "grade"
+                    else "按我刚说的（%s，我是在举例或说别人家的孩子）") % u["value"],
             "_field": u["key"],
             "_value": u["value"],
         })
@@ -148,7 +202,10 @@ def _apply_conflict(field, answer, question, child, slots, ctx, trace):
     """
     old = child.get(field) or ""
     if field == "grade":
-        new_val, label = guess_grade(question) or "", "就读年级"
+        # 用 explicit_grade：家长换个年级问（「按五年级算」）要认得出，
+        # 顺带提到的年级（「初二数学怎么提」）不该被当成「本次说的值」。
+        new_val = explicit_grade(question, child) or guess_grade(question) or ""
+        label = "就读年级"
     else:
         new_val, label = clean_district(find_district(question) or ""), "区 / 县"
     if answer.startswith("按我刚说的"):
@@ -244,12 +301,15 @@ def plan_clarify(intent, question, child, answered=None, llm_ask=None, ask_round
     return []
 
 
-def slot_value(slot, question, child):
+def slot_value(slot, question, child, cfg=None):
     """顺序：可推算的字段先算 → 这句话里说的 → 档案里记录过的。"""
     dv = derived_slot_value(slot, question, child)
     if dv:
         return dv, "derived"
-    val, src = slot_from_question(slot, question, child)
+    val, src = slot_from_question(slot, question, child, cfg)
+    if val and slot["key"] == "grade" and src == "input":
+        # 给模型一个确定信号：这条例外（ADR-0042）。档案与它冲突时以它为准。
+        return val, "input_grade"
     if val:
         return val, src
     lv = ((child.get("learned") or {}).get(slot["key"]) or {}).get("v")
@@ -267,6 +327,7 @@ def judge_slots(agent, question, child, cfg=None):
     key 重复时专家槽位优先。
     """
     slots, missing, trace, ctx = {}, [], [], {}
+    hold_grade = ""
     agent_slots = agent.get("slots") or []
     seen = {s["key"] for s in agent_slots}
     universal = [u for u in ((cfg or {}).get("routing") or {}).get("universal_slots", [])
@@ -275,9 +336,22 @@ def judge_slots(agent, question, child, cfg=None):
         if s["key"] == "country" and not any(w in question for w in COUNTRY_WORDS):
             trace.append({"code": "S-02", "text": "槽位「目标国家或地区」与本题无关，不注入"})
             continue
-        val, src = slot_value(s, question, child)
+        val, src = slot_value(s, question, child, cfg)
         if val:
-            if src == "derived":
+            if src == "input_grade":
+                # 原话明确提出，但档案里记的是另一个年级 → 先不采用，「档案 vs 本次」由家长裁决
+                # （ask_conflict 会问，P-06；两个相同就不必问，直接按它）。同年级直接采用。
+                if child.get("grade") and norm_grade(child["grade"]) != norm_grade(val):
+                    hold_grade = val
+                    slots[s["key"]] = child["grade"] + "（档案）"
+                    trace.append({"code": "S-02", "text": "槽位「%s」原话说 %s，档案记 %s → 先按档案，是否改用本次由家长裁决" % (
+                        s["label"], val, child["grade"])})
+                else:
+                    slots[s["key"]] = val + "（家长本次说明）"
+                    ctx[s["key"]] = val
+                    trace.append({"code": "S-02", "text": "槽位「%s」原话明确提出 %s（档案 %s）" % (
+                        s["label"], val, child.get("grade") or "未填")})
+            elif src == "derived":
                 slots[s["key"]] = val + "（按年级推算）"
                 trace.append({"code": "S-02", "text": "槽位「%s」按%s推算为 %s，不问人" % (
                     s["label"], child.get("grade") or "年级", val)})
@@ -297,4 +371,7 @@ def judge_slots(agent, question, child, cfg=None):
             trace.append({"code": "S-02", "text": "槽位「%s」档案无记录 → 是否追问由模型按本题判断，不硬下发表单" % s["label"]})
         else:
             trace.append({"code": "S-02", "text": "槽位「%s」缺失但非必需，不打断作答" % s["label"]})
+    if hold_grade:
+        # 档案与本次不一致的年级：只告诉调用方「本次说的是哪个」，不写 ctx（ctx 是已裁决口径）
+        ctx["_grade_hold"] = hold_grade
     return slots, missing, trace, ctx
