@@ -984,4 +984,19 @@ doc/企微问答知识库.xlsx  394 条阿留/e生涯实测问答（字数基准
 - qc_ops_check.py：58 项离线断言（假 meminfo、假 logs、假读数），全过。
 - 本地实跑 /api/admin/ops：status=green、disk 68.4%、logs 11 天 2.62 MB、over_keep 空。
 
+【2026-12-01 批7：年级槽位（ADR-0042）】
+- 问题：档案三年级，问「小学三、四、五、六年级怎么规划」把六年级写进会话槽位，下一轮追问
+  回答「按您说的六年级算」，页头却是三年级。
+- 修法：core/child.py 新增 explicit_grade()（列举/课本/别人家孩子/过去 → None → 用档案；
+  带自家锚点的跨学段换年级 → "conflict:X"）；layers/intake/slots.py 改用它，冲突只挂到
+  ctx["_grade_hold"] 交 ask_conflict 裁决；server.py 会话槽位回灌前过闸门；
+  layers/compose/prompt.py reconcile_grade() 把 grade 收敛成一个值 + 规则 12 写明年级例外。
+- 模型兜底：grade_from_model()（trace G-16，超时 intent.grade_guard.timeout=6s）只在代码认不出
+  且一句话里出现 ≥2 个年级、又不是泛指时调用；失败/异常一律回落档案。
+- qc_grade_check.py：32 项离线断言，全过；已加入 push.sh 白名单。
+- 线上验证（152.136.116.58，bfac6bb）：账号 17801232568（南南/三年级）A 列举题 slots=三年级、
+  回答里没有「按您说的」，B 带 session_slots 六年级的追问仍是三年级，C「孩子现在五年级」→
+  「三年级（档案）」+ 待家长裁决。
+- 已知：本地桥接 7871 未起时检索降级 mock，加上 deepseek-flash 是思考模型，本地 8781 实跑
+  出现过 finish_reason=length / 输出 0 字（线上同样配置正常），与本改动无关。
 
