@@ -1000,3 +1000,19 @@ doc/企微问答知识库.xlsx  394 条阿留/e生涯实测问答（字数基准
 - 已知：本地桥接 7871 未起时检索降级 mock，加上 deepseek-flash 是思考模型，本地 8781 实跑
   出现过 finish_reason=length / 输出 0 字（线上同样配置正常），与本改动无关。
 
+【2026-12-01 批8：思考模型关闭与 token 口径（ADR-0043）】
+- 事故：线上 14:04 同一题第一次输出 0 字（G-10 输出=0字 / G-15 回答全文｜""），重跑正常。
+  根因=deepseek-flash 是思考模型，配置没写 thinking 字段 → 思考先吃 max_tokens，
+  正文被截断或为空；挑证/文件挑选 700 token 更惨，JSON 拼不全回退规则序。
+- 改法（配置层，config.json 不进 git，每台部署各自维护）：
+  llm / llm.fallback / intent.llm / rag.pick / rag.file_select.llm 全部加 "thinking": "disabled"；
+  rag.pick.max_tokens 700→1200、rag.file_select.llm.max_tokens 700→1200；
+  正文 llm.max_tokens 保持 4000（关思考后 3200 字答案不再撞顶）。
+- 改法（代码层）：layers/rag.py:_pick_llm_cfg 以前只搬 base_url/api_key/model/timeout，
+  配 rag.pick.thinking 不生效；现在透传 thinking。server.py 启动横幅检查四段，
+  思考模型没关 thinking 就打一行提示。新增 qc_llm_conf.py（11 断言，失败 exit 1）。
+- 实测：关思考后 reasoning_content=0、首字 0.5~0.7s（原 45.6s）；同一组两题连问
+  输出 2850/2451、3216/1222 字，slots 均为三年级，没有「按您说的」。
+- 注意：换模型要同步 qc_llm_conf.py 的疑似名单（deepseek/reasoner/qwq/o1/o3/r1），
+  否则体检会静默放过；make_example.py 不清 thinking，模板里保留 disabled。
+

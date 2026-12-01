@@ -967,6 +967,8 @@ def _pick_llm_cfg(pick_cfg, cfg):
         "api_key": (pick_cfg or {}).get("api_key") or fb.get("api_key"),
         "model": (pick_cfg or {}).get("model") or "glm-4-flash",
         "timeout": (pick_cfg or {}).get("timeout") or 12,
+        # 思考模型不关 thinking，700 token 会被思考吃光、挑证 JSON 半截（ADR-0043）
+        "thinking": (pick_cfg or {}).get("thinking") or fb.get("thinking"),
     }
 
 

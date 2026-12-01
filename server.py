@@ -1638,6 +1638,18 @@ def main():
             print("  隧道：来源 IP 取自代理头 %s（ADR-0038）" % _proxy)
         else:
             print("  隧道：已配 trusted_proxy_header 但 host=%s，代理头被忽略（防伪造）" % host)
+    # 思考模型没关 thinking 会先吃掉 max_tokens，正文半截或为空（ADR-0043）
+    _miss = []
+    for _name, _d in (("主", cfg.get("llm") or {}),
+                      ("备用", (cfg.get("llm") or {}).get("fallback") or {}),
+                      ("判定", (cfg.get("intent") or {}).get("llm") or {}),
+                      ("挑证", (cfg.get("rag") or {}).get("pick") or {})):
+        _m = str(_d.get("model") or "").lower()
+        if (_d.get("enabled") and not _d.get("thinking")
+                and any(k in _m for k in ("deepseek", "reasoner", "qwq", "r1"))):
+            _miss.append(_name)
+    if _miss:
+        print("  ! 思考模型未关 thinking（%s 段）：正文可能被截断或为空，见 ADR-0043" % "/".join(_miss))
     print("  关闭窗口或按 Ctrl+C 结束")
     print("=" * 52)
     threading.Timer(1.0, lambda: webbrowser.open(url)).start()

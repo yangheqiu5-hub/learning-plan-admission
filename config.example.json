@@ -21,11 +21,13 @@
       "api_key": "",
       "model": "deepseek-flash",
       "timeout": 120,
-      "_note": "2026-12-01 拍板：全项目 LLM 统一换 univai 聚合端点 deepseek-flash；备用与主同端点同模型（容灾=同请求重试一次），旧 sensenova 桌面代理 127.0.0.1:4577 退役。备用默认开启：主模型连续失败达阈值时自动顶上，接口 /api/health 的 fallback_ready 反映其可用性。api_key 永进模板一律留空。"
+      "_note": "2026-12-01 拍板：全项目 LLM 统一换 univai 聚合端点 deepseek-flash；备用与主同端点同模型（容灾=同请求重试一次），旧 sensenova 桌面代理 127.0.0.1:4577 退役。备用默认开启：主模型连续失败达阈值时自动顶上，接口 /api/health 的 fallback_ready 反映其可用性。api_key 永进模板一律留空。",
+      "thinking": "disabled"
     },
     "temperature": 0.4,
     "max_tokens": 4000,
-    "timeout": 120
+    "timeout": 120,
+    "thinking": "disabled"
   },
   "occupation": {
     "enabled": true
@@ -82,10 +84,11 @@
       "model": "deepseek-flash",
       "temperature": 0,
       "timeout": 12,
-      "max_tokens": 700,
+      "max_tokens": 1200,
       "_note": "R2 应用侧模型挑证（v9 §5+v9.1）：仅分类召回响应（admission/career+category_recall 开）激活，候选整池送挑证（coverage 之前，不做段级删除）；失败/超时/JSON 失败回退规则序（类目交错 C4:P2:D1:I1+分数序），coverage.pick_mode 记 model/rule；mode=rule 直接走规则序（B 组对照口径，不发起模型调用）；base_url/api_key 未配时回落 llm.fallback 同源；追问轮不挑证（沿用 rerank 规则序）。",
       "base_url": "https://aiuniv-api.univai.cn/open-api/v1",
-      "api_key": ""
+      "api_key": "",
+      "thinking": "disabled"
     },
     "evidence": {
       "digest_k": 0,
@@ -102,12 +105,13 @@
         "model": "deepseek-flash",
         "temperature": 0,
         "timeout": 12,
-        "max_tokens": 700,
+        "max_tokens": 1200,
         "top_files": 10,
         "min_files": 6,
         "_note": "两段式第二段（2026-11-23 拍板）：规则短名单（第一段，layers/file_catalog.py）→ LLM 精挑 min_files~top_files 份；失败/超时/非 JSON/不足 → 发全短名单兜底（不回退全范围）；核心页并入去重。模型配置经 _pick_llm_cfg 回落 llm.fallback。llm.enabled=false 即纯规则模式（exp/spec-file-catalog 验证口径）",
         "base_url": "https://aiuniv-api.univai.cn/open-api/v1",
-        "api_key": ""
+        "api_key": "",
+        "thinking": "disabled"
       },
       "_note": "F2 文件级检索两段式（spec D2 + .scratch/kb-file-recall/issues/05）：enabled 时 admission/career 首轮先挑文件再在文件内取段，与 category_recall/core_boost 互斥；短名单空/零命中回退 v9 分类召回（只重试一次）；追问轮不启用"
     }
@@ -560,7 +564,8 @@
       "timeout": 60,
       "max_tokens": 1600,
       "retries": 1,
-      "_note": "2026-12-01 拍板：判定/追问/路由统一走 deepseek-flash（univai 端点），实测单次 0.8s（原 spark-x2.6 为 8.5s）。classification max_tokens 必须 ≥1600，低于此值正文会被吃空；判定不继承 llm.fallback。"
+      "_note": "2026-12-01 拍板：判定/追问/路由统一走 deepseek-flash（univai 端点），实测单次 0.8s（原 spark-x2.6 为 8.5s）。classification max_tokens 必须 ≥1600，低于此值正文会被吃空；判定不继承 llm.fallback。",
+      "thinking": "disabled"
     },
     "order": [
       "L1",
