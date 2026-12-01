@@ -162,6 +162,9 @@ def timeline_facts(child):
 
     不写这一段，模型就会自己拿「三年级」去减高考，实测能算出「距高考 5-6 年」
     （实际 10 年）。算术是我们该做的事，不该让它猜。
+
+    每个节点都要带自己的「距今 N 年」：只给高考带年数时，模型遇到「小升初」
+    没数可引，会借用高考的 10 年写成「距离小升初约 10 年」（2026-12 实测）。
     """
     i = grade_idx(child)
     if i is None:
@@ -169,9 +172,9 @@ def timeline_facts(child):
     y = school_year()
     marks = []
     if i <= 5:
-        marks.append("%d 年小升初" % (y + 6 - i))
+        marks.append("%d 年小升初（距今 %d 年）" % (y + 6 - i, 6 - i))
     if i <= 8:
-        marks.append("%d 年中考" % (y + 9 - i))
+        marks.append("%d 年中考（距今 %d 年）" % (y + 9 - i, 9 - i))
     marks.append("%d 年高考（距今 %d 年）" % (y + 12 - i, 12 - i))
     return "时间轴：" + "、".join(marks)
 
