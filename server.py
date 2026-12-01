@@ -11,6 +11,7 @@
 
 改业务不要改这里。这里只剩路由表和 SSE 收发。
 """
+import ipaddress
 import json
 import os
 import re
@@ -275,7 +276,7 @@ class Handler(BaseHTTPRequestHandler):
         # 不用输手机号和口令，同事从内网 IP 进来照样要令牌。本机未带令牌时 qc_phone
         # 为 None，档案走共享 data/profile.json（单人口径）。注意：本机用局域网 IP
         # 打开自己（如 10.x.x.x）来源不是回环，按同事口径要令牌——本机请用 127.0.0.1。
-        if self._local_admin():
+        if self._local_admin(cfg):
             return True
         phone = accounts.check_token(self.headers.get("X-QC-Token"))
         if not phone:
@@ -291,9 +292,38 @@ class Handler(BaseHTTPRequestHandler):
         rec = accounts.account(self.qc_phone) or {}
         LOG.info("[%s] 账号：%s（%s）", rid, rec.get("name") or "-", self.qc_phone)
 
-    def _local_admin(self):
-        """管理台只认本机回环请求（lan-share 03）：同事机器一律 404。"""
-        return (self.client_address[0] in ("127.0.0.1", "::1", "::ffff:127.0.0.1"))
+    def _client_ip(self, cfg):
+        """真实来源 IP（ADR-0038）：隧道模式才信代理头，其余一律用 socket 对端。
+
+        隧道（cloudflared）与后端同机，请求对端永远是 127.0.0.1。照 socket 判定，
+        每个经隧道进来的家长都会被当成「本机主人」——管理台和免登录全线敞开。
+        隧道模式下改从 CF-Connecting-IP 取真实地址。
+        """
+        raw = (self.client_address or ("", 0))[0]
+        app = cfg.get("app") or {}
+        header = str(app.get("trusted_proxy_header") or "").strip().lower()
+        if not header:
+            return raw
+        # 只有服务本身只听回环时才敢信这个头：绑 0.0.0.0 时任何直连者都能声明
+        # 「我是 127.0.0.1」，等于把管理台送给整个内网。
+        if str(app.get("host") or "127.0.0.1") not in ("127.0.0.1", "::1", "localhost"):
+            return raw
+        val = str(self.headers.get(header) or "").split(",")[0].strip()
+        if not val:
+            return raw
+        try:
+            ipaddress.ip_address(val)
+        except ValueError:
+            return raw
+        return val
+
+    def _local_admin(self, cfg):
+        """管理台只认本机回环请求（lan-share 03）：同事机器一律 404。
+
+        ADR-0038：来源 IP 走 _client_ip()，隧道模式下按代理头判定，不再把经
+        隧道来的公网请求当成本机（否则管理台与免登录对全网敞开）。
+        """
+        return (self._client_ip(cfg) in ("127.0.0.1", "::1", "::ffff:127.0.0.1"))
 
     # --- GET
     def do_GET(self):
@@ -323,7 +353,7 @@ class Handler(BaseHTTPRequestHandler):
                 # 前端据此决定要不要弹登录页（lan-share 02）；
                 # local=本机回环（2026-11-27）：本机免登录直接进，同事从内网 IP 进来才弹
                 "auth": accounts.auth_enabled(cfg),
-                "local": self._local_admin(),
+                "local": self._local_admin(cfg),
                 "mode": "real" if (llm_ready(cfg) or cfg["rag"].get("enabled")) else "mock",
             })
         if path == "/api/profile":
@@ -341,7 +371,7 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(prof)
         if path == "/api/admin/summary":
             # 管理台 · 按天问题流（lan-share 03）。本机之外一律 404，不做鉴权提示。
-            if not self._local_admin():
+            if not self._local_admin(cfg):
                 return self._json({"error": "not found"}, 404)
             from urllib.parse import parse_qs, urlparse
             day = (parse_qs(urlparse(self.path).query).get("day") or [adminview.today()])[0]
@@ -349,7 +379,7 @@ class Handler(BaseHTTPRequestHandler):
                 day = adminview.today()
             return self._json({"day": day, "items": adminview.day_summary(day)})
         if path == "/api/admin/log":
-            if not self._local_admin():
+            if not self._local_admin(cfg):
                 return self._json({"error": "not found"}, 404)
             from urllib.parse import parse_qs, urlparse
             qs = parse_qs(urlparse(self.path).query)
@@ -361,12 +391,12 @@ class Handler(BaseHTTPRequestHandler):
                 if raw is not None else self._json({"error": "not found"}, 404)
         if path == "/api/admin/accounts":
             # 管理台 · 账号视角（lan-share 03）：账号表 + 每账号档案摘要
-            if not self._local_admin():
+            if not self._local_admin(cfg):
                 return self._json({"error": "not found"}, 404)
             return self._json({"items": adminview.accounts_view()})
         if path == "/api/admin/metrics":
             # 管理台 · 指标看板（B 块，ADR-0039）：只读日志，口径与 A 块 search 一致
-            if not self._local_admin():
+            if not self._local_admin(cfg):
                 return self._json({"error": "not found"}, 404)
             from urllib.parse import parse_qs, urlparse
             qs = parse_qs(urlparse(self.path).query)
@@ -375,7 +405,7 @@ class Handler(BaseHTTPRequestHandler):
                                                 (qs.get("account") or [""])[0]))
         if path in ("/api/admin/feedback", "/api/admin/feedback.md"):
             # 管理台 · 反馈清单（C 块）：Markdown 正文，前端开新页下载 /api/admin/feedback.md
-            if not self._local_admin():
+            if not self._local_admin(cfg):
                 return self._json({"error": "not found"}, 404)
             from urllib.parse import parse_qs, quote, urlparse
             qs = parse_qs(urlparse(self.path).query)
@@ -404,7 +434,7 @@ class Handler(BaseHTTPRequestHandler):
             return
         if path == "/api/admin/search":
             # 管理台 · 跨天问题流（A 块）：日期区间 + 账号 + 关键词，只读日志
-            if not self._local_admin():
+            if not self._local_admin(cfg):
                 return self._json({"error": "not found"}, 404)
             from urllib.parse import parse_qs, urlparse
             qs = parse_qs(urlparse(self.path).query)
@@ -413,7 +443,7 @@ class Handler(BaseHTTPRequestHandler):
                 one("from"), one("to"), one("account"), one("q"), one("limit", "500")))
         if path == "/api/admin/export":
             # 管理台 · 导出当前筛选结果为 CSV（同一套过滤，导出上限放宽到 1000 行）
-            if not self._local_admin():
+            if not self._local_admin(cfg):
                 return self._json({"error": "not found"}, 404)
             from urllib.parse import parse_qs, urlparse
             qs = parse_qs(urlparse(self.path).query)
@@ -441,6 +471,10 @@ class Handler(BaseHTTPRequestHandler):
                 "status": occupation.status(),
             })
         if path in _STATIC_FILES:
+            # 管理台页面也只给本机：数据接口早已 404，页面本身同样不该对公网可见
+            # （ADR-0038 隧道模式下按代理头判来源，否则经隧道人人都是「本机」）。
+            if path == "/admin" and not self._local_admin(cfg):
+                return self._json({"error": "not found"}, 404)
             return self._file(os.path.join(ROOT, _STATIC_FILES[path]))
         # 白名单之外一律 404（lan-share 01）：API 路由都在上面，能走到这里的
         # 只剩「想按路径读仓库文件」的请求——config.json/server.py/logs/data 全部拒绝。
@@ -1588,6 +1622,12 @@ def main():
     print("  RAG ：%s" % (("桥接" + st + " " + cfg["rag"]["url"]) if st else "未配置 → 模拟检索"))
     if st in ("未启动", "加载中（稍等 20—80 秒）"):
         print("        提示：双击 start_all.bat 可一并拉起知识库桥接")
+    _proxy = str((cfg.get("app") or {}).get("trusted_proxy_header") or "").strip()
+    if _proxy:
+        if host in ("127.0.0.1", "::1", "localhost"):
+            print("  隧道：来源 IP 取自代理头 %s（ADR-0038）" % _proxy)
+        else:
+            print("  隧道：已配 trusted_proxy_header 但 host=%s，代理头被忽略（防伪造）" % host)
     print("  关闭窗口或按 Ctrl+C 结束")
     print("=" * 52)
     threading.Timer(1.0, lambda: webbrowser.open(url)).start()

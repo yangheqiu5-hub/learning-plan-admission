@@ -953,3 +953,18 @@ doc/企微问答知识库.xlsx  394 条阿留/e生涯实测问答（字数基准
   写到桌面 `启程-分享信息.txt`，每次启动重写（DHCP 换 IP 自动更新）；本机探测绕过系统
   代理（与 open_bridge 同口径）。未做（等拍板）：开机自启（需改启动文件夹）、IM 推送
   （需 webhook）、开机弹窗。
+【2026-12-01 批5：隧道来源判定（ADR-0038）】
+- 事故（已修）：qc_tunnel_check.py 第一版用子进程改仓库 config.json 再字节还原，撞上
+  core/config.py:49 load_config 的 _LAST_GOOD 回退（回退对象就是被就地改写的同一个 dict），
+  把测试配置回写进真实 config.json，本地 app 段丢了 host 与 share_pin。教训：测试绝不改写
+  仓库 config.json；改密到 .qc_tmp/ 临时配置 + core.config.CONFIG_PATH 重定向 + 进程内
+  ThreadingHTTPServer（还需 srv.block_on_close=False，否则 HTTP/1.1 保活线程卡住退出）。
+- 代码：server.py 新增 _client_ip(cfg)（app.trusted_proxy_header，仅 host 绑回环时可信，
+  取逗号前第一段，非法 IP 退回 socket）+ _local_admin(cfg) 统一 9 处调用点；/admin 静态页
+  也走 _local_admin（公网 404，与 /api/admin/* 口径一致）；启动横幅提示代理头是否生效。
+- 配置：config.example.json 的 app 段新增 "trusted_proxy_header": ""（默认空=行为不变）。
+  隧道部署 = host 127.0.0.1 + 填 cf-connecting-ip；内网分享周 = host 0.0.0.0 + 空，两种互斥。
+- 验证：qc_tunnel_check.py 22 项断言全过（A 隧道态 13 项 / B 防伪造 4 项 + 就绪），
+  config.json 哈希跑前跑后一致（93a86d06bbd3539c）。
+- 未做：cloudflared 未安装、域名未定；HTTPS 实装另开一票。
+

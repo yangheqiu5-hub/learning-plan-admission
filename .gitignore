@@ -48,6 +48,9 @@ doc/
 
 # 本地测试产物（脚本已转正跟踪；仅留档目录与模型缓存不跟踪）
 test_results/
+# 测试用临时配置与实例日志（qc_tunnel_check 等进程内测试）
+.qc_tmp/
+.qc_*.log
 _emb_cache.npy
 logs_rag/
 

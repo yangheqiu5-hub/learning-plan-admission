@@ -78,6 +78,8 @@ def main():
     _app = cfg.setdefault("app", {})
     _app["host"] = "127.0.0.1"
     _app["share_pin"] = ""
+    # 隧道部署属本机差异（ADR-0038）：模板一律留空，配置了才启用代理头信任
+    _app["trusted_proxy_header"] = ""
     # lan-share 07 联网检索：key 与 api_key 同级敏感，永不进模板；
     # 实验开关模板必须是关（同 pick/category_recall 口径）
     _ws = cfg.setdefault("web_search", {})
