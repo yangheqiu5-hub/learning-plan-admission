@@ -761,9 +761,10 @@ function inline(s, refs) {
   // 末尾「政策原文」清单是 markdown 链接，先转，别被角标规则吃掉
   t = t.replace(/\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)/g, (_m0, label, url) =>
     '<a class="lnk" href="' + url + '" target="_blank" rel="noopener">' + label + '</a>');
-  t = t.replace(/\[(\d+)\]/g, (_m0, n) => {
+  t = t.replace(/[ \t]?\[(\d+)\][ \t]?/g, (_m0, n) => {
     // 产品决策（2026-12-01）：没有官方链接的角标不再展示给家长——角标直接消失，
     // 不留裸数字；后端日志仍完整记录证据，不受此处前端渲染影响。
+    // 正则两侧顺带吞掉紧邻的空格：删掉 [n] 后别在「。」「，」前留下一个空格。
     const url = refs && refs[n];
     if (!url) return '';
     return '<a class="ref" href="' + esc(url) + '" target="_blank" rel="noopener" title="点开官方原文">[' + n + ']</a>';

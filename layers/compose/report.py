@@ -85,7 +85,8 @@ def build_report_consult(cfg, agent, child, question, messages, evidence, gate, 
     if slots:
         parts.append("已知信息：%s" % json.dumps(slots, ensure_ascii=False))
     if evidence:
-        parts.append("参考资料（涉及政策/条件/专业选科要求时句末标 [编号]）：\n" + "\n\n".join(
+        parts.append("参考资料（涉及政策/条件/专业选科要求时句末标 [编号]；"
+                     "只有带「官方原文」链接的资料才标号，资料没有官方原文链接时不许写任何编号）：\n" + "\n\n".join(
             "[%d] %s\n%s" % (e["id"], e["title"], (e.get("content") or "")[:600])
             for e in evidence))
     task = ("【报告任务】以下是您与家长的完整问诊对话记录。请按剧本中「两层输出」里"
