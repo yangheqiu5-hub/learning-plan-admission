@@ -1016,3 +1016,10 @@ doc/企微问答知识库.xlsx  394 条阿留/e生涯实测问答（字数基准
 - 注意：换模型要同步 qc_llm_conf.py 的疑似名单（deepseek/reasoner/qwq/o1/o3/r1），
   否则体检会静默放过；make_example.py 不清 thinking，模板里保留 disabled。
 
+【2026-12-01 批9：空输出保底（ADR-0044）】
+- 背景：ADR-0043 关掉思考后 8/8 实测非空，但「模型正常结束却 0 字」没有兜底，页面会白屏。
+- 改动：server.py 流式段改 for _att in (1, 2)——第一次 0 字记 G-17 并重试一次；仍 0 字推兜底文案；异常仍走 G-09 不叠加。
+  顺手修正 G-09 兜底文案没 append 到 out_text 的旧 bug（G-15 现在能记到家长实际看到的内容）。
+- 用例：qc_empty_retry.py 6 断言（.qc_tmp 临时配置 + 进程内 8794 + 模型替身），全过；AGENTS.md 记为第 22 个 qc 脚本。
+- 服务端 config 无需改；push.sh 白名单已加 qc_empty_retry.py。
+

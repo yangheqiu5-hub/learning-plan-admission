@@ -1441,24 +1441,41 @@ class Handler(BaseHTTPRequestHandler):
             self._sse_start()
             try:
                 if llm_ready(cfg):
-                    try:
-                        for piece in llm_stream_iter(cfg, messages):
-                            if first_at[0] is None:
-                                first_at[0] = time.time() - t_gen
-                                LOG.info("[%s] G-08 首字到达 %.1fs", rid, first_at[0])
-                            out_chars[0] += len(piece)
-                            out_text.append(piece)
-                            self._sse_send({"t": piece})
-                    except Exception as exc:
-                        LOG.warning("[%s] G-09 模型调用失败：%s", rid, exc)
-                        self._sse_send({"error": "%s" % exc})
-                        msg = (
-                            "\n\n> **这次没能生成回答。** 模型服务返回：%s\n"
-                            ">\n"
-                            "> 路由、检索和依据链都已经完成并保留在上面，直接再发一次同样的问题即可重试。\n"
-                            % exc
-                        )
+                    # ADR-0044：空输出保底。模型正常结束却一个字都没返回时（不是异常），
+                    # 自动重试一次；仍为空就推兜底文案——不让家长看到空白页面。
+                    # 两条路径都记 G-17；异常仍走 G-09，不重复兜底。
+                    for _att in (1, 2):
+                        try:
+                            for piece in llm_stream_iter(cfg, messages):
+                                if first_at[0] is None:
+                                    first_at[0] = time.time() - t_gen
+                                    LOG.info("[%s] G-08 首字到达 %.1fs", rid, first_at[0])
+                                out_chars[0] += len(piece)
+                                out_text.append(piece)
+                                self._sse_send({"t": piece})
+                        except Exception as exc:
+                            LOG.warning("[%s] G-09 模型调用失败：%s", rid, exc)
+                            self._sse_send({"error": "%s" % exc})
+                            msg = (
+                                "\n\n> **这次没能生成回答。** 模型服务返回：%s\n"
+                                ">\n"
+                                "> 路由、检索和依据链都已经完成并保留在上面，直接再发一次同样的问题即可重试。\n"
+                                % exc
+                            )
+                            out_chars[0] = len(msg)
+                            out_text.append(msg)
+                            self._sse_send({"t": msg})
+                            break
+                        if out_chars[0] or _att == 2:
+                            break
+                        LOG.warning("[%s] G-17 空输出：第 %d 次生成 0 字（finish 正常），自动重试一次", rid, _att)
+                    if out_chars[0] == 0:
+                        LOG.warning("[%s] G-17 空输出：重试后仍 0 字，推兜底文案", rid)
+                        msg = ("\n\n> **这次模型没有返回内容。**\n"
+                               ">\n"
+                               "> 路由、检索和依据链都已经完成并保留在上面，直接再发一次同样的问题即可重试。\n")
                         out_chars[0] = len(msg)
+                        out_text.append(msg)
                         self._sse_send({"t": msg})
                 else:
                     LOG.info("[%s] G-08 未接入模型，走本地模拟回答", rid)
