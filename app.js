@@ -1684,7 +1684,8 @@ async function makeReport(m) {
   toast('正在写规划报告，稍等片刻…');
   try {
     const r = await api('/api/report', {
-      qid: m.qid || '', flow: m.flow || deepFlow(), question: m.question, agent_id: m.agent.id, slots: m.slots || {},
+      // agent_id 必须带：后端缺省走 general，报告会按“通用专家”而不是当前专家生成（server.py /api/report）
+      qid: m.qid || '', flow: m.flow || deepFlow(), question: m.question, agent_id: (m.agent && m.agent.id) || 'general', slots: m.slots || {},
       evidence: m.evidence || [], gate: m.gate || {}, kind: m.kind || 'GENERAL', profile: S.profile,
       // 问诊官（ADR-0022）：整场对话生成九板块 Markdown 详版；其他官照旧 JSON 报告
       messages: consultMessages(),
@@ -1752,8 +1753,13 @@ function openReader(rep) {
     ? '<h2>分阶段行动</h2><table><thead><tr><th>阶段</th><th>重点</th><th>具体动作</th></tr></thead><tbody>'
     + rep.plan.map(p => '<tr><td>' + esc(p.phase) + '</td><td>' + esc(p.focus) + '</td><td>' + esc(p.actions) + '</td></tr>').join('')
     + '</tbody></table>' : '';
-  // 产品决策（2026-12-01）：报告末尾的“依据清单”原始资料列表不再展示给家长——日志里完整保留 rep.evidence。
-  const ev = '';
+  // 产品决策（2026-12-01 修订）：只展示有官方公开链接的依据，内部无链接资料不进清单、不暗示有来源；
+  // 内部资料仍参与检索与回答，只是不进入“引用”体系——日志里完整保留 rep.evidence。
+  const linkedEv = (rep.evidence || []).filter(e => e.links && e.links.length);
+  const ev = linkedEv.length
+    ? '<h2>参考资料</h2>' + linkedEv.map(e => '<p style="font-size:12.5px;color:#5e6e7e">[' + e.id + '] <a class="lnk" href="' + esc(e.links[0].url) + '" target="_blank" rel="noopener">' + esc(e.title) + '</a>'
+      + (e.org ? '\u3000机关：' + esc(e.org) : '') + (e.year ? '\u3000年份：' + esc(e.year) : '') + (e.doc_no ? '\u3000文号：' + esc(e.doc_no) : '') + '</p>').join('')
+    : '';
   const gate = rep.gate && rep.gate.status === 'blocked'
     ? '<p style="background:#fbeceb;color:#8a2b26;padding:8px 10px;border-radius:8px;font-size:12.5px">时效提示：目标年份 ' + rep.gate.target + ' 年，检索资料最新至 ' + (rep.gate.newest || '—') + ' 年，本报告未包含该年度政策。</p>' : '';
 
@@ -1779,9 +1785,13 @@ function openConsultReader(rep) {
   });
   const gate = rep.gate && rep.gate.status === 'blocked'
     ? '<p style="background:#fbeceb;color:#8a2b26;padding:8px 10px;border-radius:8px;font-size:12.5px">时效提示：目标年份 ' + rep.gate.target + ' 年，检索资料最新至 ' + (rep.gate.newest || '—') + ' 年，本报告未包含该年度政策。</p>' : '';
-  // 产品决策（2026-12-01）：报告末尾的“依据清单”原始资料列表不再展示给家长——
-  // 正文角标 [n] 仍可点开官方原文（refs 映射不变），日志里完整保留 rep.evidence。
-  const ev = '';
+  // 产品决策（2026-12-01 修订）：只展示有官方公开链接的依据，内部无链接资料不进清单、不暗示有来源；
+  // 正文角标 [n] 仍只对有链接的条目可点开（refs 映射不变），日志里完整保留 rep.evidence。
+  const linkedEv = (rep.evidence || []).filter(e => e.links && e.links.length);
+  const ev = linkedEv.length
+    ? '<h2>参考资料</h2>' + linkedEv.map(e => '<p style="font-size:12.5px;color:#5e6e7e">[' + e.id + '] <a class="lnk" href="' + esc(e.links[0].url) + '" target="_blank" rel="noopener">' + esc(e.title) + '</a>'
+      + (e.org ? '\u3000机关：' + esc(e.org) : '') + (e.year ? '\u3000年份：' + esc(e.year) : '') + (e.doc_no ? '\u3000文号：' + esc(e.doc_no) : '') + '</p>').join('')
+    : '';
   $('#readerBody').innerHTML = '<div class="wm">' + esc(rep.watermark || '') + '</div>'
     + '<div class="doc"><h1>' + esc(rep.title) + '</h1>'
     + '<div class="meta"><span>' + esc(rep.child_brief || '') + '</span><span>主责：' + esc(rep.agent || '') + '</span><span>生成于 ' + esc(rep.generated_at || new Date(rep.createdAt).toLocaleString('zh-CN', { hour12: false })) + '</span></div>'
