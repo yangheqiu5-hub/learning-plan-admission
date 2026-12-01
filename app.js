@@ -1744,6 +1744,33 @@ function delReport(id) {
   toast('已删除');
 }
 
+// 报告末尾的“参考资料”（2026-12-01 修订）：只列真实存在的官方公开文件。
+// 证据是检索片段，一份文件常被切成好几段，直接按证据逐条列会把同一份文件重复列十几次；
+// 这里按链接合并成一份文件一条，条号沿用该文件第一次出现的角标号，正文角标 [n] 仍逐条指回原文件。
+// 机关/年份/文号优先取清单里那份文件自己的字段（e.links[0]），没有才退回片段字段。
+// 完全没有官方链接的报告不出现这一节，也不留空壳。
+function refList(evidence) {
+  const byUrl = new Map();
+  (evidence || []).forEach(e => {
+    const lk = (e.links || [])[0];
+    if (!lk || !lk.url) return;
+    let it = byUrl.get(lk.url);
+    if (!it) { byUrl.set(lk.url, it = { no: e.id, title: lk.title || e.title || '', url: lk.url, org: '', date: '', docNo: '' }); }
+    if (!it.org && e.org) it.org = e.org;
+    if (!it.date && e.publish_date) it.date = String(e.publish_date).slice(0, 10);
+    if (!it.docNo && lk.no) it.docNo = lk.no;
+    if (!it.docNo && e.doc_no) it.docNo = e.doc_no;
+  });
+  const items = [...byUrl.values()];
+  if (!items.length) return '';
+  // 片段标题是章节名（“1.3 北京 20 种组合速览”），对家长没意义；有清单里的正式文件名时只留文件名做 title 提示。
+  return '<h2>参考资料</h2>' + items.map(it => {
+    const tip = it.title && it.title !== it.docNo ? ' title="' + esc(it.title) + '"' : '';
+    const label = it.docNo || it.title || '查看原文';
+    return '<p style="font-size:12.5px;color:#5e6e7e">[' + it.no + '] <a class="lnk" href="' + esc(it.url) + '" target="_blank" rel="noopener"' + tip + '>' + esc(label) + '</a>'
+      + (it.org ? '\u3000机关：' + esc(it.org) : '') + (it.date ? '\u3000发布：' + esc(it.date) : '') + '</p>';
+  }).join('');
+}
 function openReader(rep) {
   $('#readerTitle').textContent = rep.title || '报告';
   // 问诊版报告（ADR-0022）：md_body 是九板块 Markdown 正文，走零符号渲染 + 角标超链接
@@ -1753,13 +1780,8 @@ function openReader(rep) {
     ? '<h2>分阶段行动</h2><table><thead><tr><th>阶段</th><th>重点</th><th>具体动作</th></tr></thead><tbody>'
     + rep.plan.map(p => '<tr><td>' + esc(p.phase) + '</td><td>' + esc(p.focus) + '</td><td>' + esc(p.actions) + '</td></tr>').join('')
     + '</tbody></table>' : '';
-  // 产品决策（2026-12-01 修订）：只展示有官方公开链接的依据，内部无链接资料不进清单、不暗示有来源；
-  // 内部资料仍参与检索与回答，只是不进入“引用”体系——日志里完整保留 rep.evidence。
-  const linkedEv = (rep.evidence || []).filter(e => e.links && e.links.length);
-  const ev = linkedEv.length
-    ? '<h2>参考资料</h2>' + linkedEv.map(e => '<p style="font-size:12.5px;color:#5e6e7e">[' + e.id + '] <a class="lnk" href="' + esc(e.links[0].url) + '" target="_blank" rel="noopener">' + esc(e.title) + '</a>'
-      + (e.org ? '\u3000机关：' + esc(e.org) : '') + (e.year ? '\u3000年份：' + esc(e.year) : '') + (e.doc_no ? '\u3000文号：' + esc(e.doc_no) : '') + '</p>').join('')
-    : '';
+  // 只展示有官方公开链接的依据，内部无链接资料不进清单、不暗示有来源（详见 refList）；日志里完整保留 rep.evidence。
+  const ev = refList(rep.evidence);
   const gate = rep.gate && rep.gate.status === 'blocked'
     ? '<p style="background:#fbeceb;color:#8a2b26;padding:8px 10px;border-radius:8px;font-size:12.5px">时效提示：目标年份 ' + rep.gate.target + ' 年，检索资料最新至 ' + (rep.gate.newest || '—') + ' 年，本报告未包含该年度政策。</p>' : '';
 
@@ -1785,13 +1807,8 @@ function openConsultReader(rep) {
   });
   const gate = rep.gate && rep.gate.status === 'blocked'
     ? '<p style="background:#fbeceb;color:#8a2b26;padding:8px 10px;border-radius:8px;font-size:12.5px">时效提示：目标年份 ' + rep.gate.target + ' 年，检索资料最新至 ' + (rep.gate.newest || '—') + ' 年，本报告未包含该年度政策。</p>' : '';
-  // 产品决策（2026-12-01 修订）：只展示有官方公开链接的依据，内部无链接资料不进清单、不暗示有来源；
-  // 正文角标 [n] 仍只对有链接的条目可点开（refs 映射不变），日志里完整保留 rep.evidence。
-  const linkedEv = (rep.evidence || []).filter(e => e.links && e.links.length);
-  const ev = linkedEv.length
-    ? '<h2>参考资料</h2>' + linkedEv.map(e => '<p style="font-size:12.5px;color:#5e6e7e">[' + e.id + '] <a class="lnk" href="' + esc(e.links[0].url) + '" target="_blank" rel="noopener">' + esc(e.title) + '</a>'
-      + (e.org ? '\u3000机关：' + esc(e.org) : '') + (e.year ? '\u3000年份：' + esc(e.year) : '') + (e.doc_no ? '\u3000文号：' + esc(e.doc_no) : '') + '</p>').join('')
-    : '';
+  // 正文角标 [n] 仍逐条指回原文件（refs 映射不变）；末尾清单按文件合并，见 refList。
+  const ev = refList(rep.evidence);
   $('#readerBody').innerHTML = '<div class="wm">' + esc(rep.watermark || '') + '</div>'
     + '<div class="doc"><h1>' + esc(rep.title) + '</h1>'
     + '<div class="meta"><span>' + esc(rep.child_brief || '') + '</span><span>主责：' + esc(rep.agent || '') + '</span><span>生成于 ' + esc(rep.generated_at || new Date(rep.createdAt).toLocaleString('zh-CN', { hour12: false })) + '</span></div>'
