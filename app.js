@@ -1274,6 +1274,10 @@ async function runTurn(m, question, extra, keepText, skipForm, touched, retry) {
   m.profileMask = prep.profile_mask || [];
   m.answerMode = prep.answer_mode || null;
   m.answerNote = prep.answer_note || '';
+  // 年级口径冲突（ADR-0046）：以前直答/会话流会弹一张选项表单，而 DEEP 是顾问在对话里口头问，
+  // 同一个问题两副面孔。2026-12-03 统一成对话里问：表单侧不再列它，这里先把问题挂成一条气泡，
+  // 正常答案紧接着照出；家长下一句怎么说，由后端裁决识别。
+  const gradeNote = String(prep.grade_conflict_note || '').trim();
   // flow 三态（ADR-0036）：生效形态 + 降级提示（专家不支持 DEEP / 急停）
   m.flow = prep.flow || 'auto';
   m.flowNote = prep.flow_note || '';
@@ -1299,6 +1303,14 @@ async function runTurn(m, question, extra, keepText, skipForm, touched, retry) {
     // 前端不跟着删的话它会一直留在会话里，后续轮次被当成还没裁决过
     if (!("_pending_conflict" in prep.session_context)) delete conv.ctx._pending_conflict;
     persistSession();
+  }
+  // 年级口径问句先入会话，再让答案往下走：家长看到的是「先问一句，再给答案」
+  if (gradeNote) {
+    S.msgs.push({
+      id: uid(), role: 'ai', agent: null, text: gradeNote,
+      trace: [], done: true, thinking: false, streaming: false,
+      question: '年级口径', gradeAsk: true,
+    });
   }
   patchAi(m);
 
@@ -1531,7 +1543,9 @@ function closeSheet(skip) {
   runTurn(target, target.question, {}, false, true, null, true);
 }
 
-$('#sheetMask').onclick = (e) => { if (e.target.id === 'sheetMask') closeSheet(true); };
+// 点遮罩 = 跳过当前澄清表单；报告缺口三选一期间会被临时替换，见 askReportChoice
+function onSheetMaskTap(e) { if (e.target.id === 'sheetMask') closeSheet(true); }
+$('#sheetMask').onclick = onSheetMaskTap;
 
 /* ---------------- 档案 ---------------- */
 /* 幼儿园三档必须和 core/child.py 的 GRADE_SEQ 一致，否则算不出小升初 / 高考年份 */
@@ -1839,8 +1853,10 @@ async function makeReport(m) {
       // 会变成盘问。决定权在家长：补齐→逐轮补问；不补→直接出报告、缺板明示。
       const empty = (p.empty || []).length;
       const covered = (p.covered || []).length;
-      const wantFill = askFillConfirm(covered, empty);
-      if (!wantFill) { await genReport(m, (p && p.topic) || '', true); return; }
+      // 没有缺口就不必问家长（后端口径：asks 存在即还需确认信息），直接进补问
+      const choice = empty <= 0 ? 'fill' : await askReportChoice(covered, empty);
+      if (choice === 'cancel') { toast('已取消，这次不出报告'); return; }
+      if (choice === 'skip') { await genReport(m, (p && p.topic) || '', true); return; }
       if (conv) { conv.report = { round: p.round || 1, pending: true, topic: p.topic || '', srcId: m.id }; persistSession(); }
       showReportAsks(p);
       return;
@@ -1854,18 +1870,40 @@ async function makeReport(m) {
   }
 }
 
-// 补齐确认（2026-12-03 用户拍板）：盘点发现缺口时，先问家长要不要补齐，
-// 而不是直接连问。纯知识题（如「中考体育多少分」）九板块常空七八块，
-// 直接追问会变成盘问；家长选「直接生成」就留空/明示，控制权在家长。
-function askFillConfirm(covered, empty) {
-  if (empty <= 0) return true;               // 没有缺口，直接生成
-  const head = covered > 0
-    ? '这场对话已经能写进九板块里的 ' + covered + ' 块，还有 ' + empty + ' 块没有信息。'
-    : '这场对话还没覆盖九板块里的任何一块（共 ' + empty + ' 块缺信息）。';
-  return confirm(head + '\n\n'
-    + '选「确定」：我再问 1—2 轮帮你补齐（每轮最多 3 个问题，都带推荐答案，可以跳过），'
-    + '补齐后出一份完整报告。\n\n'
-    + '选「取消」：直接生成，没聊到的板块会写明「本次对话未涉及」。');
+// 缺口确认（2026-12-03 二次修正）：盘点发现缺口时，先在页面内让家长三选一。
+// 上一版用的是原生 confirm：一是外观是浏览器系统弹窗，跟产品完全两个样；
+// 二是「取消」在系统弹窗里的直觉是“什么都别做”，而旧实现拿它当“跳过补问照样出报告”，
+// 家长点了取消还弹出报告。现在把三种意图拆成三个独立按钮，取消 = 这次真的不出报告。
+//   fill   先补问 1—2 轮（每轮 ≤3 问，都带推荐答案）再出报告
+//   skip   按现有信息直接出报告，没聊到的板块写明「本次对话未涉及」
+//   cancel 关掉，回到对话继续聊
+function askReportChoice(covered, empty) {
+  return new Promise(resolve => {
+    const head = covered > 0
+      ? '这场对话已经能写进九板块里的 ' + covered + ' 块，还有 ' + empty + ' 块没有信息。'
+      : '这场对话还没覆盖九板块里的任何一块（共 ' + empty + ' 块缺信息）。';
+    const opts = [
+      { k: 'fill', t: '先补齐再出报告', cls: ' primary',
+        d: '我再问 1—2 轮，每轮最多 3 个问题、都带推荐答案，补齐后出一份完整报告。' },
+      { k: 'skip', t: '按现在的内容直接生成', cls: '',
+        d: '没聊到的板块在报告里写明「本次对话未涉及」。' },
+      { k: 'cancel', t: '先不出报告', cls: ' ghost',
+        d: '回到对话接着聊，信息够了再点「生成规划报告」。' },
+    ];
+    $('#sheet').innerHTML = '<h4>报告还差几块信息</h4>'
+      + '<p class="sub">' + esc(head) + '您想怎么处理？</p>'
+      + opts.map(o => '<button class="rc-opt' + o.cls + '" data-k="' + o.k + '">'
+        + '<b>' + esc(o.t) + '</b><small>' + esc(o.d) + '</small></button>').join('');
+    $('#sheetMask').classList.remove('hidden');
+    const done = (k) => {
+      $('#sheetMask').classList.add('hidden');
+      $('#sheetMask').onclick = onSheetMaskTap;   // 还原澄清表单那套（点遮罩 = 跳过）
+      resolve(k);
+    };
+    $$('#sheet .rc-opt').forEach(b => { b.onclick = () => done(b.dataset.k); });
+    // 点遮罩当「放弃」处理，绝不能像原生 confirm 那样默默按“继续”走
+    $('#sheetMask').onclick = (e) => { if (e.target.id === 'sheetMask') done('cancel'); };
+  });
 }
 
 // 补问气泡：正文列出问题与推荐答案，家长直接回复即可；「跳过」走消息上的按钮

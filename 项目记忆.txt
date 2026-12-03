@@ -1176,6 +1176,8 @@ doc/企微问答知识库.xlsx  394 条阿留/e生涯实测问答（字数基准
   动机：纯知识题（中考体育多少分）九板块空 8 块，直接连问 6 条会变成盘问；
   决定权归家长，也避免与 DEEP 重复（问诊会话一律不盘点不补问）。
 
+【2026-12-03 文案变更】DEEP 开关旁的预期说明由「先问 3—5 个问题再给结论和九板块报告（多 3—5 轮）」改为「先通过多轮对话收集信息，然后再给出详细报告」——不再承诺具体轮次（index.html 第 576 行，两个 checkout 同步已改，前端改完即生效）。
+
 【2026-12-03 命名变更】用户嫌「深度问诊」名字不好，产品侧统一改名 **DEEP**：前端开关文案、flow_note、F-02 兜底话术、GLOSSARY 词条、README 均改为 DEEP（前端代码改完即生效，无需重启；后端 consult.py 的 flow_note 与 server.py 的 F-02 话术需重启 app 才生效）。ADR-0036/0045、SPEC 与历史 trace 日志保留「深度问诊」原文留痕，词表注明旧称。
   实测：纯知识题盘点 covered=1/empty=8/补问 3 条；直接生成 1176 字、缺板明示 8 次、
   模型主动声明「分值以官方公布为准」未硬编。
@@ -1206,3 +1208,25 @@ doc/企微问答知识库.xlsx  394 条阿留/e生涯实测问答（字数基准
   验收：qc_ui_reuse_check.py 37 断言全过（A 心跳口径 / A2 窗口纯函数 / B 真跨进程重启 /
   C 前端 DOM 桩）；live 8777 实测：空桌面启动开 1 个窗口，之后连三次重启窗口数恒为 1；
   回归 qc_profile_check 35/35、qc_deep_mode_check 24/24、qc_refs、qc_tunnel_check（改了 AUTH_EXEMPT）。
+  （取代 worktree 当天早些时候的「Edge --app 单窗口复用」方案——实测 --app 每调一次就是一个
+  独立窗口，复用不成立，已被本方案替换。）
+
+【2026-12-03 ADR-0046】年级口径只问一次、整场沿用、回档案即撤回（用户拍板）：
+  出现年级/年龄与档案不一致 → 只问一次「按哪个算」；确认后整场沿用该年级（区县/选科仍用档案）；
+  直到又出现不同的年级才再问；话题回到档案里这个孩子的年级 → 静默撤回、回到档案（S-07）。
+  「按我刚说的」拆两种：明说举例/别人家孩子 = 整档案屏蔽（旧口径）；否则年级 = 只换年级口径。
+  改档：layers/intake/slots.py（session_grade / decided / clean_conflict_value）、
+  layers/intake/consult.py（问诊流 grade 分支 + pending_conflict 同值不问 + conflict_note）、
+  server.py（S-07 撤回块、_stored_mode 跨轮回接、mask 跨轮）。验证 qc_grade_check.py 70/70。
+   【2026-12-03 年级冲突统一在对话里问】用户：「第一次直接通过对话询问了，第二个还要弹出一个弹窗，统一一下」。
+   server.py prepare：ask_conflict 里 _field=="grade" 的项不再进 form，挂到响应字段 grade_conflict_note
+   （题干 + 「可以这样答：A、B、C、D」）；app.js runTurn 收到后先插一条文字气泡再出答案。
+   非年级冲突（区县）仍走表单。年级四个选项去重（原来「还不确定」重复、「举例/别家孩子」多余），
+   「档案记的是」用档案真实年级 child.grade，不是 detect_updates 的 old（已确认口径时 old 是口径值）。
+   【2026-12-03 提交】本轮改动已提交到 feat/deep-mode（三个提交：年级口径/对话里问、报告三选一弹窗、DEEP 改名与文案），
+   已于 2026-12-03 晚合并回 main（用户要求同步），UI-01 方案以 main 的 ADR-0047 窗口版为准。
+   「再出现冲突才再问」的基准是**已确认口径**而非档案：口径小学后问「初中呢」要再问一次
+   （child.py detect_updates(question, child, decided="") 用 decided 当现口径，问诊流与表单流都传 sess_grade）；
+   判重按学段，口径小学时「小学四年级」不重弹。
+  坑：撤回只清局部变量等于没撤回（前端 Object.assign 合并不删键）；口径值必须带「（家长本次说明）」
+  才会被 reconcile_grade 保留；问诊流与表单流是两套裁决实现，改一边就双轨。

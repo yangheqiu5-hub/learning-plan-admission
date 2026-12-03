@@ -338,6 +338,52 @@ def grade_spans(text):
     return [m.group(0) for m in _GRADE_SPAN.finditer(text or "")]
 
 
+_GRADE_COMPARE = re.compile(r"^(?:要|需要|该|得|就|已经|基础|阶段打好|打好|学的时候|时)")
+
+
+def stage_conflict(text, current):
+    """这是不是「家长在问另一个学段的题」（ADR-0046 扩展）。
+
+    一句话只说了学段、没点年级（「小学阶段怎么培养阅读习惯」），而档案里的孩子
+    在另一个学段——按 ADR-0042 的口径这不算「明确提出自家孩子现在几年级」，
+    但不能因此就静默按档案（高二）答一道小学的题：这正是「与档案不一致」，
+    要按冲突破例问一次，确认后整场沿用（规则与年级冲突完全相同）。
+
+    只有一种情况不算冲突：同时提到了档案那个学段（拿它当参照，如「想考好大学，
+    初中要打好什么基础」）。其余返回那句话里提到的另一个学段。
+    """
+    text = text or ""
+    cur = _grade_span(current)
+    if not cur or explicit_grade(text, {}):
+        return ""  # 档案学段认不出，或原话已明确点了年级（年级那条路自己会处理）
+    keys = []
+    for s in grade_spans(text):
+        k = _span_key(s)
+        if k and k not in keys:
+            keys.append(k)
+    if cur in keys:
+        return ""
+    # 只认「拿这个学段当话题」的那种说法：后面跟着「要/该/得/打好…」的是参照
+    # （「想考好大学，初中要打好什么基础」），不是家长在问那个学段
+    out = []
+    for m in _GRADE_SPAN.finditer(text):
+        k = _span_key(m.group(0))
+        if not k or k == cur or k in out:
+            continue
+        if _GRADE_COMPARE.match(text[m.end():]):
+            continue
+        # 「小学三、四、五、六年级」「小学一、二年级」这种是拿学段当统称、
+        # 后面接一串年级 —— 是列举（ADR-0042），不是「这次就问小学」，
+        # 个别低年级学生家长也在用，不能据此弹冲突
+        if re.match(r"^[一二三四五六]{1,2}[、，,/和与及一二三四五六年级]{0,10}$|[一二三四五六]年级",
+                    text[m.end():m.end() + 8]):
+            continue
+        out.append(k)
+    if len(out) != 1:
+        return ""  # 一个都没提、或一口气提了两个（「小学和初中阶段怎么规划」）就问不清
+    return out[0]
+
+
 def _in_sequence(text, i):
     """这个年级词是不是列表里的一项：「三、四年级」「三四年级」「三四五年级」。"""
     if i <= 0:
@@ -507,11 +553,11 @@ def _grade_span(g):
         return ""
     if g.startswith("幼儿园"):
         return "幼儿园"
-    if g.startswith("初中") or re.match(r"^(?:初|七|八|九)", g):
+    if g.startswith("初中") or re.match(r"^(?:初|七|八|九|初中阶段|初中段)", g):
         return "初中"
-    if g.startswith("小学") or re.match(r"^(?:[一二三四五六12]年级|[一二三四五六])$", g):
+    if g.startswith("小学") or re.match(r"^(?:[一二三四五六1-6]年级|[一二三四五六]|小学阶段|小学段)$", g):
         return "小学"
-    if g.startswith("高中") or re.match(r"^(?:高|[七八九]年级|[七八九]$)", g):
+    if g.startswith("高中") or re.match(r"^(?:高|[七八九]年级|[七八九]$|高中阶段|高中段)", g):
         return "高中"
     return ""
 
@@ -573,7 +619,7 @@ def find_district(text):
     return hit
 
 
-def detect_updates(question, child):
+def detect_updates(question, child, decided=""):
     """找出「本次提问与档案不一致」的字段。只报告，不写入。
 
     原来这里是直接写回档案的（注释还写着「以本次为准」），结果是家长问一句
@@ -585,12 +631,24 @@ def detect_updates(question, child):
     # 「三四年级怎么学」「初二数学考不好」都不该弹出「档案 VS 本次」的追问（ADR-0042）。
     g = explicit_grade(question, child)
     old_g = (child.get("grade") or "").strip()
+    # 本会话已确认的年级口径（ADR-0046）也算「现有口径」：口径定成小学后，
+    # 家长再说「初中呢」是又换了个学段，得再问一次，不能拿档案高二去比
+    # 而是静默按小学答。
+    decided = (decided or "").strip()
+    if decided and decided != old_g:
+        old_g = decided
     # 档案本来就空时不叫冲突：家长是在补信息，不是跟档案打架。
     # 之前空档案也照样报「档案为「未填」，本次说「高一」」，追问里就冒出一条
     # 「档案里记的是「未填」，按哪个算」，纯噪音。
     if g and old_g and norm_grade(g) != norm_grade(old_g):
         out.append({"key": "grade", "label": "就读年级", "value": g,
                     "old": old_g, "from": "本次提问", "conflict": True})
+    elif old_g:
+        # 只提了另一个学段、没点年级（「小学阶段…」vs 档案高二）也是冲突（ADR-0046）
+        st = stage_conflict(question, old_g)
+        if st and norm_grade(st) != norm_grade(old_g):
+            out.append({"key": "grade", "label": "就读年级", "value": st,
+                        "old": old_g, "from": "本次提问", "conflict": True})
     d = find_district(question)
     if d:
         old_raw = (child.get("district") or "").strip()

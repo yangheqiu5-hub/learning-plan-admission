@@ -19,7 +19,8 @@ import os
 import re
 
 import qclog
-from core.child import child_brief, detect_updates
+from core.child import child_brief, detect_updates, norm_grade
+from layers.intake.slots import clean_conflict_value
 from layers.compose.prompt import coverage_rule, digest_block, profile_facts
 
 LOG = qclog.get("app")
@@ -136,24 +137,43 @@ def restore_internal(ctx, sess_ctx):
 
 
 def pending_conflict(question, child, ctx):
-    """本轮代码检出的「档案 vs 本次说法」冲突；本场对话已裁决过的字段不再算待决。"""
+    """本轮代码检出的「档案 vs 本次说法」冲突。
+
+    本场对话已裁决过的字段不再算待决（只问一次）；但年级口径例外：
+    又出现与已确认口径不同的年级时，要再问一次（ADR-0046）。
+    """
     resolved = ctx.get("_conflict_resolved") or {}
     out = []
-    for u in detect_updates(question, child):
+    # 已有年级口径时拿口径（而不是档案）当基准，见 child.detect_updates 的 decided
+    cur = clean_conflict_value((ctx or {}).get("grade") or "")
+    for u in detect_updates(question, child, cur):
         if resolved.get(u["key"]):
-            continue
+            if u["key"] != "grade" or not cur:
+                continue
+            if norm_grade(cur) == norm_grade(clean_conflict_value(u["value"])):
+                continue
         out.append(u)
     return out
 
 
-def pending_instruction(pend):
+def pending_instruction(pend, ctx=None):
     """给顾问的待决冲突指令：必须先口头问「按哪个算」，确认前不得按任何一边往下推。"""
     if not pend:
         return ""
-    return ("您刚说的与【孩子档案】不一致——%s：档案记的是「%s」，这次说「%s」。"
+    val = clean_conflict_value(pend.get("value") or "")
+    old = clean_conflict_value(pend.get("old") or "") or "未填"
+    extra = ""
+    if pend.get("key") == "grade" and ctx:
+        decided = clean_conflict_value(ctx.get("grade") or "")
+        if decided and norm_grade(decided) != norm_grade(old):
+            extra = ("本场前面已确认按「%s」年级算，这次又提到「%s」——直接问家长现在按哪个算，"
+                     "不用把四个选项整段复述。" % (decided, val))
+    return ("您刚说的与【孩子档案】不一致——%s：档案记的是「%s」，这次说「%s」。%s"
             "本轮第一件事是先口头确认按哪个算，给家长四个口径选："
-            "按您刚说的算（档案可能过时了）/ 按档案算（我刚才说错了）/ 两种都答 / 还不确定。"
-            "确认之前不得按任何一边往下推。" % (pend["label"], pend["old"] or "未填", pend["value"]))
+            "按您刚说的算（这次就按「%s」这个年级看）/ 按档案算（我刚才说错了）/ 两种都答 / 还不确定。"
+            "家长若说明是举例或别人家孩子，也按刚说的算、但整份档案不参与。"
+            "确认之前不得按任何一边往下推。只确认这一次，确认后整场对话沿用，不再重复追问。"
+            % (pend["label"], old, val, extra, val))
 
 
 def resolve_pending(question, ctx, trace):
@@ -178,12 +198,20 @@ def resolve_pending(question, ctx, trace):
     if not mode:
         return ""
     field = pend.get("key") or "grade"
-    new_val, old_val = pend.get("value") or "", pend.get("old") or ""
+    # pend 里的值来自 explicit_grade，可能带「conflict:」哨兵前缀——它会写进 ctx 并进提示词，
+    # 必须剥掉，否则模型读到「conflict:五年级」
+    new_val = clean_conflict_value(pend.get("value") or "")
+    old_val = clean_conflict_value(pend.get("old") or "")
+    # 年级「按刚说的」默认是「就按这个年级看」：只换年级口径、其余照档案、本场沿用
+    # （ADR-0046）。家长明说是举例/别人家的孩子时才整份档案退出。
+    if mode == "mine" and field == "grade" and not any(p in q for p in ("举例", "别人家", "别的孩子")):
+        mode = "grade"
     ctx.pop("_pending_conflict", None)
     ctx["_conflict"] = mode
     ctx.setdefault("_conflict_resolved", {})[field] = mode
-    label = {"mine": "按刚说的", "profile": "按档案", "both": "两种都答", "unsure": "还不确定"}[mode]
-    if mode in ("mine", "unsure"):
+    label = {"mine": "按刚说的", "grade": "按刚说的（就按这个年级看）",
+             "profile": "按档案", "both": "两种都答", "unsure": "还不确定"}[mode]
+    if mode in ("mine", "unsure", "grade"):
         ctx[field] = new_val
     elif mode == "profile":
         ctx[field] = old_val
@@ -199,6 +227,14 @@ def conflict_note(ctx, child):
     mask 的 "*" 由 prepare 分支返回、生成端执行：整档案退出本轮上下文。
     """
     mode = (ctx or {}).get("_conflict")
+    if mode == "grade":
+        gv = clean_conflict_value(ctx.get("grade") or "")
+        go = str((child or {}).get("grade") or "未填")
+        if not gv:
+            return ""
+        return ("家长已确认：本会话按「%s」年级口径回答（档案记的是「%s」，档案不改）。"
+                "年级相关的路径、时间窗口、科目门槛一律按「%s」推算；"
+                "区县、选科、兴趣等其余信息仍用档案。第一句写明「按 %s 年级口径」。" % (gv, go, gv, gv))
     if mode not in ("mine", "unsure", "both"):
         return ""
     pairs = [(str(ctx.get(f) or "").strip(), str((child or {}).get(f) or "未填"))

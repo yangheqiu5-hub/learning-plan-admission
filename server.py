@@ -29,7 +29,8 @@ from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 import qclog
 
 from core.child import (child_brief, current_grade, detect_updates, explicit_grade,
-                        loc_of, norm_region, stamp_grade_anchor, with_current_grade)
+                        loc_of, norm_grade, norm_region, stamp_grade_anchor,
+                        with_current_grade)
 from core.config import (CONFIG_PATH, DATA, FAST, MIME, PROFILE_PATH, ROOT,
                          SESSION_PATH, ensure_config, load_config)
 from core.llm import (LLM_STATE, _complete_with, llm_candidates, llm_ready,
@@ -45,7 +46,8 @@ from layers.intake.conditions import checklist_from_model, condition_mode
 from layers.intake.intent import ask_next, detect_intent, intent_postcheck, set_length_policy
 from core import accounts, adminview, opsview, refcheck
 from core import websearch
-from layers.intake.slots import _apply_conflict, ask_conflict, judge_slots, plan_clarify
+from layers.intake.slots import (_apply_conflict, ask_conflict, clean_conflict_value,
+                                 judge_slots, plan_clarify, session_grade)
 from layers import occupation
 from layers.rag import (DISCLAIMER_TEXT, answer_hint, cached_evidence, disclaimer_for,
                         open_bridge, put_evidence, rag_search, rerank, validity_gate)
@@ -1059,9 +1061,38 @@ class Handler(BaseHTTPRequestHandler):
             trace.append({"code": "D-05", "text": "免责分级：%s" % {"MEDICAL": "健康类（转介 + 观察阈值）", "POLICY": "政策类（来源 + 启用年份）", "GENERAL": "一般建议"}[kind]})
             LOG.info("[%s] D-05 免责分级=%s", rid, kind)
 
+            # 本会话年级口径（ADR-0046）：家长在冲突里确认过一次就一路沿用，不再每轮重问；
+            # 只有出现与它也不一致的新年级才再问一次。话题回到档案里这个孩子的年级时，
+            # 静默撤销本会话口径，后续回到档案。
+            sess_grade = session_grade(sess_ctx, child)
+            _named = clean_conflict_value(explicit_grade(question, child) or "")
+            kid_grade = str(child.get("grade") or "").strip()
+            grade_reset = False
+            if sess_grade and _named and kid_grade and norm_grade(_named) == norm_grade(kid_grade):
+                sess_grade = ""
+                grade_reset = True
+                # 口径撤销必须把会话里的值也清掉：通用回灌会把 sess_ctx.grade 重新灌回槽位，
+                # 只清局部变量等于没撤回
+                sess_ctx.pop("grade", None)
+                sess_ctx.pop("_conflict", None)
+                trace.append({"code": "S-07", "text": "年级口径撤回：这轮提到档案里的年级「%s」，本会话临时口径作废，后续按档案" % _named})
+
             t = time.time()
-            slots, missing, slot_trace, ctx = judge_slots(agent, question, child, cfg)
+            slots, missing, slot_trace, ctx = judge_slots(agent, question, child, cfg, decided=sess_grade)
             trace.extend(slot_trace)
+            if grade_reset:
+                # 必须回写给前端：app.js 用 Object.assign 合并 session_context，只删不写的话
+                # 旧口径会一直留在这条会话里，等于没撤回
+                ctx["grade"] = kid_grade
+                ctx["_conflict"] = "profile"
+            elif sess_grade and not str((ctx or {}).get("grade") or "").strip():
+                # 沿用口径的轮次：把口径放进 ctx，answer_note / mask 才读得到
+                ctx["grade"] = sess_grade
+            # 表单流的 _conflict 原本只活一轮（问诊流在 consult 分支单独接回）。
+            # 年级口径要跨轮存活，其他裁决模式的 mask 同理，否则下一轮又把档案用上了。
+            _stored_mode = (sess_ctx or {}).get("_conflict")
+            if _stored_mode in ("mine", "unsure", "grade") and not (ctx or {}).get("_conflict"):
+                ctx["_conflict"] = _stored_mode
             # 本会话前面几轮说过的信息：只作上下文，不回写档案。
             # 它比档案新——同一会话里家长刚说过的话，要压过档案里的旧值。
             for k, v in sess_ctx.items():
@@ -1070,16 +1101,24 @@ class Handler(BaseHTTPRequestHandler):
                     continue
                 # 年级只认「原话明确提出」（ADR-0042）：本会话里顺带提过的年级
                 # （「三四年级」「初二数学怎么提」）不是孩子的年级，不能压过档案。
+                # 本会话已有裁决口径时也跳过：年级由 judge_slots 按口径注入（ADR-0046），
+                # 旧值盖上去会把刚定下的口径冲掉；本轮出现新冲突时同样等家长裁决。
+                if k == "grade" and (grade_reset or sess_grade or (_named and kid_grade and norm_grade(_named) != norm_grade(kid_grade))):
+                    continue
                 if k == "grade" and not explicit_grade(question, child):
                     LOG.info("[%s] S-02 年级判定：会话里的「%s」不是原话明确提出，按档案作答", rid, v)
                     continue
                 slots[k] = "%s（本会话已知）" % v
                 ctx[k] = v
-            for u in detect_updates(question, child):
+            # 已有本会话年级口径时，拿口径当基准比较（口径定成小学，再问「初中呢」要再问一次）
+            _detect_base = dict(child or {})
+            if sess_grade:
+                _detect_base["grade"] = sess_grade
+            for u in detect_updates(question, _detect_base):
                 if ("冲突：" + u["key"]) in answered:
                     continue  # 这一轮已经裁决过，不再重复报告
                 # 只报告，不写档：档案只能家长在档案页改
-                trace.append({"code": "S-04", "text": "档案冲突：%s 档案为「%s」，本次说「%s」→ 已列入追问，档案不改" % (
+                trace.append({"code": "S-04", "text": "档案冲突：%s 现按「%s」，本次说「%s」→ 已列入追问，档案不改" % (
                     u["label"], u["old"] or "未填", u["value"])})
                 LOG.info("[%s] S-04 档案冲突 %s：%s vs %s（不写入）", rid, u["key"],
                          u["old"] or "空", u["value"])
@@ -1164,7 +1203,7 @@ class Handler(BaseHTTPRequestHandler):
                 if pend:
                     # 待决冲突交给顾问在对话里问「按哪个算」；chat 侧带指令优先处理
                     ctx["_pending_conflict"] = pend[0]
-                    pend_inst = consult.pending_instruction(pend[0])
+                    pend_inst = consult.pending_instruction(pend[0], ctx)
                     trace.append({"code": "P-06", "text": "档案冲突（问诊，口头裁决）：档案%s与本次说法不一致，已交顾问在对话里确认按哪个算" % pend[0]["label"]})
                 LOG.info("[%s] C-00 问诊模式 | 专家=%s | 轮次=%d/%d | 待决冲突=%s | 裁决=%s | 剧本=%s",
                          rid, agent["name"], ask_round + 1, cc["max_rounds"],
@@ -1216,6 +1255,10 @@ class Handler(BaseHTTPRequestHandler):
 
             # 追问规划用的 llm_ask / ack / tree 已在类型判定前置段（ADR-0045）产出。
             ask_fields, post_form, trigger, mask = [], None, "无", []
+            # 「举例/别人家孩子」「还不确定」跨轮有效（ADR-0015）：上一轮裁决过、这一轮
+            # 没重新裁决时，档案仍要整块退出，不能下一轮就悄悄用回来
+            if (ctx or {}).get("_conflict") in ("mine", "unsure"):
+                mask = ["*"]
             if not restricted:
                 ask_fields = plan_clarify(intent, question, child, answered=answered,
                                           llm_ask=llm_ask, ask_round=ask_round, tree=tree)
@@ -1232,11 +1275,15 @@ class Handler(BaseHTTPRequestHandler):
                         continue
                     if k.startswith("冲突："):
                         field = k[len("冲突："):]
-                        _apply_conflict(field, v, question, child, slots, ctx, trace)
+                        _apply_conflict(field, v, question, child, slots, ctx, trace, decided=sess_grade)
                         # 按我刚说的/还不确定 = 举例或别人家的孩子：整档案不进上下文
                         #（ADR-0015，用户口径：不按档案走就完全不结合档案），
                         # 生成侧看到 "*" 时把档案整块拿掉。
-                        if str(v).startswith(("按我刚说的", "还不确定")):
+                        # 只有「举例/别人家孩子」与「还不确定」才整档案屏蔽；
+                        # 「这次就按这个年级看」只换年级口径，档案其余信息照用（ADR-0046）
+                        _v = str(v)
+                        if _v.startswith("还不确定") or (_v.startswith("按我刚说的")
+                                                         and ("举例" in _v or "别人家" in _v or "别的孩子" in _v)):
                             mask.append("*")
                         filled += 1
                         continue
@@ -1257,6 +1304,7 @@ class Handler(BaseHTTPRequestHandler):
                          rid, filled, json.dumps(extra, ensure_ascii=False),
                          ask_round, max_rounds, len(ask_fields))
 
+            grade_conflict_note = ""
             if restricted:
                 # 三段判定：冲突（只问一题）→ 条件核对（先答后问）→ 其余一律不问
                 cond = bool(policy.get("condition", True)) and condition_mode(question, agent, cfg)
@@ -1271,7 +1319,19 @@ class Handler(BaseHTTPRequestHandler):
                     ask_fields, post_form, trigger = [], None, "条件"
                 else:
                     if policy.get("conflict", True):
-                        conf_fields = ask_conflict(question, child, answered)
+                        conf_fields = ask_conflict(question, child, answered, decided=sess_grade)
+                    # 年级冲突不在表单里弹选项（2026-12-03 用户要求统一）：第一次问在 DEEP 对话里，
+                    # 后面再换年级也该在对话里问，同一个问题不该两副面孔。这里只把问题挂到气泡上，
+                    # 家长下一句怎么说，由对话里的裁决识别（AI 直接回答 / DEEP 问诊 resolve_pending）。
+                    _grade_conf = [f for f in conf_fields if f.get("_field") == "grade"]
+                    if _grade_conf:
+                        conf_fields = [f for f in conf_fields if f.get("_field") != "grade"]
+                        _gc = _grade_conf[0]
+                        grade_conflict_note = str(_gc.get("label") or "")
+                        _opts = "、".join(str(o) for o in (_gc.get("options") or []))
+                        if _opts:
+                            grade_conflict_note += "\n（可以这样答：%s）" % _opts
+                        trace.append({"code": "S-04", "text": "年级口径冲突改为对话里问：%s" % grade_conflict_note.split("\n")[0]})
                     if conf_fields:
                         ask_fields, trigger = conf_fields[:1], "冲突"
                     elif cond:
@@ -1283,7 +1343,16 @@ class Handler(BaseHTTPRequestHandler):
             # mask 里的 "*" 表示整档案不进上下文（举例/别家孩子）。
             answer_note = ""
             cmode = (ctx or {}).get("_conflict")
-            if cmode in ("mine", "unsure", "both"):
+            if cmode == "grade":
+                gv = str((ctx or {}).get("grade") or sess_grade or "").strip()
+                go = str(child.get("grade") or "未填")
+                if gv:
+                    answer_note = (
+                        "家长已确认：本会话按「%s」年级口径回答（档案记的是「%s」，档案不改）。"
+                        "年级相关的路径、时间窗口、科目门槛一律按「%s」推算；"
+                        "区县、选科、兴趣等其余信息仍用档案。第一句写明「按 %s 年级口径」。"
+                        % (gv, go, gv, gv))
+            elif cmode in ("mine", "unsure", "both"):
                 pairs = [(str(ctx.get(f) or "").strip(), str(child.get(f) or "未填"))
                          for f in ("grade", "district") if str(ctx.get(f) or "").strip()]
                 if pairs:
@@ -1375,6 +1444,7 @@ class Handler(BaseHTTPRequestHandler):
                 "answer_mode": answer_mode,
                 "profile_mask": mask,
                 "answer_note": answer_note,
+                "grade_conflict_note": grade_conflict_note,
                 "flow": flow,
                 "flow_note": flow_note,
                 "evidence": evidence,
