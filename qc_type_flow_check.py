@@ -268,6 +268,32 @@ def main():
         check("主题进生成 prompt", "英语补差规划" in gen_prompt, "prompt=%r" % gen_prompt[:40])
         check("桥接降级回退会话证据", (rep.get("evidence") or [{}])[0].get("title") == "会话证据",
               "ev=%s" % [e.get("title") for e in rep.get("evidence") or []])
+
+        # 问诊版报告同口径重检索：假桥接返回真证据（source=rag）→ 报告证据应换成重检索结果
+        # 打桩 server.rag_search（server 用 from ... import 持有引用，改 layers.rag 无效）
+        rag_orig = server.rag_search
+        try:
+            server.rag_search = lambda *a, **k: (
+                [{"id": 9, "title": "重检索真证据", "content": "九板块政策依据", "source": "x"}],
+                "rag", {}, [])
+            body4 = dict(body3)
+            body4.update({"qid": "tf-rp-4", "flow": "consult",
+                          "messages": [{"role": "user", "content": "孩子英语掉队怎么补"},
+                                       {"role": "assistant", "content": "先说说几年级。"},
+                                       {"role": "user", "content": "二年级"},
+                                       {"role": "assistant", "content": "完整的九板块规划报告，点下方的生成规划报告就能看到。"}]})
+            req = urllib.request.Request(BASE + "/api/report",
+                                         data=json.dumps(body4, ensure_ascii=False).encode("utf-8"),
+                                         headers={"Content-Type": "application/json"})
+            with OP.open(req, timeout=60) as r:
+                d = json.loads(r.read().decode("utf-8"))
+            rep4 = d.get("report") or {}
+            check("问诊版报告也重检索",
+                  (rep4.get("evidence") or [{}])[0].get("title") == "重检索真证据"
+                  and rep4.get("format") == "consult",
+                  "ev=%s" % [e.get("title") for e in rep4.get("evidence") or []])
+        finally:
+            server.rag_search = rag_orig
         report_mod.llm_complete = llm_complete_orig
     finally:
         srv.shutdown()

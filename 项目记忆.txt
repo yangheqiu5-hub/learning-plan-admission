@@ -1154,3 +1154,10 @@ doc/企微问答知识库.xlsx  394 条阿留/e生涯实测问答（字数基准
   直跑 rag_bridge.py 需带 PYTHONUTF8=1（否则 _ensure_utf8_mode 会 execve 自重启）、
   不带 QC_LOG_DIR 时日志会落到 qicheng-consult（_find_app_dir 找的是它不是主仓）。
 
+
+- 【2026-12-03 追加拍板】问诊版报告也重检索：原「范围控制暂不动」改为两版统一——/api/report 抽
+  _report_evidence() 供问诊/直答两分支共用（按主题 rag_search、桥接降级回退会话证据）；
+  问诊版主题优先取盘点 topic，否则首条主诉。理由：问诊攒的证据按单题原问检，跨九板块盖不全。
+  实测 rpt-live：RPT-04 重检索 5 段/2.0s → RPT-02 问诊报告 2050 字，证据标题更贴主题。
+  验收：qc_type_flow_check 20/20（新增「问诊版报告也重检索」断言，打桩 server.rag_search
+  ——server 用 from...import 持有引用，改 layers.rag 无效）。

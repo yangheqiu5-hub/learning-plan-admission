@@ -1588,15 +1588,42 @@ class Handler(BaseHTTPRequestHandler):
             child = with_current_grade(active_child(profile))
             agents = load_experts(cfg=cfg)
             agent = next((a for a in agents if a["id"] == agent_id), agents[-1] if agents else {})
-            # 问诊官的报告（ADR-0022）：整场对话 → 剧本九板块 Markdown 详版；
-            # 旧会话没带 messages 时照旧走 JSON 报告，兼容两代报告并存。
+            # 问诊官的报告（ADR-0022）：整场对话 → 剧本九板块 Markdown 详版。
+            # 证据与直答版同口径：生成前按主题重检索一轮（ADR-0045 决策 6）。
             # 报告不是新问题轮（ADR-0045）：形态沿用会话已定结果，ask_round=1
             # = 题型门/来源门只拦新一轮，这里不重判、不带判型参数。
             flow, flow_note, flow_code = consult.resolve_flow(cfg, agent, data, ask_round=1)
             if flow_code:
                 LOG.info("[%s] %s %s", rid, flow_code, flow_note)
+
+            # 报告重检索（ADR-0045 决策 6）：两版报告共用——报告是正式产物，政策数字
+            # 要有来源；问诊流攒的证据是按单题原问检的，跨九板块大概率盖不全。
+            # 桥接降级（mock）不算真证据，回退会话证据，缺板明示兜底。
+            rc = report_cfg(cfg)
+            msgs_all = data.get("messages") or []
+
+            def _report_evidence(topic):
+                ev_use, ev_note = evidence, "会话证据"
+                if not (rc["retrieval"] and msgs_all):
+                    return ev_use, ev_note
+                t_r = time.time()
+                ev_r, ev_src_r, _cov_r, _pool_r = rag_search(
+                    topic, cfg, rid, top_k=rc["retrieve_k"],
+                    per_doc_cap=max(1, int((cfg.get("rag") or {}).get("per_doc_cap") or 3)),
+                    agent=agent["id"], pick=False)
+                if ev_r and ev_src_r == "rag":
+                    ev_use, ev_note = ev_r, "重检索 %d 段" % len(ev_r)
+                else:
+                    ev_note = "重检索降级（%s），回退会话证据" % ev_src_r
+                LOG.info("[%s] RPT-04 报告重检索 | 主题=%s | %s | %.1fs",
+                         rid, qclog.brief(topic, 24), ev_note, time.time() - t_r)
+                return ev_use, ev_note
+
+            # 报告主题：盘点定过的用盘点的；没盘点过的按首条主诉（问诊流）或原问题兜底
+            topic = (data.get("topic") or "").strip()
+
             if flow == "consult" and data.get("messages"):
-                msgs = data.get("messages") or []
+                msgs = msgs_all
                 LOG.info("[%s] ─────── 生成报告（问诊版）| 专家=%s | 对话 %d 条 | 片段=%d 条",
                          rid, agent["name"], len(msgs), len(evidence))
                 # P2（2026-11-28）报告同带首轮主诉类型：与 chat 侧同一主诉，吃同一缓存
@@ -1605,39 +1632,26 @@ class Handler(BaseHTTPRequestHandler):
                             if isinstance(m, dict) and m.get("role") == "user"
                             and str(m.get("content") or "").strip()), "") or (question or "")
                 _intent, _ = detect_intent(_fu, cfg, child, agent, want_ask=False)
+                # 问诊版也重检索（与直答版同口径）：主题优先用盘点的，否则首条主诉
+                ev_use, ev_note = _report_evidence(topic or _fu or question)
                 report = build_report_consult(cfg, agent, child, question,
-                                              msgs, evidence, gate,
+                                              msgs, ev_use, gate,
                                               kind, slots=slots, intent=_intent)
                 report["disclaimer"] = DISCLAIMER_TEXT[kind]
                 report["watermark"] = cfg.get("app", {}).get("watermark", "")
                 report["generated_at"] = time.strftime("%Y-%m-%d %H:%M")
-                LOG.info("[%s] RPT-02 问诊报告完成 | 标题=%s | 正文=%d字 | %.1fs",
+                LOG.info("[%s] RPT-02 问诊报告完成 | 标题=%s | 正文=%d字 | 证据=%s | %.1fs",
                          rid, qclog.brief(report.get("title"), 30),
-                         len(report.get("md_body") or ""), time.time() - t_rep)
+                         len(report.get("md_body") or ""), ev_note, time.time() - t_rep)
                 return self._json({"ok": True, "report": report})
             # ── 直答版报告（ADR-0045）：整场会话汇总 + 按主题重检索 + 九板块缺板明示。
             # 旧 JSON 版（build_report）退役：direct 会话的报告与问诊版同为九板块，
-            # 差别只在剧本（问诊官用自己的剧本，其他官用公共骨架）与证据（重检索）。
+            # 差别只在剧本（问诊官用自己的剧本，其他官用公共骨架）。
             LOG.info("[%s] ─────── 生成报告（直答版）| 专家=%s | 对话 %d 条 | 片段=%d 条",
-                     rid, agent["name"], len(data.get("messages") or []), len(evidence))
-            topic = (data.get("topic") or "").strip()
-            rc = report_cfg(cfg)
-            ev_use, ev_note = evidence, "会话证据"
-            if rc["retrieval"] and data.get("messages"):
-                # 按主题重检索一轮（ADR-0045）：报告是正式产物，政策数字要有来源；
-                # 桥接降级（mock）不算真证据——回退会话证据，缺板明示兜底。
-                t_r = time.time()
-                ev_r, ev_src_r, _cov_r, _pool_r = rag_search(
-                    topic or question, cfg, rid, top_k=rc["retrieve_k"],
-                    per_doc_cap=max(1, int((cfg.get("rag") or {}).get("per_doc_cap") or 3)),
-                    agent=agent["id"], pick=False)
-                if ev_r and ev_src_r == "rag":
-                    ev_use, ev_note = ev_r, "重检索 %d 段" % len(ev_r)
-                else:
-                    ev_note = "重检索降级（%s），回退会话证据" % ev_src_r
-                LOG.info("[%s] RPT-04 报告重检索 | %s | %.1fs", rid, ev_note, time.time() - t_r)
+                     rid, agent["name"], len(msgs_all), len(evidence))
+            ev_use, ev_note = _report_evidence(topic or question)
             report = build_report_direct(cfg, agent, child, question,
-                                         data.get("messages") or [], ev_use, gate, kind,
+                                         msgs_all, ev_use, gate, kind,
                                          topic=topic, slots=slots)
             report["disclaimer"] = DISCLAIMER_TEXT[kind]
             report["watermark"] = cfg.get("app", {}).get("watermark", "")
