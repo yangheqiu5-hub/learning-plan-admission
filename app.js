@@ -1563,6 +1563,12 @@ const INVEST_OPTS = ['1万以内', '1-3万', '3-6万', '6-10万', '10万以上']
    否则一进编辑态 select 取到空值，存回去就把家长填过的档位清掉了。 */
 const INVEST_ALIAS = { '1 万以内': '1万以内', '1—3 万': '1-3万', '3—6 万': '3-6万',
                        '6—10 万': '6-10万', '10 万以上': '10万以上' };
+/* 主要目标第一项文案也改过（旧「丰富课外生活，培养孩子爱好」→ 新「丰富课外生活」）：
+   同理必须归一化，否则选过旧第一项的档案读档点不亮，进一次编辑态存回就被清空 */
+const MULTI_ALIAS = {
+  schoolType: {},
+  goal: { '丰富课外生活，培养孩子爱好': '丰富课外生活' },
+};
 
 /* ---------------- 成长档案 ---------------- */
 let profSec = 'basic';
@@ -1789,7 +1795,7 @@ function field(label, inner, wide) {
 /* 家庭意向多选标签：存成「公办、民办」一个字符串（与旧单选值天然兼容——单值按顿号切也是它自己）。
    每个按钮带 data-k（写回 intention 的哪个键），容器带 id 供 collectProfile 整组收集。 */
 function multiChips(key, id, opts, val) {
-  const on = chipsOn(val);
+  const on = normMulti(key, val);
   return '<div class="pf-opts pf-chips" id="' + id + '">' + opts.map(o =>
     '<button type="button" class="opt' + (on.indexOf(o) >= 0 ? ' on' : '') + '"'
     + ' data-k="' + key + '" data-iv="' + esc(o) + '">' + esc(o) + '</button>'
@@ -1800,13 +1806,21 @@ const INTENT_MULTI = [['pfSchoolType', 'schoolType'], ['pfGoal', 'goal']];
 function chipsOn(val) {
   return String(val || '').split(/[、,，]/).map(s => s.trim()).filter(Boolean);
 }
+/* 旧文案归一化：必须先做整值匹配再按分隔符切——旧选项「丰富课外生活，培养孩子爱好」
+   自带逗号，直接切会碎成两段、别名表对不上号。 */
+function normMulti(key, val) {
+  const alias = MULTI_ALIAS[key] || {};
+  const whole = alias[String(val || '').trim()];
+  return chipsOn(whole !== undefined ? whole : val).map(v => alias[v] || v);
+}
 /* 多选里勾了「其他」才展开自由填写框；历史单选值 '其他' 同样算勾上 */
 function hasOther(val) {
   return chipsOn(val).indexOf('其他') >= 0;
 }
-/* 阅读态：勾了「其他」的那一格显示家长自己填的文字，而不是「其他」两个字 */
+/* 阅读态：勾了「其他」的那一格显示家长自己填的文字，而不是「其他」两个字；
+   旧文案选项经别名归一化后再显示（存档值不动，只是显示与编辑用新口径） */
 function goalText(it) {
-  const parts = chipsOn((it || {}).goal);
+  const parts = normMulti('goal', (it || {}).goal);
   if (!parts.length) return '';
   const other = String((it || {}).goalOther || '').trim();
   return parts.map(p => (p === '其他' && other) ? other : p).join('、');

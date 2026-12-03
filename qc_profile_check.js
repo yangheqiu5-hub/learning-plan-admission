@@ -184,6 +184,18 @@ setTimeout(() => {
   ok('hasOther 认多选里的「其他」', T.hasOther('为特长升学做准备、其他') === true
     && T.hasOther('综合能力培养') === false);
 
+  /* 4c. 旧文案防丢档（2026-12-03 抓到的真坑）：旧「主要目标」第一项文案是
+     「丰富课外生活，培养孩子爱好」，新口径没有这一项——不归一化的话，选过它的
+     档案读档点不亮，进一次编辑态存回就被清空 */
+  c.intention.goal = '丰富课外生活，培养孩子爱好';
+  const intentEdit4 = render('intent', true);
+  ok('旧文案「丰富课外生活，培养孩子爱好」归一化点亮新选项',
+    intentEdit4.indexOf('class="opt on" data-k="goal" data-iv="丰富课外生活"') >= 0,
+    intentEdit4.indexOf('丰富课外生活') >= 0 ? '（有出现）' : '（没出现）');
+  ok('阅读态旧文案也按新口径显示',
+    T.goalText({ goal: '丰富课外生活，培养孩子爱好' }) === '丰富课外生活',
+    T.goalText({ goal: '丰富课外生活，培养孩子爱好' }));
+
   /* 5. 写回：collectProfile 读到的结构 */
   const mk = (attr, key, val) => ({ dataset: { [attr]: key }, value: val });
   registry.f = [mk('f', 'name', '小启'), mk('f', 'gender', '女'), mk('f', 'role', '妈妈'),
