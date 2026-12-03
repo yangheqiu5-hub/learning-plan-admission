@@ -9,8 +9,8 @@ import re
 import qclog
 from core.child import (CITY_WORDS, COUNTRY_WORDS, GAOKAO_WORDS, clean_district,
                         detect_updates, explicit_grade, find_district, grade_from_model,
-                        grade_idx, guess_grade, loc_of, norm_grade, school_year,
-                        seq_grades)
+                        grade_idx, grade_spans, guess_grade, loc_of, norm_grade,
+                        school_year, seq_grades, stage_conflict)
 
 
 LOG = qclog.get("app")
@@ -55,8 +55,8 @@ def grade_timeout(cfg):
         return 6.0
 
 
-def slot_from_question(slot, question, child, cfg=None):
-    """只从当前这句话里抽取，返回 (值, 来源)。来源：input / profile"""
+def slot_from_question(slot, question, child, cfg=None, decided=""):
+    """只从当前这句话里抽取，返回 (值, 来源)。来源：input / profile / decided"""
     key = slot["key"]
     opts = slot.get("options") or []
 
@@ -82,8 +82,12 @@ def slot_from_question(slot, question, child, cfg=None):
         # 「孩子现在三年级，老二五年级」是两个孩子——这些都不算明确说，回落到档案。
         g = explicit_grade(question, child)
         if g and g.startswith("conflict:"):
-            # 跨学段换年级：认，但挂起，由 ask_conflict 让家长裁决（不走模型、不直接改口径）
-            return g[len("conflict:"):], "input_grade"
+            # 跨学段换年级：与本会话已确认的口径一致就直接沿用，不再重问（ADR-0046）；
+            # 不一致才挂起，由 ask_conflict 让家长再裁决一次（不走模型、不直接改口径）
+            named = g[len("conflict:"):]
+            if decided and norm_grade(named) == norm_grade(decided):
+                return decided, "input_grade_same"
+            return named, "input_grade"
         if g:
             LOG.info("[S-02] 年级判定：原话明确提出「%s」，本次以它为准（档案 %s）",
                      g, child.get("grade") or "未填")
@@ -99,6 +103,15 @@ def slot_from_question(slot, question, child, cfg=None):
             LOG.info("[S-02] 年级判定：代码认不出，模型兜底 → %s", g or "无（回落到档案）")
         if g:
             return g.replace("小学", "").replace("初中", "初").replace("高中", "高"), "input"
+        stage = stage_conflict(question, decided or child.get("grade") or "")
+        if stage:
+            # 只提了另一个学段、没点年级（ADR-0046）：「小学阶段…」不是孩子现在几年级，
+            # 但确实和档案不一致 → 按冲突挂起，问一次，确认后整场沿用
+            return stage, "input_grade"
+        if decided:
+            # 本会话已确认的年级口径优先于档案（ADR-0046）：家长确认过一次，
+            # 后面不点年级的题也按这个年级答，直到出现新的冲突。
+            return decided, "decided"
         if child.get("grade"):
             return child["grade"], "profile"
         return None, None
@@ -156,46 +169,94 @@ def derived_slot_value(slot, question, child):
 DIALOG_NEVER_WRITES_PROFILE = True
 
 
-def ask_conflict(question, child, answered=()):
+def ask_conflict(question, child, answered=(), decided=""):
     """档案与本次提问不一致 → 先问按哪个算，不许静默改档案。
 
     这是「档案被一句话改掉」的唯一正确处置：把冲突摊到家长面前，
     而不是替家长决定谁对。四个选项各自的理由要写对位置：
     「举例/别人家孩子」是「按我刚说的」的理由（问的不是档案里这个孩子，
     所以答案完全不结合档案）；「问题里说错了」是「按档案」的理由。
+    decided 是本会话已确认的年级口径（ADR-0046）：同一口径不再问第二次，
+    只有出现新年级时才再问一次，措辞里要把前面确认过的口径带上。
     """
     out = []
-    for u in detect_updates(question, child):
+    for u in detect_updates(question, child, decided):
         if ("冲突：" + u["key"]) in answered:
             continue
+        # 措辞/选项里的「档案」必须是档案里的真实年级（u["old"] 在已确认口径时是口径值）
+        arch = ((child or {}).get("grade") if u["key"] == "grade" else None) or u["old"] or "未填"
         old = u["old"] or "未填"
+        # explicit_grade 用「conflict:」前缀标记「跨学段换年级」，那是给代码看的哨兵，
+        # 不能原样写进选项——家长会看到「按我刚说的（conflict:五年级，…）」这种乱码
+        val = clean_conflict_value(u["value"])
+        # 与本会话已确认的年级口径一致 → 不算新冲突，不再问第二次（ADR-0046）
+        if u["key"] == "grade" and decided and norm_grade(val) == norm_grade(decided):
+            continue
+        label = "档案里记的是「%s」，您刚提到「%s」，按哪个算？" % (old, val)
+        if u["key"] == "grade" and decided:
+            # 已经确认过口径，这里是新年级才再问一次
+            if norm_grade(decided) != norm_grade(old):
+                label = "这轮提到「%s」，本会话前面确认按「%s」算，现在按哪个算？" % (val, decided)
+            else:
+                label = "这轮提到「%s」，本会话前面确认按「%s」算，档案记的是「%s」，现在按哪个算？" % (
+                    val, decided, arch)
         out.append({
             "key": "冲突：" + u["key"],
-            "label": "档案里记的是「%s」，您刚提到「%s」，按哪个算？" % (old, u["value"]),
+            "label": label,
             "why": "这两个值对应的路线和时间窗口完全不同，按错了整篇都白写",
-            "options": [
-                "按我刚说的（%s，我是在举例或说别人家的孩子）" % u["value"],
-                # 年级多给一条中性选项：换个年级问多半不是笔误，而是想按另一个年级看
-                "按我刚说的（%s，这次就按这个年级看）" % u["value"],
-                "按照档案（%s，我问题里面的信息写错了）" % old,
-                "两种都给出答案",
-                "还不确定",
-            ],
+            "options": (
+                [
+                    # 年级不再列「举例/别家孩子」：口径已定下来后再换年级，基本都是想按新年级看；
+                    # 真在举例的话家长本来就会自己说一句（2026-12-03 去重，原来「还不确定」还重复了一条）
+                    "按我刚说的（%s，这次就按这个年级看）" % val,
+                    "按照档案（%s，我问题里面的信息写错了）" % arch,
+                    "两种都给出答案",
+                    "还不确定",
+                ] if u["key"] == "grade" else [
+                    "按我刚说的（%s，问的不是档案里这个孩子）" % val,
+                    "按照档案（%s，我问题里面的信息写错了）" % (u["old"] or "未填"),
+                    "两种都给出答案",
+                    "还不确定",
+                ]
+            ),
             # 年级默认推「就按这个年级看」：家长主动换年级问，多半是想按新年级看规划
             "rec": ("按我刚说的（%s，这次就按这个年级看）" if u["key"] == "grade"
-                    else "按我刚说的（%s，我是在举例或说别人家的孩子）") % u["value"],
+                    else "按我刚说的（%s，我是在举例或说别人家的孩子）") % val,
             "_field": u["key"],
             "_value": u["value"],
         })
     return out
 
 
-def _apply_conflict(field, answer, question, child, slots, ctx, trace):
+def clean_conflict_value(value):
+    """把 explicit_grade 的「conflict:X」去掉前缀，只留家长认得的 X。"""
+    v = str(value or "")
+    return v[len("conflict:"):] if v.startswith("conflict:") else v
+
+
+def session_grade(sess_ctx, child):
+    """本会话已确认的年级口径（ADR-0046）。
+
+    只有家长在冲突裁决里选过「按我说的/还不确定」才存在；「照档案」不产生口径。
+    与档案同值时视为不存在（没有分歧就不该有独立口径）。
+    """
+    ctx = sess_ctx or {}
+    g = str(ctx.get("grade") or "").strip()
+    if not g or ctx.get("_conflict") not in ("grade", "mine", "unsure"):
+        return ""
+    kid = str(child.get("grade") or "").strip()
+    if not kid or norm_grade(g) == norm_grade(kid):
+        return ""
+    return g
+
+
+def _apply_conflict(field, answer, question, child, slots, ctx, trace, decided=""):
     """裁决「档案 vs 本次提问」。裁决结果只进本会话上下文，档案保持原样。
 
-    四个分支（ADR-0015）：
-      mine    按我刚说的——问的是举例/别人家孩子，答案完全不结合档案（整档案屏蔽）；
-      profile 按档案——问题里的值是笔误，照档案答；
+    分支（ADR-0015 / ADR-0046）：
+      mine    按我刚说的、并且在举例/说别人家孩子——答案完全不结合档案（整档案屏蔽）；
+      grade   按我刚说的、这次就按这个年级看——只换年级口径，其余照档案，本会话后续沿用；
+      profile 按档案——问题里的值是笔误，照档案答，并撤销本会话的年级口径；
       both    两种都给——双版本，每版开头标注口径；
       unsure  还不确定——先按问题原样答，档案不参与，提示档案页可改。
     裁决模式写进 ctx["_conflict"]，由 prepare 据此组 mask 与 answer_note。
@@ -204,16 +265,29 @@ def _apply_conflict(field, answer, question, child, slots, ctx, trace):
     if field == "grade":
         # 用 explicit_grade：家长换个年级问（「按五年级算」）要认得出，
         # 顺带提到的年级（「初二数学怎么提」）不该被当成「本次说的值」。
-        new_val = explicit_grade(question, child) or guess_grade(question) or ""
+        # 跨学段时它返回「conflict:X」，这里同样要去掉哨兵前缀——这个值会写进
+        # slots / ctx 并进提示词和口径说明，带前缀就等于让模型读「conflict:五年级」。
+        new_val = clean_conflict_value(explicit_grade(question, child) or guess_grade(question) or "")
         label = "就读年级"
     else:
         new_val, label = clean_district(find_district(question) or ""), "区 / 县"
     if answer.startswith("按我刚说的"):
-        slots[field] = new_val + "（本会话）"
-        ctx[field] = new_val
-        ctx["_conflict"] = "mine"
-        trace.append({"code": "S-05", "text": "冲突裁决：按「%s」算（举例/别家孩子），本答案不使用档案；档案仍为「%s」，未修改" % (
-            new_val, old or "未填")})
+        # 两个「按我说的」语义不同（ADR-0046）：
+        #   举例/别人家孩子 → 整档案不参与（mask=*），沿用 ADR-0015 的老口径；
+        #   这次就按这个年级看 → 只换年级口径，其余照档案，并且本会话后续一路沿用，
+        #   直到出现与它不一致的新年级再问一次。
+        if field == "grade" and not ("举例" in answer or "别人家" in answer or "别的孩子" in answer):
+            slots[field] = new_val + "（家长本次说明）"
+            ctx[field] = new_val
+            ctx["_conflict"] = "grade"
+            trace.append({"code": "S-05", "text": "冲突裁决：本会话按「%s」年级口径答（档案「%s」不改），后续题沿用，出现新年级再问" % (
+                new_val, old or "未填")})
+        else:
+            slots[field] = new_val + "（本会话）"
+            ctx[field] = new_val
+            ctx["_conflict"] = "mine"
+            trace.append({"code": "S-05", "text": "冲突裁决：按「%s」算（举例/别家孩子），本答案不使用档案；档案仍为「%s」，未修改" % (
+                new_val, old or "未填")})
     elif answer.startswith("还不确定"):
         slots[field] = new_val + "（本会话，口径未确认）"
         ctx[field] = new_val
@@ -222,6 +296,8 @@ def _apply_conflict(field, answer, question, child, slots, ctx, trace):
             new_val, old or "未填")})
     elif answer.startswith("按档案") or answer.startswith("按照档案"):
         slots[field] = old + "（以档案为准）"
+        # 撤销本会话口径，后续题回到档案（ADR-0046）：否则旧的裁决值会一直盖住档案
+        ctx.pop(field, None)
         ctx["_conflict"] = "profile"
         trace.append({"code": "S-05", "text": "冲突裁决：%s 按档案「%s」，本次提到的值不采用" % (
             label, old or "未填")})
@@ -301,12 +377,12 @@ def plan_clarify(intent, question, child, answered=None, llm_ask=None, ask_round
     return []
 
 
-def slot_value(slot, question, child, cfg=None):
-    """顺序：可推算的字段先算 → 这句话里说的 → 档案里记录过的。"""
+def slot_value(slot, question, child, cfg=None, decided=""):
+    """顺序：可推算的字段先算 → 这句话里说的（含本会话口径）→ 档案里记录过的。"""
     dv = derived_slot_value(slot, question, child)
     if dv:
         return dv, "derived"
-    val, src = slot_from_question(slot, question, child, cfg)
+    val, src = slot_from_question(slot, question, child, cfg, decided)
     if val and slot["key"] == "grade" and src == "input":
         # 给模型一个确定信号：这条例外（ADR-0042）。档案与它冲突时以它为准。
         return val, "input_grade"
@@ -318,9 +394,11 @@ def slot_value(slot, question, child, cfg=None):
     return None, None
 
 
-def judge_slots(agent, question, child, cfg=None):
+def judge_slots(agent, question, child, cfg=None, decided=""):
     """槽位判定。返回 (slots, missing, trace, ctx)。
 
+    decided 是本会话已裁决的年级口径（ADR-0046）：家长在冲突里确认过一次就一路沿用，
+    不再每轮重问；只有出现与它也不一致的新年级时才再问一次。
     ctx 是本轮从对话里得到的值，只作本次会话的上下文，不回写档案。
     档案（child）在本函数里只读，一个字都不改。
     cfg 里的 routing.universal_slots（如年级）是跨专家通用槽位，追加到专家槽位之后，
@@ -336,21 +414,36 @@ def judge_slots(agent, question, child, cfg=None):
         if s["key"] == "country" and not any(w in question for w in COUNTRY_WORDS):
             trace.append({"code": "S-02", "text": "槽位「目标国家或地区」与本题无关，不注入"})
             continue
-        val, src = slot_value(s, question, child, cfg)
+        val, src = slot_value(s, question, child, cfg, decided)
         if val:
             if src == "input_grade":
-                # 原话明确提出，但档案里记的是另一个年级 → 先不采用，「档案 vs 本次」由家长裁决
-                # （ask_conflict 会问，P-06；两个相同就不必问，直接按它）。同年级直接采用。
-                if child.get("grade") and norm_grade(child["grade"]) != norm_grade(val):
+                # 原话明确提出，但当前口径（本会话裁决优先，其次档案）是另一个年级
+                # → 先不采用，由家长裁决（ask_conflict 会问，P-06；同值直接采用）。
+                cur = decided or (child.get("grade") or "")
+                if cur and norm_grade(cur) != norm_grade(val):
                     hold_grade = val
-                    slots[s["key"]] = child["grade"] + "（档案）"
-                    trace.append({"code": "S-02", "text": "槽位「%s」原话说 %s，档案记 %s → 先按档案，是否改用本次由家长裁决" % (
-                        s["label"], val, child["grade"])})
+                    # 沿用上一轮家长确认的口径，又要为新的年级再问一次：标记必须用
+                    # 「（家长本次说明）」，否则 reconcile_grade 会按档案把它盖掉，
+                    # 家长还没裁决的这几轮就悄悄换了年级
+                    slots[s["key"]] = cur + ("（家长本次说明）" if decided else "（档案）")
+                    trace.append({"code": "S-02", "text": "槽位「%s」原话说 %s，%s记 %s → 先按%s，是否改用本次由家长裁决" % (
+                        s["label"], val, "本会话口径" if decided else "档案", cur,
+                        "本会话口径" if decided else "档案")})
                 else:
                     slots[s["key"]] = val + "（家长本次说明）"
                     ctx[s["key"]] = val
                     trace.append({"code": "S-02", "text": "槽位「%s」原话明确提出 %s（档案 %s）" % (
                         s["label"], val, child.get("grade") or "未填")})
+            elif src == "input_grade_same":
+                # 与本会话已确认的年级口径一致：沿用，不再弹第二次（ADR-0046）
+                slots[s["key"]] = val + "（家长本次说明）"
+                trace.append({"code": "S-02", "text": "槽位「%s」原话说 %s，与本会话已确认口径一致 → 直接沿用" % (
+                    s["label"], val)})
+            elif src == "decided":
+                # 本会话已确认的年级口径：不点年级的题也按它答，直到出现新冲突（ADR-0046）
+                slots[s["key"]] = val + "（家长本次说明）"
+                trace.append({"code": "S-02", "text": "槽位「%s」沿用本会话已确认的年级 %s（档案 %s）" % (
+                    s["label"], val, child.get("grade") or "未填")})
             elif src == "derived":
                 slots[s["key"]] = val + "（按年级推算）"
                 trace.append({"code": "S-02", "text": "槽位「%s」按%s推算为 %s，不问人" % (
