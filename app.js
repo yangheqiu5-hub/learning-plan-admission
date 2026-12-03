@@ -69,6 +69,34 @@ setInterval(function () {
   });
 }, 3000);
 
+const PRESETS = [
+  { q: '写作业坐不住，一会儿喝水、一会上厕所，怎么办？', tip: '学习习惯 · 会先追问细节' },
+  { q: '孩子三年级数学总粗心，会做的题也做错', tip: '学习方法 · 信息够，直接作答' },
+  { q: '2027 年北京小升初政策有什么变化？', tip: '升学政策 · 会触发时效校验' },
+  { q: '五年级想走科技特长生路线，怎么规划？', tip: '特长发展 · 与档案冲突时会提示' },
+];
+
+function pickWorkLine(prev) {
+  let s = WORK_LINES[(Math.random() * WORK_LINES.length) | 0];
+  if (s === prev) s = WORK_LINES[(WORK_LINES.indexOf(s) + 1) % WORK_LINES.length];
+  return s;
+}
+
+/* 全局轮换器：只改等待中的文案节点，不重绘整条消息——与 patchAi 增量重绘互不干扰。
+   DOM 桩里 $$('.work-text') 为空数组，空转无副作用。 */
+setInterval(function () {
+  $$('.work-text').forEach(function (el) {
+    if (el._fading) return;
+    el._fading = true;
+    el.style.opacity = '0';
+    setTimeout(function () {
+      el.textContent = pickWorkLine(el.textContent);
+      el.style.opacity = '1';
+      el._fading = false;
+    }, 260);
+  });
+}, 3000);
+
 /* 预设问题按学段分组：同一个问题换个年级就不成立（三年级粗心 vs 高一选科），
    空白页那四个建议要跟着档案里的年级走，换了孩子/年级立刻换一组（2026-11-30）。
    年级取值与下面 GRADES 完全一致：幼儿园三档 + 一至六年级 + 初一至高三。 */

@@ -180,8 +180,11 @@ def main():
             ck.case("开启态：health.auth=true 且无需令牌", st == 200 and (h or {}).get("auth") is True,
                     "status=%s auth=%s" % (st, (h or {}).get("auth")))
 
-            st, _ = http(base, "GET", "/api/profile")
-            ck.case("开启态：无令牌 /api/profile → 401", st == 401, "status=%s" % st)
+            # 2026-11-27 本机回环免登录口径：回环来源先认令牌、无令牌也放行，
+            # 档案落共享 profile.json；内网同事（非回环来源）仍 401。
+            # 走 admin_base（回环视角）验放行；401 行为由上面 base（LAN 视角）承担。
+            st, _ = http(admin_base, "GET", "/api/profile")
+            ck.case("开启态：无令牌（本机回环）→ 放行 200（11-27 口径）", st == 200, "status=%s" % st)
 
             st, body = http(base, "POST", "/api/auth/login",
                              {"phone": "abc", "name": "甲", "pin": PIN_TEST})
@@ -222,8 +225,10 @@ def main():
             kids_b = ((back or {}).get("children") or [])
             ck.case("档案隔离：乙读不到甲的档案（空槽）", st == 200 and not kids_b,
                     "children=%s" % len(kids_b))
-            st, _ = http(base, "GET", "/api/profile", token="deadbeef" * 4)
-            ck.case("伪造令牌 → 401", st == 401, "status=%s" % st)
+            st, _ = http(admin_base, "GET", "/api/profile", token="deadbeef" * 4)
+            # 同上：伪造令牌 + 回环来源 → 先认令牌（无效）→ 回环放行 200（11-27 口径）；
+            # 非回环来源对无效令牌仍 401（已由上面的 base 断言承担）。
+            ck.case("伪造令牌（本机回环）→ 放行 200（11-27 口径）", st == 200, "status=%s" % st)
 
             # 令牌落盘 = 重启不掉线的机制（真正的重启实测在服务重启时复验）
             toks = json.load(open(accounts.TOKENS_PATH, encoding="utf-8")) \
@@ -278,11 +283,11 @@ def main():
             items = ((summ or {}).get("items") or [])
             item = next((i for i in items if i.get("qid") == qid), None)
             ck.case("管理台 summary 含该题", st == 200 and item is not None, "items=%d" % len(items))
-            # 列表接口不带全文（adminview.day_summary 用 with_text=False，
-            # 防止一天几十条全文把 JSON 撑大）：summary 只验账号归因，
-            # 回答全文由下一条 /api/admin/log 单条接口验。
-            ck.case("管理台该题带账号归因", bool(item) and item.get("account") == "测试甲（%s）" % P1,
-                    "account=%s" % ((item or {}).get("account"),))
+            # summary 列表按设计不带全文（adminview.day_summary 用 with_text=False，
+            # 几十条全文会撑爆列表 JSON）；账号归因在列表、正文在详情。
+            ok_acc = bool(item) and item.get("account") == "测试甲（%s）" % P1
+            ck.case("管理台该题带账号归因", ok_acc,
+                    "account=%s" % ((item or {}).get("account")))
             st, accs = http(admin_base, "GET", "/api/admin/accounts")
             names = [a.get("name") for a in ((accs or {}).get("items") or [])]
             ck.case("管理台 accounts 列出测试账号", st == 200 and "测试甲" in names and "测试乙" in names,
@@ -292,20 +297,13 @@ def main():
                     today, urllib.parse.quote(item["file"])))
                 raw = (logj or {}).get("text") or ""
                 # ADR-0045 起政策概念题判 L4 走直答（G-15），问诊轮才是 C-04——
-                # 断言按「回答全文」通用前缀收，两种流都算。全文按 ensure_ascii
-                # 转义落盘（保单行），内容核对要解码那一行再比。
-                hit = False
-                for line in raw.splitlines():
-                    if "回答全文" in line:
-                        frag = line.split("｜", 1)[-1].strip()
-                        try:
-                            hit = answer[:40] in json.loads(frag)
-                        except Exception:
-                            hit = answer[:40] in frag
-                        if hit:
-                            break
-                ck.case("管理台 log 原文含该题回答全文", st == 200 and hit,
-                        "len=%d 命中=%s" % (len(raw), hit))
+                # 断言按「回答全文」通用前缀收，两种流都算；内容用详情接口
+                # extract_answer 抠出的全文核对（防「日志有字、台面没字」）。
+                from core.adminview import extract_answer
+                full = extract_answer(raw) or ""
+                ck.case("管理台 log 原文含该题回答全文",
+                        st == 200 and "回答全文" in raw and answer[:40] in full,
+                        "len=%d 详情=%d字" % (len(raw), len(full)))
             st, _ = http(admin_base, "GET", "/api/admin/log?day=%s&file=%s" % (
                 today, urllib.parse.quote("../../config.json")))
             ck.case("管理台 log 路径穿越 → 404", st == 404, "status=%s" % st)

@@ -758,7 +758,6 @@ doc/企微问答知识库.xlsx  394 条阿留/e生涯实测问答（字数基准
   ValueError，含 JSON 截断）记 E-12 并沿用旧配置；从没成功过则照常抛错，
   不拿空配置静默跑。仍不缓存正常路径，改配置继续热生效。
 - 回归：实测「正常读 → 写坏 → 复用旧配置 → 清缓存后抛错」，原文件逐字节还原。
-=======
 十二、2026-11-23 内网分享周（feat/lan-share）：安全门+轻账号+管理台+看门狗+
     学科规划 20 题+聚合代理备用+联网兜底（ADR-0028/0029；SPEC .scratch/lan-share/）
 ====================================================================
@@ -1108,3 +1107,50 @@ doc/企微问答知识库.xlsx  394 条阿留/e生涯实测问答（字数基准
   报告留痕 test_results/qc_flow_check-20261203.md。
 - 遗留待拍板：问诊版报告要不要统一重检索（本次不动）；qc_deep_mode_check 与 flow_check 的旧报告
   （test_results/qc_flow_check-20261126/27.md）按五题口径属历史记录不重写。
+
+====================================================================
+十四、2026-11-30 检索修复线收官（ADR-0037）：库隔离锚点+裸专业路由+问诊类型注入
+====================================================================
+- 起因：触发题「想学临床医学，高中必须选什么科目？」线上答成「本地资料没覆盖，
+  据网络」。11-27 诊断存档 .scratch/retrieval-route-intent/plan-20261127.md（P0 段
+  后来被推翻），11-28/30 破案并执行；诊断脚本 diag-20261128.py~diag8 同目录留档。
+- P0 真因（推翻「chroma 段分裂/入库中断」误诊）：decouple 的 config 是进程级单例，
+  ktem import 链（ktem/main.py:2 等 10+ 处模块级 from decouple import config，libs
+  真身在 问答机器人/kotaemon/libs）先于我们 flowsettings 调用 → 仓库锁到问答机器人
+  的 .env（KH_VECTORSTORE_PROJECT=edu-qarobot）→ 桥接向量库一直挂在他们的库上
+  （canary 向量数=3814 与自家 3912 对不上正是破案入口）；他们 11-26 11:42-11:55 重建
+  自己的库 → 我们 13:40 起全站 0 命中、静默走联网兜底。qarobot 库从未损坏（3912 段
+  canary 0.533 健康）。
+- 修法（ADR-0037）：rag_bridge.py + upload_kotaemon.py 在 ktem import 前
+  os.environ.setdefault("KH_VECTORSTORE_PROJECT", "qicheng")——os.environ 永远
+  优先于任何 .env，任何锁定毒不到；只写自己 .env 无效（被锁定的仓库不读它）。
+  按拍板 B 全量重建 --force 进 D:\ktem_vectorstore\qicheng：68 分钟 285/285 零失败、
+  3914 段、_manifest missing 空；canary 0.503 回到历史基线区间（0.479-0.533）、
+  /health vector_ok=true、/search degraded=false。旧 qarobot 留档
+  （qarobot.bak-20261128 + docstore/sql.db 同日快照）；edu-qarobot 是问答机器人的
+  库，任何时候不得触碰。
+- P1 路由（layers/dispatch.py）：_HOT_MAJORS 八词（临床医学/口腔医学/计算机/软件
+  工程/电气工程/法学/心理学/会计学——取自职业大典.jsonl 高频，major_map 只到「类」
+  不够口语）+ _ENTITY_CUES 加「科目」+ 模型判定边界句补选科要求；POLICY_WORDS 不动
+  （加「科目/高中」曾被探索证伪有误伤）。断言固化 .scratch/route-fix/accept_route.py
+  离线 9/9（476bd08 旧例 7 条 + 正例「想学临床医学…」+ 负例「临床医学怎么学」；
+  「自然拼读」在线靠模型判 learning，离线断言口径=不被抢占）。
+- P2 问诊类型注入（server.py + layers/intake/consult.py + layers/compose/report.py）：
+  _detect 上移 consult 分支前（原位置在 consult return 之后，分支内调用会 NameError）；
+  prepare 问诊首轮 want_ask=False 判类型进 INTENT_CACHE，响应 intent 字段不再写死
+  None（与标准流同形）；chat _chat_consult 与 /api/report（consult 版）按 messages
+  首条 user 取「首轮主诉」吃缓存（键=主诉原文，零额外模型调用）；consult.py
+  _TYPE_HINT 把五类翻成**走法**注入一行（L1/L4 直接答、L2/L5 反推链路先问清条件
+  不抢跑给结论、L3 差别诊断——初版注五类「回答层」样式，qc_flow_check 题3 实测 L2
+  会让首轮抢跑给结论跳过反推链路，改走法版后五题全过）；report.py parts 首加类型锚。
+  五类正式名：L1 检核/求证、L2 决策/对比、L3 原因/依据、L4 概念/信息、L5 方案/行动。
+  不动前端。
+- 端到端复验（8777，.scratch/retrieval-route-intent/e2e-clinical.py）：临床医学题 →
+  admission 实体抢占（点名「临床医学」）+ intent=L4 概念/信息 + 证据 8 条全本地 +
+  consult 流首轮直接 958 字政策事实答（物化双选）+ 全程 26s——「问诊只问不答」的
+  反面即 P2 注入的目标行为。
+- 坑：canary 只在失败时打「向量数」，在线验收要对账预期库条数（qc_flow_check 等
+  行为级脚本验不出「指错库」）；qc_flow_check 需先自行起 8789（server.py 8789）；
+  直跑 rag_bridge.py 需带 PYTHONUTF8=1（否则 _ensure_utf8_mode 会 execve 自重启）、
+  不带 QC_LOG_DIR 时日志会落到 qicheng-consult（_find_app_dir 找的是它不是主仓）。
+

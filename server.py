@@ -271,19 +271,20 @@ class Handler(BaseHTTPRequestHandler):
             return True
         if path in self.AUTH_EXEMPT or not path.startswith("/api/"):
             return True
-        # 本机回环一律放行（2026-11-27 本机免登录）：能摸到 127.0.0.1 的就是这台机器
-        # 的主人，管理台（lan-share 03）早就是这个口径，现在扩展到全部接口——本机打开
-        # 不用输手机号和口令，同事从内网 IP 进来照样要令牌。本机未带令牌时 qc_phone
-        # 为 None，档案走共享 data/profile.json（单人口径）。注意：本机用局域网 IP
-        # 打开自己（如 10.x.x.x）来源不是回环，按同事口径要令牌——本机请用 127.0.0.1。
+        # 先认令牌，再按来源放行（2026-11-27 本机免登录）。
+        # 顺序很重要：带了有效令牌就一律按照令牌归属账号走（本机登录过的账号档案仍生效，
+        # 不会被「本机免登录」顶掉）；没令牌时，回环请求放行（本机主人），qc_phone 为 None
+        # → 档案走共享 data/profile.json 单人口径；非回环（同事内网 IP）仍要令牌 401。
+        # 注意：本机用局域网 IP 打开自己（如 10.x.x.x）来源不是回环，按同事口径要令牌
+        # ——本机请用 127.0.0.1；管理台另有 _local_admin 二次校验（lan-share 03）。
+        phone = accounts.check_token(self.headers.get("X-QC-Token"))
+        if phone:
+            self.qc_phone = phone
+            return True
         if self._local_admin(cfg):
             return True
-        phone = accounts.check_token(self.headers.get("X-QC-Token"))
-        if not phone:
-            self._json({"error": "unauthorized", "message": "请先登录"}, 401)
-            return False
-        self.qc_phone = phone
-        return True
+        self._json({"error": "unauthorized", "message": "请先登录"}, 401)
+        return False
 
     def _log_account(self, rid):
         """每题日志头部记一行账号（lan-share 02）：归因是谁在问。"""
@@ -496,9 +497,18 @@ class Handler(BaseHTTPRequestHandler):
         ask_round = max(0, int(data.get("ask_round") or 0))
         history = data.get("messages") or []
         pending = (data.get("consult_pending") or "").strip()
+        # P2（2026-11-28）类型注入：主诉 = 对话里第一条家长发言，与 prepare 首轮写入的是
+        # 同一条缓存记录（键=主诉原文）；evidence 不传 → 吃缓存，不重发判定模型。
+        intent = None
+        first_user = next((str(m.get("content") or "").strip()
+                           for m in (history or [])
+                           if isinstance(m, dict) and m.get("role") == "user"
+                           and str(m.get("content") or "").strip()), "") or (question or "")
+        if first_user:
+            intent, _why = detect_intent(first_user, cfg, child_for_prompt, agent, want_ask=False)
         messages = consult.build_messages(
             cfg, agent, child_for_prompt, question, slots, evidence, gate, kind, coverage,
-            history, ask_round, note=note, pending=pending)
+            history, ask_round, note=note, pending=pending, intent=intent)
         sys_len = sum(len(m.get("content") or "") for m in messages)
         LOG.info("[%s] C-01 问诊轮 | 第 %d/%d 轮 | 历史 %d 条 | 提示词 %d 字 | 片段 %d 条 | 待决冲突=%s",
                  rid, ask_round + 1, cc["max_rounds"], len(history), sys_len, len(evidence),
@@ -1069,6 +1079,8 @@ class Handler(BaseHTTPRequestHandler):
             def _detect(*args, **kwargs):
                 # 旧并行版在 future.result() 上兜异常；改串行后要在这里接住，
                 # 否则一次判定异常会把整次 prepare 打成 500。
+                # 2026-11-28 上移到 consult 分支之前（P2）：问诊流首轮也要判类型，
+                # 原位置在 consult return 之后，分支内调用会 NameError。
                 try:
                     return detect_intent(*args, **kwargs)
                 except Exception as exc:
@@ -1106,7 +1118,8 @@ class Handler(BaseHTTPRequestHandler):
 
             # ── 对话式问诊（ADR-0022 两官试点 → ADR-0045 题型分流）────────
             # 问诊官：跳过表单——问什么、何时收口由剧本在 chat 侧驱动；
-            # 类型判定已前置，进不进问诊由题型门（resolve_flow → F-04）定。
+            # 类型判定已前置，进不进问诊由题型门（resolve_flow → F-04）定；
+            # 进了问诊的题把类型注入剧本当走法提示（软分流，P2 2026-11-30）。
             # 档案口径（用户专项要求）：档案进上下文、档案已有的不反问、
             # 冲突先口头问「按哪个算」，裁决只进会话（对话永不写回档案）。
             # 请求级对话形态（ADR-0036）：auto/consult/direct，缺省与非法值按 auto。
@@ -1139,6 +1152,14 @@ class Handler(BaseHTTPRequestHandler):
                          rid, agent["name"], ask_round + 1, cc["max_rounds"],
                          "、".join(u["key"] for u in pend) or "-",
                          mode or "-", "ok" if consult.load_playbook(agent).strip() else "缺失")
+                # P2（2026-11-28）类型注入：首轮判一次类型（want_ask=False 只判类型，结果
+                # 进 INTENT_CACHE）；chat/报告侧按 messages 首条 user 取同一主诉吃缓存，
+                # 零额外调用。类型只作剧本分流提示——剧本自己有最终裁量权。
+                intent, intent_why = None, ""
+                if ask_round <= 0:
+                    intent, intent_why = _detect(question, cfg, child, agent, want_ask=False)
+                    LOG.info("[%s] T-00 类型（问诊首轮）| %s | %s", rid,
+                             (intent or {}).get("name", "未启用"), intent_why)
                 return self._json({
                     "agent": {"id": agent["id"], "name": agent["name"], "persona": agent["persona"]},
                     "trace": trace,
@@ -1575,11 +1596,18 @@ class Handler(BaseHTTPRequestHandler):
             if flow_code:
                 LOG.info("[%s] %s %s", rid, flow_code, flow_note)
             if flow == "consult" and data.get("messages"):
+                msgs = data.get("messages") or []
                 LOG.info("[%s] ─────── 生成报告（问诊版）| 专家=%s | 对话 %d 条 | 片段=%d 条",
-                         rid, agent["name"], len(data.get("messages") or []), len(evidence))
+                         rid, agent["name"], len(msgs), len(evidence))
+                # P2（2026-11-28）报告同带首轮主诉类型：与 chat 侧同一主诉，吃同一缓存
+                _fu = next((str(m.get("content") or "").strip()
+                            for m in msgs
+                            if isinstance(m, dict) and m.get("role") == "user"
+                            and str(m.get("content") or "").strip()), "") or (question or "")
+                _intent, _ = detect_intent(_fu, cfg, child, agent, want_ask=False)
                 report = build_report_consult(cfg, agent, child, question,
-                                              data.get("messages") or [], evidence, gate,
-                                              kind, slots=slots)
+                                              msgs, evidence, gate,
+                                              kind, slots=slots, intent=_intent)
                 report["disclaimer"] = DISCLAIMER_TEXT[kind]
                 report["watermark"] = cfg.get("app", {}).get("watermark", "")
                 report["generated_at"] = time.strftime("%Y-%m-%d %H:%M")

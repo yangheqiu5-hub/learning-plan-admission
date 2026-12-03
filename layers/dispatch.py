@@ -27,9 +27,21 @@ _GATE_ACTIONS = ("学习", "成绩", "复习", "预习", "练习", "刷题", "�
 # 纯学习语境（怎么学/怎么练/学习方法）不抢，避免「XX专业怎么学」被误转。
 _ENTITY_SCHOOL = re.compile(r"[\u4e00-\u9fa5]{2,8}(?:大学|学院|中学|小学|高级中学|职业技术学院)")
 _ENTITY_MAJOR = re.compile(r"[\u4e00-\u9fa5]{2,8}专业")
-_ENTITY_CUES = ("选考", "选科", "科目要求", "必选", "首选科目", "再选科目", "录取",
-                "分数线", "招生", "报考", "专业", "院校")
+# 2026-11-28 加「科目」：口语问「高中必须选什么科目」不带「要求」二字，原 cues 不中。
+# 已知窄缝误伤：「海淀实验小学有哪些科目」会被院校抢占接走——接受（学校+科目几乎必是
+# 招生咨询，且实体分支不给答案证据也能走模型兜底）。
+_ENTITY_CUES = ("选考", "选科", "科目", "科目要求", "必选", "首选科目", "再选科目",
+                "录取", "分数线", "招生", "报考", "专业", "院校")
 _ENTITY_LEARN_EXCLUDE = ("怎么学", "如何学", "学习方法", "怎么练", "如何提高")
+
+# 裸专业词表（2026-11-28 P1）：「想学临床医学，高中必须选什么科目」这类题三道规则全绕过——
+# 「临床医学」不带「专业」后缀 _ENTITY_MAJOR 不中；口语「什么科目」原 cues 不含；词根零
+# 命中后模型把整题判成 learning（R-01 2026-11-27 实测）。补一条：命中本表的裸名视同点名
+# 专业。来源不拍脑袋：data/occupation/职业大典.jsonl 高频命中的具体专业名（计算机 85 次，
+# 法学/电气工程 3 次，心理学/口腔医学 2 次，临床医学/会计学/软件工程 1 次）；major_map.json
+# 只到「类」（临床医学类），不够口语。只收无歧义整词，必须再带选考/招生口径才触发。
+_HOT_MAJORS = ("临床医学", "口腔医学", "计算机", "软件工程", "电气工程",
+               "法学", "心理学", "会计学")
 
 def route_agent(question, cfg, prev_agent=None, ask_round=0):
     agents = load_experts(cfg=cfg)
@@ -64,12 +76,15 @@ def route_agent(question, cfg, prev_agent=None, ask_round=0):
     #    「计算」被 learning 抢走。只在带选考/招生口径时触发，纯学习语境让路。
     m_school = _ENTITY_SCHOOL.search(question)
     m_major = _ENTITY_MAJOR.search(question)
-    if (m_school or m_major) and any(c in question for c in _ENTITY_CUES) \
+    # 裸专业名与「××专业」并列判定（P1）：命中即视同点名实体，后两道闸门（cues/让路）不变。
+    hot = next((w for w in _HOT_MAJORS if w in question), None)
+    ent = m_school or m_major or hot
+    if ent and any(c in question for c in _ENTITY_CUES) \
             and not any(w in question for w in _ENTITY_LEARN_EXCLUDE):
         adm = next((a for a in agents if a["id"] == "admission"), None)
         if adm:
-            ent = (m_school or m_major).group(0)
-            return adm, "rule", "点名院校/专业「%s」→ 选考/招生口径" % ent
+            name = ent.group(0) if hasattr(ent, "group") else ent
+            return adm, "rule", "点名院校/专业「%s」→ 选考/招生口径" % name
     best_agent, best_kw, best_len = None, None, 0
     for a in agents:
         for kw in a.get("keywords", []):
@@ -90,7 +105,8 @@ def route_agent(question, cfg, prev_agent=None, ask_round=0):
                         "你是意图分类器。只输出 JSON，不要解释。可选值见列表，无法归类输出 general。\n"
                         # 「等级考赋分怎么算」原来被判给 learning：模型看到「怎么算」就往学习方法上靠。
                         # 判据得是「问规则还是问方法」，不是句式。
-                        "边界：问制度、规则、计分、资格、时间节点 → admission；"
+                        "边界：问制度、规则、计分、资格、时间节点、选科要求"
+                        "（某专业要选哪些科目）→ admission；"
                         "问怎么学、怎么练、怎么提分、习惯与方法 → learning。"
                     ),
                 },
