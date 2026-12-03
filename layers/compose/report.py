@@ -167,11 +167,13 @@ def report_cfg(cfg):
 
 
 def plan_report(cfg, agent, child, question, messages, report_round=0, slots=None):
-    """报告盘点（ADR-0045）：整场对话 → 主题 + 九板块缺口 + 补问，一次模型调用。
+    """报告盘点（ADR-0045）：整场对话 → 主题 + 九板块覆盖 + 硬缺口补问，一次模型调用。
 
     条数纪律由代码硬卡（结构由代码数，不信提示词）：一轮最多 ask_per_round 条、
     总共最多 ask_rounds 轮（到顶不再出补问）；主题判不出按主话题兜底。
     输出失败不挡生成：asks 给空数组，缺的板块由报告侧缺板明示兜底。
+    返回 covered/empty 供前端弹「要不要补齐」：纯知识题往往只有 1—2 块有信息，
+    一次问 6 条会变成盘问，把决定权交给家长。
     """
     rc = report_cfg(cfg)
     from layers.compose.prompt import profile_facts
@@ -181,17 +183,19 @@ def plan_report(cfg, agent, child, question, messages, report_round=0, slots=Non
         if isinstance(m, dict) and m.get("role") in ("user", "assistant")
         and str(m.get("content") or "").strip())
     topic = (question or "").strip()
-    asks = []
+    asks, covered, empty = [], [], []
     if llm_ready(cfg) and report_round < rc["ask_rounds"] and transcript:
         sys_p = ("你是学业规划的报告盘点官。下面给你一场家长咨询的完整对话记录，"
                  "要为它生成九板块规划报告，先盘点：这场对话的主题是什么、九个板块里"
-                 "哪些信息是硬缺口。\n\n九个板块：%s。\n\n【盘点纪律】\n"
+                 "哪些已经有信息、哪些完全空着、哪些是硬缺口。\n\n九个板块：%s。\n\n【盘点纪律】\n"
+                 "- covered=对话或档案里已经有信息的板块名；empty=完全没信息的板块名；\n"
                  "- 只把「不补就写不出这一板块」的缺口当缺口：对话里说过的、档案里有的，一律不算；\n"
                  "- 每条缺口给一个家长能直接答的短问题，并给推荐答案（家长说「按推荐」即可）；\n"
                  "- 没有硬缺口就给空数组，不凑数；\n"
                  "- 主题一句话，概括这场对话主要围绕什么。\n\n"
                  "只输出 JSON，不要 markdown 代码块："
-                 "{\"topic\":\"\",\"asks\":[{\"label\":\"\",\"why\":\"缺哪块写不出\",\"rec\":\"\"}]}。"
+                 "{\"topic\":\"\",\"covered\":[],\"empty\":[],"
+                 "\"asks\":[{\"label\":\"\",\"why\":\"缺哪块写不出\",\"rec\":\"\"}]}。"
                  % "、".join("%s%s" % (cn, nm) for cn, nm in
                              zip("一二三四五六七八九", REPORT_BLOCKS)))
         usr_p = ("【孩子档案】\n%s\n\n已知信息：%s\n\n===== 对话记录 =====\n%s"
@@ -205,6 +209,13 @@ def plan_report(cfg, agent, child, question, messages, report_round=0, slots=Non
             if m:
                 data = json.loads(m.group(0))
                 topic = str(data.get("topic") or "").strip()[:40] or topic
+                # 板块名只认九板块里的合法名（模型偶尔改写名字，别把脏数据带到前端）
+                valid = set(REPORT_BLOCKS)
+                covered = [str(x).strip() for x in (data.get("covered") or []) if str(x).strip() in valid]
+                empty = [str(x).strip() for x in (data.get("empty") or []) if str(x).strip() in valid]
+                # 既没说覆盖也没说空 → 按空处理（宁可多报缺口，不漏）
+                known = set(covered) | set(empty)
+                empty += [nm for nm in REPORT_BLOCKS if nm not in known]
                 raw = data.get("asks") or []
                 for a in raw:
                     if not isinstance(a, dict):
@@ -219,7 +230,8 @@ def plan_report(cfg, agent, child, question, messages, report_round=0, slots=Non
                         break
         except Exception as exc:
             sys.stderr.write("[report] 报告盘点失败：%s\n" % exc)
-    return {"topic": topic, "asks": asks, "round": report_round + 1}
+    return {"topic": topic, "asks": asks, "round": report_round + 1,
+            "covered": covered, "empty": empty}
 
 
 def build_report_direct(cfg, agent, child, question, messages, evidence, gate, kind,

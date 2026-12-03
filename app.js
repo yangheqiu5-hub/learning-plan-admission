@@ -1788,8 +1788,10 @@ let readerRepId = null;   // 预览层当前展示的是哪一份，删它时要
 // 报告链（ADR-0045）：点「生成规划报告」→ 先盘点（定主题 + 九板块缺口 + 补问，
 // 一轮 ≤3 条、总 ≤2 轮由后端硬卡）→ 家长回答或跳过 → 按主题重检索 → 九板块报告，
 // 会话内覆盖式重生成。
-// 2026-12-03 修正：报告入口由「用户决定」（原始需求）——问诊中途也能点，走盘点补问；
-// 只有问诊已收口（模型问够了）才直连生成，因为那时信息已够、再盘点只是白花一次调用。
+// 2026-12-03 修正：报告入口由「用户决定」（原始需求）——随时可点。
+// 分流口径（避免与深度问诊重复）：**问诊会话一律不盘点补问**——剧本本身就在为报告
+// 攒信息，再弹一套补问等于把孩子问两遍（实测盘点问题与问诊追问高度重合）；
+// 缺的板块由报告缺板明示兜底。补问只属于直答会话（一问一答，没人问过缺口）。
 async function makeReport(m) {
   if (!S.online) { toast('未连接本地服务'); return; }
   if (S.reporting) { toast('报告正在生成，请稍候'); return; }
@@ -1797,13 +1799,15 @@ async function makeReport(m) {
   S.reporting = true;
   updateReportRowVisibility();
   try {
-    // 问诊已收口（ADR-0022）：对话问够了，直接生成、不再盘点补问；
-    // 老会话没带 flow 字段但带 consult 的，同样按问诊版兼容（老会话无收口标记也直连，
-    // 因为老会话的按钮本来就只在收口后出现）
     const conv0 = curConv();
-    const closed = !!m.consultClosed || !!(conv0 && conv0.consult && conv0.consult.closed);
-    const legacyConsult = !m.flow && !!m.consult;
-    if ((m.flow === 'consult' && closed) || legacyConsult) { await genReport(m, '', true); return; }
+    const isConsult = m.flow === 'consult' || (!m.flow && !!m.consult);
+    if (isConsult) {
+      const closed = !!m.consultClosed || !!(conv0 && conv0.consult && conv0.consult.closed);
+      // 未收口就说清楚：按目前聊到的整理，未覆盖的板块报告里会明示
+      if (!closed) toast('问诊还没问完，先按目前聊到的整理；缺的板块报告里会注明');
+      await genReport(m, '', true);
+      return;
+    }
     const conv = conv0;
     const p = await api('/api/report/prepare', {
       qid: m.qid || '', question: m.question || '', agent_id: (m.agent && m.agent.id) || 'general',
@@ -1811,6 +1815,12 @@ async function makeReport(m) {
       report_round: 0,
     });
     if (p && p.asks && p.asks.length) {
+      // 缺口多时先问家长「要不要补齐」——纯知识题往往八块全空，直接连问 6 条
+      // 会变成盘问。决定权在家长：补齐→逐轮补问；不补→直接出报告、缺板明示。
+      const empty = (p.empty || []).length;
+      const covered = (p.covered || []).length;
+      const wantFill = askFillConfirm(covered, empty);
+      if (!wantFill) { await genReport(m, (p && p.topic) || '', true); return; }
       if (conv) { conv.report = { round: p.round || 1, pending: true, topic: p.topic || '', srcId: m.id }; persistSession(); }
       showReportAsks(p);
       return;
@@ -1822,6 +1832,20 @@ async function makeReport(m) {
     S.reporting = false;
     updateReportRowVisibility();
   }
+}
+
+// 补齐确认（2026-12-03 用户拍板）：盘点发现缺口时，先问家长要不要补齐，
+// 而不是直接连问。纯知识题（如「中考体育多少分」）九板块常空七八块，
+// 直接追问会变成盘问；家长选「直接生成」就留空/明示，控制权在家长。
+function askFillConfirm(covered, empty) {
+  if (empty <= 0) return true;               // 没有缺口，直接生成
+  const head = covered > 0
+    ? '这场对话已经能写进九板块里的 ' + covered + ' 块，还有 ' + empty + ' 块没有信息。'
+    : '这场对话还没覆盖九板块里的任何一块（共 ' + empty + ' 块缺信息）。';
+  return confirm(head + '\n\n'
+    + '选「确定」：我再问 1—2 轮帮你补齐（每轮最多 3 个问题，都带推荐答案，可以跳过），'
+    + '补齐后出一份完整报告。\n\n'
+    + '选「取消」：直接生成，没聊到的板块会写明「本次对话未涉及」。');
 }
 
 // 补问气泡：正文列出问题与推荐答案，家长直接回复即可；「跳过」走消息上的按钮
