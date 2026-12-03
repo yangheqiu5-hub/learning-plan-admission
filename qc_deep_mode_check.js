@@ -77,7 +77,7 @@ sandbox.globalThis = sandbox;
 
 /* 把脚本内的 const 符号挂出来供测试体引用（同 qc_profile_check.js 的做法） */
 const EXPOSE = '\n;globalThis.__t = { S, LS, deepFlow, applyHealth, bindDeepMode, aiEl, '
-  + 'curConv, newConv, save, load, md2html, switchTab, updateDeepRowVisibility };\n';
+  + 'curConv, newConv, save, load, md2html, switchTab, updateDeepRowVisibility, updateReportRowVisibility, reportTarget, reportRowState, bindReportBtn };\n';
 
 vm.createContext(sandbox);
 process.on('unhandledRejection', () => {});
@@ -144,6 +144,42 @@ ok('consult 未收口不显示报告按钮', mk({ flow: 'consult' }).indexOf('�
 ok('consult 收口条显示报告按钮', mk({ flow: 'consult', consultClosed: true }).indexOf('生成规划报告') >= 0);
 ok('老会话无 flow 有 consult → 显示', mk({ consult: { round: 1, max_rounds: 12 } }).indexOf('生成规划报告') >= 0);
 ok('报告补问气泡显示跳过按钮', mk({ reportAsk: true }).indexOf('跳过提问，直接生成报告') >= 0);
+
+/* 9. 输入栏上方常驻报告入口（ADR-0045）：空会话隐藏；有回答后「由用户决定」——
+      问诊中途也可点（走盘点补问），只有流式/生成中/补问等待这种技术态才禁用 */
+const aiMsg = (extra) => Object.assign({
+  id: 'a1', role: 'ai', agent: { id: 'learning', name: '学习指导师' },
+  text: '一条回答', done: true, failed: false, streaming: false,
+}, extra);
+T.newConv();
+T.S.msgs = [];
+T.updateReportRowVisibility();
+ok('空会话：入口隐藏', q('#reportRow').classList.contains('hidden'));
+T.S.msgs = [aiMsg({ flow: 'direct' })];
+T.updateReportRowVisibility();
+ok('direct 会话聊完：入口出现且可点',
+  !q('#reportRow').classList.contains('hidden') && q('#reportBtn').disabled === false);
+T.S.msgs = [aiMsg({ flow: 'consult', consultClosed: false })];
+const cv0 = T.curConv(); if (cv0) cv0.consult = { round: 2, closed: false };
+T.updateReportRowVisibility();
+ok('问诊未收口：入口仍可点（用户决定，不因未收口拦）',
+  !q('#reportRow').classList.contains('hidden') && q('#reportBtn').disabled === false);
+if (cv0) cv0.consult.closed = true;
+T.updateReportRowVisibility();
+ok('问诊收口后：入口可点',
+  !q('#reportRow').classList.contains('hidden') && q('#reportBtn').disabled === false);
+T.S.reporting = true;
+T.updateReportRowVisibility();
+T.S.streaming = true;
+T.updateReportRowVisibility();
+ok('流式中：入口禁用并说明',
+  q('#reportBtn').disabled === true && q('#reportHint').textContent.indexOf('生成完后') >= 0);
+T.S.streaming = false;
+T.S.reporting = true;
+T.updateReportRowVisibility();
+ok('生成中：入口禁用并说明',
+  q('#reportBtn').disabled === true && q('#reportHint').textContent.indexOf('正在生成') >= 0);
+T.S.reporting = false;
 
 /* ---------------- 输出 ---------------- */
 setTimeout(() => {

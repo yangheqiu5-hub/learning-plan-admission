@@ -242,6 +242,11 @@ a.ref:hover{background:var(--brand);color:#fff}
 .deep-switch{display:inline-flex;gap:6px;align-items:center;font-size:13px;color:var(--ink);cursor:pointer;user-select:none;flex:none}
 .deep-switch input{accent-color:var(--brand);width:15px;height:15px;margin:0}
 .deep-hint{font-size:12px;color:#93a1af;line-height:1.35}
+/* 报告入口（ADR-0045）：与深度开关同一行样式，按钮用品牌色描边，不抢发送键的主位 */
+.report-btn{flex:none;font:inherit;font-size:12.5px;padding:5px 12px;border-radius:999px;
+  border:1px solid var(--brand);background:#fff;color:var(--brand);cursor:pointer;line-height:1.4}
+.report-btn:hover{background:var(--brand);color:#fff}
+.report-btn:disabled{opacity:.55;cursor:default;background:#fff;color:var(--brand)}
 /* ---------- 卡片/表单 ---------- */
 .sec{padding:16px 14px 0}
 .sec h3{font-size:12.5px;font-weight:500;color:var(--hint);margin:0 0 8px;letter-spacing:.04em}
@@ -555,6 +560,13 @@ a.ref:hover{background:var(--brand);color:#fff}
   <div class="deep-row hidden" id="deepRow">
     <label class="deep-switch"><input type="checkbox" id="deepMode"><span>深度问诊</span></label>
     <span class="deep-hint">先问 3—5 个问题再给结论和九板块报告（多 3—5 轮）</span>
+  </div>
+
+  <!-- 报告入口（ADR-0045）：输入栏上方常驻，由 app.js 按会话状态切换「可点/禁用+说明」。
+       空会话整行隐藏；问诊未收口、生成中、补问等待中显示但禁用并给原因。 -->
+  <div class="deep-row hidden" id="reportRow">
+    <button type="button" class="report-btn" id="reportBtn">生成规划报告</button>
+    <span class="deep-hint" id="reportHint">把这场的问答整理成九板块规划报告</span>
   </div>
 
   <div class="composer" id="composer">

@@ -26,6 +26,7 @@ const S = {
   tab: 'chat',        // 当前视图（deep-row 只在聊天页显示）
   deepMode: false,    // 深度问诊开关（ADR-0036）：按整场对话生效，localStorage 记忆
   deepAllowed: true,  // 急停（app.deep_mode=false）时置 false：入口隐藏、一律按 auto
+  reporting: false,   // 报告生成/盘点中（ADR-0045）：入口按钮隐藏，防重复触发
 };
 
 const AGENT_COLOR = {
@@ -215,6 +216,59 @@ function updateDeepRowVisibility() {
   if (box) box.checked = S.deepAllowed !== false && S.deepMode;
 }
 
+/* 报告入口（ADR-0045）：输入栏上方常驻按钮，报告对象 = 本会话最后一条可报告的 AI 回答。
+   口径（2026-12-03 按原始需求修正）：「是否生成报告**由用户决定**」——只要有回答就可点，
+   不因问诊是否收口而拦。问诊中途点 → 走盘点补问（缺什么问什么）→ 生成；
+   问诊已收口 → 直连生成（已问够，不再盘点）。
+   只在这三种「技术上点不了」的状态禁用并说明原因：
+   - 流式中 / 报告生成中 / 补问等待中 */
+function reportTarget() {
+  // S.msgs 是当前会话的实时数组（curConv().msgs 与它同引用；新会话未挂载时以 S.msgs 为准）
+  const msgs = S.msgs && S.msgs.length ? S.msgs : ((curConv() || {}).msgs || []);
+  for (let i = msgs.length - 1; i >= 0; i--) {
+    const m = msgs[i];
+    if (m.role === 'ai' && m.done && !m.failed && !m.streaming
+        && m.text && m.agent && !m.reportAsk) return m;
+  }
+  return null;
+}
+
+// 返回 {show, enabled, hint}：显隐与状态由调用方渲染，避免逻辑散在 DOM 操作里
+function reportRowState() {
+  const conv = curConv();
+  const target = reportTarget();
+  if (S.tab !== 'chat' || !target) return { show: false, enabled: false, hint: '' };
+  if (S.streaming) return { show: true, enabled: false, hint: '回答生成完后可生成报告' };
+  if (S.reporting) return { show: true, enabled: false, hint: '报告正在生成…' };
+  if (conv && conv.report && conv.report.pending)
+    return { show: true, enabled: false, hint: '回答完报告补问后即可生成' };
+  // 问诊中途也可点：盘点会问出九板块还缺什么，答完或跳过就出报告
+  return { show: true, enabled: true, hint: '把这场的问答整理成九板块规划报告' };
+}
+
+function updateReportRowVisibility() {
+  const row = $('#reportRow');
+  if (!row) return;
+  const st = reportRowState();
+  row.classList.toggle('hidden', !st.show);
+  const btn = $('#reportBtn');
+  const hint = $('#reportHint');
+  if (btn) btn.disabled = !st.enabled;
+  if (hint) hint.textContent = st.hint;
+}
+
+function bindReportBtn() {
+  const b = $('#reportBtn');
+  if (!b) return;
+  b.onclick = () => {
+    const st = reportRowState();
+    if (!st.enabled) { if (st.hint) toast(st.hint); return; }
+    const m = reportTarget();
+    if (!m) { toast('先问一个问题，再生成报告'); return; }
+    makeReport(m);
+  };
+}
+
 /* 开关按整场对话生效：已经聊过就提示重开新对话，避免上下文与报告归属混乱 */
 function bindDeepMode() {
   const box = $('#deepMode');
@@ -295,10 +349,12 @@ async function boot() {
 
   await connect(true);
   bindDeepMode();
+  bindReportBtn();
 
   renderKidChip();
   renderPresets();
   renderMsgs();
+  updateReportRowVisibility();
   renderProfile();
   renderReports();
   updatePlaceholder();
@@ -547,6 +603,7 @@ function switchTab(name) {
   $$('main.view').forEach(v => v.classList.toggle('active', v.id === 'view-' + name));
   $('#composer').style.display = name === 'chat' ? 'flex' : 'none';
   updateDeepRowVisibility();
+  updateReportRowVisibility();
   if (name === 'profile') renderProfile();
   if (name === 'report') renderReports();
   if (name === 'career') renderCareer();
@@ -654,6 +711,7 @@ function switchConv(id) {
   S.msgs = curConv().msgs;
   saveConv();
   renderMsgs();
+  updateReportRowVisibility();
 }
 
 function renderConvList() {
@@ -1291,6 +1349,7 @@ async function runTurn(m, question, extra, keepText, skipForm, touched, retry) {
             const cv = curConv();
             if (cv && cv.consult) { cv.consult.closed = true; }
             persistSession();
+            updateReportRowVisibility();
           }
         }
       }
@@ -1307,6 +1366,7 @@ async function runTurn(m, question, extra, keepText, skipForm, touched, retry) {
   setBusy(false);
   patchAi(m);
   persistSession();
+  updateReportRowVisibility();
   // 条件类问题：标准已经答完，接着弹核对表；核对完提交后进缺口分析
   if (m.postForm && !m._postShown) {
     m._postShown = true;
@@ -1725,18 +1785,26 @@ function collectProfile() {
 /* ---------------- 报告 ---------------- */
 let readerRepId = null;   // 预览层当前展示的是哪一份，删它时要能顺手关掉
 
-// 报告链（ADR-0045）：direct 会话点「生成规划报告」→ 先盘点（定主题 + 九板块缺口 + 补问，
+// 报告链（ADR-0045）：点「生成规划报告」→ 先盘点（定主题 + 九板块缺口 + 补问，
 // 一轮 ≤3 条、总 ≤2 轮由后端硬卡）→ 家长回答或跳过 → 按主题重检索 → 九板块报告，
-// 会话内覆盖式重生成；问诊流收口的报告不盘点不重检索（问诊轮本来就在为报告攒信息）。
+// 会话内覆盖式重生成。
+// 2026-12-03 修正：报告入口由「用户决定」（原始需求）——问诊中途也能点，走盘点补问；
+// 只有问诊已收口（模型问够了）才直连生成，因为那时信息已够、再盘点只是白花一次调用。
 async function makeReport(m) {
   if (!S.online) { toast('未连接本地服务'); return; }
   if (S.reporting) { toast('报告正在生成，请稍候'); return; }
-  // 问诊收口的报告（ADR-0022）：对话已问够，直接生成；
-  // 老会话没带 flow 字段但带 consult 的，按问诊版兼容
-  if (m.flow === 'consult' || (!m.flow && m.consult)) { await genReport(m, ''); return; }
-  const conv = curConv();
+  // 入口统一在 S.reporting 里加锁，防止补问/生成两次点击并发起两轮
+  S.reporting = true;
+  updateReportRowVisibility();
   try {
-    S.reporting = true;
+    // 问诊已收口（ADR-0022）：对话问够了，直接生成、不再盘点补问；
+    // 老会话没带 flow 字段但带 consult 的，同样按问诊版兼容（老会话无收口标记也直连，
+    // 因为老会话的按钮本来就只在收口后出现）
+    const conv0 = curConv();
+    const closed = !!m.consultClosed || !!(conv0 && conv0.consult && conv0.consult.closed);
+    const legacyConsult = !m.flow && !!m.consult;
+    if ((m.flow === 'consult' && closed) || legacyConsult) { await genReport(m, '', true); return; }
+    const conv = conv0;
     const p = await api('/api/report/prepare', {
       qid: m.qid || '', question: m.question || '', agent_id: (m.agent && m.agent.id) || 'general',
       slots: m.slots || {}, profile: S.profile, messages: consultMessages(),
@@ -1747,11 +1815,12 @@ async function makeReport(m) {
       showReportAsks(p);
       return;
     }
-    await genReport(m, (p && p.topic) || '');
+    await genReport(m, (p && p.topic) || '', true);
   } catch (e) {
     toast('报告生成失败：' + e.message);
   } finally {
     S.reporting = false;
+    updateReportRowVisibility();
   }
 }
 
@@ -1769,6 +1838,7 @@ function showReportAsks(p) {
   m.streaming = false; m.done = true;
   renderMsgs();
   persistSession();
+  updateReportRowVisibility();
 }
 
 // 家长答完补问：用户消息已入历史（send 拦截），这里带新历史进第二轮盘点；
@@ -1793,11 +1863,12 @@ async function reportAnswer() {
     }
     conv.report.pending = false;
     persistSession();
-    await genReport(src, (p && p.topic) || conv.report.topic || '');
+    await genReport(src, (p && p.topic) || conv.report.topic || '', true);
   } catch (e) {
     toast('报告生成失败：' + e.message);
   } finally {
     S.reporting = false;
+    updateReportRowVisibility();
   }
 }
 
@@ -1805,20 +1876,30 @@ async function reportAnswer() {
 async function skipReportAsks() {
   const conv = curConv();
   if (!conv || !conv.report || !conv.report.pending) return;
+  if (S.reporting) { toast('报告正在生成，请稍候'); return; }
   const src = S.msgs.find(x => x.id === conv.report.srcId) || {};
   conv.report.pending = false;
   persistSession();
-  await genReport(src, conv.report.topic || '');
+  updateReportRowVisibility();
+  S.reporting = true;
+  try {
+    await genReport(src, conv.report.topic || '', true);
+  } finally {
+    S.reporting = false;
+    updateReportRowVisibility();
+  }
 }
 
 // 报告生成本体（问诊版 ADR-0022 与直答版 ADR-0045 共用入口）：
 // convId 记会话归属——同会话重生成覆盖旧报告，不做版本历史
-async function genReport(m, topic) {
+// locked=true 表示调用方已持有 S.reporting 锁（makeReport 入口），这里不再重复加锁
+async function genReport(m, topic, locked) {
   if (!S.online) { toast('未连接本地服务'); return; }
-  if (S.reporting) { toast('报告正在生成，请稍候'); return; }
+  if (!locked && S.reporting) { toast('报告正在生成，请稍候'); return; }
   toast('正在按九板块整理报告，稍等片刻…');
+  const hold = !locked;          // 只有自己加的锁才由自己释放
   try {
-    S.reporting = true;
+    if (hold) S.reporting = true;
     const r = await api('/api/report', {
       // agent_id 必须带：后端缺省走 general，报告会按“通用专家”而不是当前专家生成（server.py /api/report）
       qid: m.qid || '', flow: m.flow || deepFlow(), question: m.question, agent_id: (m.agent && m.agent.id) || 'general', slots: m.slots || {},
@@ -1843,7 +1924,7 @@ async function genReport(m, topic) {
   } catch (e) {
     toast('报告生成失败：' + e.message);
   } finally {
-    S.reporting = false;
+    if (hold) { S.reporting = false; updateReportRowVisibility(); }
   }
 }
 
