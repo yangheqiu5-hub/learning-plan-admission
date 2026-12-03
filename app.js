@@ -1799,16 +1799,10 @@ async function makeReport(m) {
   S.reporting = true;
   updateReportRowVisibility();
   try {
-    const conv0 = curConv();
-    const isConsult = m.flow === 'consult' || (!m.flow && !!m.consult);
-    if (isConsult) {
-      const closed = !!m.consultClosed || !!(conv0 && conv0.consult && conv0.consult.closed);
-      // 未收口就说清楚：按目前聊到的整理，未覆盖的板块报告里会明示
-      if (!closed) toast('问诊还没问完，先按目前聊到的整理；缺的板块报告里会注明');
-      await genReport(m, '', true);
-      return;
-    }
-    const conv = conv0;
+    // 统一口径（2026-12-03 修正）：不管直答还是问诊，点报告都先盘点——
+    // 问诊中途点也不例外（问诊还没问完，缺口一定在，正好让家长决定补不补）。
+    // 盘点 prompt 已规定「对话里说过的、档案里有的，一律不算」，不会把问诊问过的再问一遍。
+    const conv = curConv();
     const p = await api('/api/report/prepare', {
       qid: m.qid || '', question: m.question || '', agent_id: (m.agent && m.agent.id) || 'general',
       slots: m.slots || {}, profile: S.profile, messages: consultMessages(),
