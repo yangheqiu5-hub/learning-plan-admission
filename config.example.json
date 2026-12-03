@@ -6,6 +6,7 @@
     "port": 8777,
     "watermark": "启程 · 内部体验版 · 请勿外传",
     "deep_mode": true,
+    "open_ui": true,
     "host": "127.0.0.1",
     "share_pin": "",
     "trusted_proxy_header": ""
