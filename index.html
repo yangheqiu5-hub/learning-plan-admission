@@ -236,7 +236,7 @@ a.ref:hover{background:var(--brand);color:#fff}
 .send:disabled{background:#c3d2de;cursor:not-allowed}
 .send.stop{background:var(--red);color:#fff}
 .send.stop:hover{opacity:.92}
-/* 深度问诊开关（ADR-0036）：关闭=auto，打开=强制问诊；急停时整行隐藏 */
+/* DEEP 开关（ADR-0036）：关闭=auto，打开=强制问诊；急停时整行隐藏 */
 .deep-row{flex:none;display:flex;gap:10px;align-items:center;padding:8px 14px 0;background:var(--card);border-top:1px solid var(--line)}
 .deep-row.hidden{display:none}
 .deep-switch{display:inline-flex;gap:6px;align-items:center;font-size:13px;color:var(--ink);cursor:pointer;user-select:none;flex:none}
@@ -555,11 +555,11 @@ a.ref:hover{background:var(--brand);color:#fff}
     <button id="nudgeBarGo" type="button">去完善 →</button>
   </div>
 
-  <!-- 深度问诊开关（ADR-0036）：关闭=按专家现状（auto），打开=强制问诊（consult）。
+  <!-- DEEP 开关（ADR-0036）：关闭=按专家现状（auto），打开=强制问诊（consult）。
        按整场对话生效；急停（app.deep_mode=false）时整行隐藏。 -->
   <div class="deep-row hidden" id="deepRow">
-    <label class="deep-switch"><input type="checkbox" id="deepMode"><span>深度问诊</span></label>
-    <span class="deep-hint">先问 3—5 个问题再给结论和九板块报告（多 3—5 轮）</span>
+    <label class="deep-switch"><input type="checkbox" id="deepMode"><span>DEEP</span></label>
+    <span class="deep-hint">先通过多轮对话收集信息，然后再给出详细报告</span>
   </div>
 
   <!-- 报告入口（ADR-0045）：输入栏上方常驻，由 app.js 按会话状态切换「可点/禁用+说明」。

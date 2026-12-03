@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-/* 深度问诊开关 · 前端桩检查（零依赖，node qc_deep_mode_check.js）
+/* DEEP 开关 · 前端桩检查（零依赖，node qc_deep_mode_check.js）
  *
  * 覆盖 ADR-0036 前端面：开关渲染与急停隐藏、localStorage 记忆、
  * deepFlow() 三态取值、中途切换 confirm/重开新对话、报告按钮按 flow 显隐。

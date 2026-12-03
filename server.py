@@ -14,6 +14,7 @@
 import ipaddress
 import json
 import os
+import subprocess
 import re
 import socket
 import sys
@@ -22,6 +23,7 @@ import threading
 import webbrowser
 import urllib.error
 import urllib.request
+import uuid
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 
 import qclog
@@ -257,7 +259,7 @@ class Handler(BaseHTTPRequestHandler):
             raise
 
     # --- 轻账号闸门（lan-share 02）
-    AUTH_EXEMPT = ("/api/health", "/api/auth/login")
+    AUTH_EXEMPT = ("/api/health", "/api/auth/login", "/api/ui/ping")
 
     def _check_auth(self, path, cfg):
         """share_pin 配置了才启用：豁免口之外的 /api/* 一律要令牌（X-QC-Token 头）。
@@ -334,8 +336,16 @@ class Handler(BaseHTTPRequestHandler):
         if not self._check_auth(path, cfg):
             return
         if path == "/api/health":
+            # 页面轮询带 ?ui=1（前端 connect/重连用），据此记心跳：
+            # 重启后新进程凭这个心跳判断「那一页还开着」，只让页面刷新、不再弹新窗口。
+            # 看门狗 / share_info / 验收脚本打的是裸 /api/health，不记心跳；
+            # 且只认本机来源——窗口是弹在这台机器上的，同事内网页面开着不算。
+            if "ui=1" in self.path and self._local_admin(cfg):
+                _touch_ui_beat()
             return self._json({
                 "ok": True,
+                # 进程身份：前端发现变了就原地刷新（服务重启过的唯一可靠信号）
+                "boot_id": BOOT_ID,
                 "llm": {
                     "enabled": bool(cfg["llm"].get("enabled")),
                     "ready": llm_ready(cfg),
@@ -357,6 +367,12 @@ class Handler(BaseHTTPRequestHandler):
                 "local": self._local_admin(cfg),
                 "mode": "real" if (llm_ready(cfg) or cfg["rag"].get("enabled")) else "mock",
             })
+        if path == "/api/ui/ping":
+            # 页面轮询的轻量口（服务重启后自己刷新用）：只回进程身份，不碰桥接。
+            # 不能用 /api/health 干这活——它要探桥接（未起时固定 2 秒），4 秒一拍太重。
+            if self._local_admin(cfg):
+                _touch_ui_beat()
+            return self._json({"ok": True, "boot_id": BOOT_ID})
         if path == "/api/profile":
             # 账号模式下档案跟账号走（lan-share 02）：每人一个服务器槽，治共享单槽互相覆盖。
             if self.qc_phone:
@@ -554,8 +570,10 @@ class Handler(BaseHTTPRequestHandler):
                 # 这里只做「已经发生的输出」的兜底标注，不改原文、不阻断。
                 _n = refcheck.number_check(text, evidence)
                 if _n["untraceable"] or len(text) > 300:
-                    _msg = ("\n\n> **资料提示**：这一轮没有检索到可用资料，上文涉及的具体政策条文、"
-                            "数字与文号没有依据，请以官方公布为准。\n")
+                    # 文案与 G-14 统一（用户口径 2026-12-03）：只声明「AI 检索生成 +
+                    # 政策以官方为准」，不把「这轮没检索到」这种内部核对细节铺给家长
+                    _msg = ("\n\n> **说明**：本次答案由 AI 检索资料生成，"
+                            "涉及相关政策的判断请以当年官方公布为准。\n")
                     out.append(_msg)
                     self._sse_send({"t": _msg})
                     LOG.warning("[%s] E-13 零证据成段 | %d字 | 查不到出处的数字 %d 处",
@@ -1444,8 +1462,8 @@ class Handler(BaseHTTPRequestHandler):
                                               slots, evidence, coverage, gate, kind, note, t_gen)
                 except ConsultFallback as exc:
                     # F-02：开口前失败 → 落标准流重答，回答开头说明一句
-                    LOG.warning("[%s] F-02 深度问诊回退标准流：%s", rid, exc)
-                    fallback_note = "深度问诊暂时不可用，先给您直接回答"
+                    LOG.warning("[%s] F-02 DEEP 回退标准流：%s", rid, exc)
+                    fallback_note = "DEEP 暂时不可用，先给您直接回答"
                     note = ((note + "；") if note else "") + fallback_note + \
                         "；第一句必须写明这句说明，再按本题正常回答。"
             first_at = [None]
@@ -1695,6 +1713,174 @@ def _port_busy(port):
         s.close()
 
 
+# 本次进程的身份：前端每 4 秒读 /api/ui/ping，看到 boot_id 变了就知道服务重启过，
+# 于是自己原地刷新（不新开窗口）。见 _page_already_open。
+BOOT_ID = uuid.uuid4().hex
+# 心跳窗口：页面 4 秒一拍，但切到后台标签后浏览器会把定时器节流（可能一分钟才一拍），
+# 所以窗口放到 120 秒——只要近两分钟内有页面心跳，就按「页面大概率还开着」处理。
+# 宁可偶尔不弹（console 里有地址，手动开即可），也不攒重复窗口。
+UI_BEAT_WINDOW = 120.0
+_UI_BEAT = os.path.join(DATA, ".ui_heartbeat")
+_UI_BEAT_WRITE = {"t": 0.0}
+
+
+def _read_ui_beat():
+    """网页最后一次来 /api/ui/ping 的时刻；文件没有/读坏了都算 0（=没有页面）。"""
+    try:
+        with open(_UI_BEAT, "r", encoding="utf-8") as f:
+            return float(f.read().strip() or 0)
+    except (OSError, ValueError):
+        return 0.0
+
+
+def _touch_ui_beat():
+    """页面在轮询 /api/ui/ping，这就是「有一页开着」的心跳。
+
+    必须落文件：判断发生在重启后的新进程里，进程内的变量都丢了。
+    多个标签/多页同时轮询时按 1 秒合并，免得每 4 秒都写盘。
+    """
+    now = time.time()
+    if now - _UI_BEAT_WRITE["t"] < 1.0:
+        return
+    _UI_BEAT_WRITE["t"] = now
+    try:
+        with open(_UI_BEAT, "w", encoding="utf-8") as f:
+            f.write("%.3f" % now)
+    except OSError:
+        pass
+
+
+def _ui_alive(window=UI_BEAT_WINDOW):
+    """此刻有没有页面开着：最近 window 秒内收到过页面心跳。"""
+    return time.time() - _read_ui_beat() <= window
+
+
+def _ui_title_parts(cfg):
+    """页面的窗口标题特征：app.name + app.subtitle（如「启程」「学业规划助手」）。
+
+    主页面标题是 `启程 · 学业规划助手`（index.html 的 <title>，applyHealth 也会写一段
+    同样的），管理台是 `启程 · 管理台`——因为要求两段都在，管理台不会误判成主页。
+    """
+    a = (cfg or {}).get("app") or {}
+    parts = [str(a.get(k) or "").strip() for k in ("name", "subtitle")]
+    parts = [p for p in parts if p]
+    return parts or ["启程"]
+
+
+def _title_matches(title, cfg):
+    """窗口标题是否就是主页面：要求特征串全部出现。
+
+    管理台标题是 `启程 · 管理台`，不含「学业规划助手」→ 不算主页面（否则重启时
+    会把管理台窗口当成主页提上来，而那一页不会自己刷新）。
+    """
+    return all(p in (title or "") for p in _ui_title_parts(cfg))
+
+
+def _find_ui_windows(cfg):
+    """枚举桌面顶层窗口，返回 (枚举是否可用, 命中特征串的句柄列表)。
+
+    为什么不靠页面心跳判「有没有页面开着」：心跳只能证明「近期有页面轮询过」，
+    页面进程已经死掉/被浏览器挂起时，心跳还会在窗口期内残留（实测：页面 16:05:27
+    停止轮询，之后三次重启都因心跳未过期而不弹窗 → 用户完全看不到界面），
+    反过来老页面不打心跳又会重复开窗。窗口标题是外部事实，页面活着才存在。
+    """
+    if os.name != "nt":
+        return False, []
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        u = ctypes.windll.user32
+        found = []
+        CB = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+
+        def _cb(hwnd, _lparam):
+            if not u.IsWindowVisible(hwnd):
+                return True
+            n = u.GetWindowTextLengthW(hwnd)
+            if n <= 0:
+                return True
+            buf = ctypes.create_unicode_buffer(n + 1)
+            u.GetWindowTextW(hwnd, buf, n + 1)
+            if _title_matches(buf.value, cfg):
+                found.append(hwnd)
+            return True
+
+        u.EnumWindows(CB(_cb), 0)
+        return True, found
+    except Exception:
+        return False, []
+
+
+def _focus_window(hwnd):
+    """把已有窗口提到前台（最小化的先还原）。失败无所谓——页面自己在轮询，
+    后台也能发现 boot_id 变了并刷新，不必非得在前台。"""
+    try:
+        import ctypes
+
+        u = ctypes.windll.user32
+        if u.IsIconic(hwnd):
+            u.ShowWindow(hwnd, 9)      # SW_RESTORE
+        u.SetForegroundWindow(hwnd)
+        return True
+    except Exception:
+        return False
+
+
+def _page_already_open(cfg=None):
+    """有没有页面开着。以「桌面窗口存在」为准，窗口枚举不可用时才退回心跳。
+
+    窗口枚举可用 → 有窗口就是开着、没窗口就是关了（心跳一概不看，它会因页面
+    已死而残留，把「该弹窗」误判成「已开着」，用户就看不到界面了）。
+    窗口枚举不可用（非 Windows / 权限受限）→ 退回本机心跳，宁可不弹也不刷屏。
+    """
+    usable, wins = _find_ui_windows(cfg)
+    if usable:
+        return bool(wins)
+    return _ui_alive()
+
+
+def _open_ui(cfg, url):
+    """只在「确实没有页面开着」时弹窗；页面开着就把它提到前台，不再新开。
+
+    以前每起一次服务（含发现端口已占用）都无条件 webbrowser.open(url)，一上午重启十几次
+    就攒出一排重复窗口。现在：
+      0. 桌面上已有标题为「启程 · 学业规划助手」的窗口 → 提到前台就完事，页面自己刷新
+         （窗口是外部事实：页面活着才有，页面死了就没有，不会像心跳那样残留）；
+      1. 窗口枚举不可用（非 Windows）→ 退回近两分钟本机心跳，有心跳也不新开；
+      2. 都没有（冷启动、首次启动、页面已关）→ 才真正打开一个；
+      3. app.open_ui = false 时一律不弹（脚本/自动化里起服务用）。
+    打不开页面不影响服务本身，异常全部吞掉。
+    """
+    app_cfg = (cfg or {}).get("app") or {}
+    if app_cfg.get("open_ui") is False:
+        return
+    usable, wins = _find_ui_windows(cfg)
+    if wins:
+        _focus_window(wins[0])
+        LOG.info("[UI-01] 已有页面窗口 %d 个，提到前台并交给它自己刷新，不新开：%s",
+                 len(wins), url)
+        return
+    if not usable and _ui_alive():
+        LOG.info("[UI-01] 窗口枚举不可用，但近两分钟有本机页面心跳，判为页面还开着，不新开：%s", url)
+        return
+    for _exe in (r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
+                 r"C:\Program Files\Microsoft\Edge\Application\msedge.exe"):
+        if not os.path.exists(_exe):
+            continue
+        try:
+            # 不等待、独立进程组：关掉这个控制台不该把浏览器窗口也带走
+            subprocess.Popen([_exe, "--app=" + url], close_fds=True,
+                             creationflags=getattr(subprocess, "DETACHED_PROCESS", 0))
+            return
+        except OSError:
+            continue
+    try:
+        webbrowser.open(url)
+    except Exception:
+        LOG.warning("打开页面失败（不影响服务）：%s", url)
+
+
 def main():
     ensure_config()
     cfg = load_config()
@@ -1725,7 +1911,15 @@ def main():
             if _port_busy(port):
                 print("端口 %d 已被占用——服务已经在运行了。" % port)
                 print("直接打开：%s" % url)
-                webbrowser.open(url)
+                # 已经有页面窗口开着 → 绝不再开一个：把它提到前台，
+                # 那一页连着的是正在跑的这个进程，本来就正常。
+                if _page_already_open(cfg):
+                    LOG.info("[UI-01] 服务已在运行且页面开着，不新开窗口：%s", url)
+                    _wins = _find_ui_windows(cfg)[1]
+                    if _wins:
+                        _focus_window(_wins[0])
+                else:
+                    _open_ui(cfg, url)
                 time.sleep(2)
                 return
             # 没人听却绑不上：上一实例刚结束、端口还在回收，稍等重试。
@@ -1764,7 +1958,7 @@ def main():
         print("  ! 思考模型未关 thinking（%s 段）：正文可能被截断或为空，见 ADR-0043" % "/".join(_miss))
     print("  关闭窗口或按 Ctrl+C 结束")
     print("=" * 52)
-    threading.Timer(1.0, lambda: webbrowser.open(url)).start()
+    threading.Timer(1.0, lambda: _open_ui(cfg, url)).start()
     try:
         server.serve_forever()
     except KeyboardInterrupt:

@@ -24,7 +24,7 @@ const S = {
   token: null,   // 轻账号令牌（lan-share 02）：null = 未登录/本地单人模式
   phone: null,
   tab: 'chat',        // 当前视图（deep-row 只在聊天页显示）
-  deepMode: false,    // 深度问诊开关（ADR-0036）：按整场对话生效，localStorage 记忆
+  deepMode: false,    // DEEP 开关（ADR-0036）：按整场对话生效，localStorage 记忆
   deepAllowed: true,  // 急停（app.deep_mode=false）时置 false：入口隐藏、一律按 auto
   reporting: false,   // 报告生成/盘点中（ADR-0045）：入口按钮隐藏，防重复触发
 };
@@ -202,7 +202,7 @@ function authHeaders() {
   return S.token ? { 'X-QC-Token': S.token } : {};
 }
 
-/* 深度问诊（ADR-0036）：请求级 flow——开关打开且未被急停时强制 consult，否则 auto。
+/* DEEP（ADR-0036）：请求级 flow——开关打开且未被急停时强制 consult，否则 auto。
    三个请求（prepare / chat / report）必须带同一个值，漏一处就是两端分叉。 */
 function deepFlow() {
   return (S.deepAllowed !== false && S.deepMode) ? 'consult' : 'auto';
@@ -278,7 +278,7 @@ function bindDeepMode() {
     const want = box.checked;
     const cur = curConv();
     if (cur && (cur.msgs || []).length) {
-      if (!confirm('深度问诊按整场对话生效，切换会重开新对话。继续？')) { box.checked = !want; return; }
+      if (!confirm('DEEP 按整场对话生效，切换会重开新对话。继续？')) { box.checked = !want; return; }
       const prevId = S.activeConvId;
       newConv();
       // 正在生成时 newConv 会拒绝切换——开关跟着回滚，不许中途改流
@@ -286,7 +286,7 @@ function bindDeepMode() {
     }
     S.deepMode = want;
     save(LS.deepMode, want);
-    toast(want ? '已开启深度问诊：先问后答，收口后可生成九板块报告' : '已切回直接回答');
+    toast(want ? '已开启 DEEP：先问后答，收口后可生成九板块报告' : '已切回直接回答');
   };
 }
 
@@ -375,7 +375,7 @@ async function boot() {
 /* ---------------- 连接本地服务 ---------------- */
 function applyHealth(h) {
   S.health = h; S.online = true;
-  // 深度问诊（ADR-0036）：app.deep_mode=false 为急停——入口隐藏，后端也会把 consult 按 auto
+  // DEEP（ADR-0036）：app.deep_mode=false 为急停——入口隐藏，后端也会把 consult 按 auto
   S.deepAllowed = !(h.app && h.app.deep_mode === false);
   updateDeepRowVisibility();
   const badge = $('#modeBadge');
@@ -399,6 +399,31 @@ function setBadgeOff() {
   if (badge) { badge.textContent = '未连接'; badge.title = '本地服务未响应'; badge.className = 'badge off'; }
 }
 
+/* ---------------- 服务重启 → 原地刷新这一页（不新开窗口） ----------------
+   痛点（2026-12-03 用户提）：以前每重启一次服务就多弹一个网页，攒一排重复窗口。
+   做法：服务端 /api/ui/ping 回 boot_id（每次起进程换一个）。这一页每 4 秒读一次，
+   服务端同时凭这个请求记「这页还开着」的心跳，重启后就不再开新窗口：
+     · boot_id 变了  = 服务重启过 → 直接 location.reload()，用回同一页同一个窗口；
+     · 正在生成回答/报告时不刷（会打断这轮输出），等它结束后的下一拍再刷。
+   用 ping 而不是 health：health 要探桥接，桥接没起时固定卡 2 秒，4 秒一拍太重。
+   服务没起来时静默跳过，交给离线横幅和它自己的自动重连，不在这儿重复报错。 */
+let bootIdSeen = null;
+function noteBootId(h) {
+  if (h && h.boot_id) bootIdSeen = h.boot_id;
+}
+async function watchBoot() {
+  if (location.protocol === 'file:') return;
+  try {
+    const h = await api('/api/ui/ping');
+    if (bootIdSeen && h.boot_id && h.boot_id !== bootIdSeen) {
+      if (S.streaming || S.reporting) return;   // 让这轮答完，下一拍再刷
+      location.reload();
+      return;
+    }
+    noteBootId(h);
+  } catch (e) { /* 服务未起/就绪中：不打扰，离线横幅与自动重连管这块 */ }
+}
+
 /* 返回 true 表示已连上。first=true 用于启动首测，重连时不重复改写档案 */
 async function connect(first) {
   // file:// 打开时 fetch 必然失败，这不是服务没起，要先把原因说清
@@ -411,6 +436,7 @@ async function connect(first) {
   try {
     const h = await api('/api/health');
     applyHealth(h);
+    noteBootId(h);
     hideOffline();
     if (h && h.auth && !h.local && !S.token) {
       // 账号模式未登录（lan-share 02）：弹登录页，档案同步等登录后再做。
@@ -1248,7 +1274,7 @@ async function runTurn(m, question, extra, keepText, skipForm, touched, retry) {
   m.profileMask = prep.profile_mask || [];
   m.answerMode = prep.answer_mode || null;
   m.answerNote = prep.answer_note || '';
-  // flow 三态（ADR-0036）：生效形态 + 降级提示（专家不支持深度 / 急停）
+  // flow 三态（ADR-0036）：生效形态 + 降级提示（专家不支持 DEEP / 急停）
   m.flow = prep.flow || 'auto';
   m.flowNote = prep.flow_note || '';
   if (m.flowNote) toast(m.flowNote);
@@ -1789,7 +1815,7 @@ let readerRepId = null;   // 预览层当前展示的是哪一份，删它时要
 // 一轮 ≤3 条、总 ≤2 轮由后端硬卡）→ 家长回答或跳过 → 按主题重检索 → 九板块报告，
 // 会话内覆盖式重生成。
 // 2026-12-03 修正：报告入口由「用户决定」（原始需求）——随时可点。
-// 分流口径（避免与深度问诊重复）：**问诊会话一律不盘点补问**——剧本本身就在为报告
+// 分流口径（避免与 DEEP 重复）：**问诊会话一律不盘点补问**——剧本本身就在为报告
 // 攒信息，再弹一套补问等于把孩子问两遍（实测盘点问题与问诊追问高度重合）；
 // 缺的板块由报告缺板明示兜底。补问只属于直答会话（一问一答，没人问过缺口）。
 async function makeReport(m) {
@@ -2096,6 +2122,8 @@ $('#sendBtn').onclick = () => {
 
 /* ---------------- 启动 ---------------- */
 boot().then(() => {
+  // 服务重启后这一页自己刷新（4 秒一拍，兼作服务端「这页还开着」的心跳）
+  setInterval(watchBoot, 4000);
   const params = new URLSearchParams(location.search);
   const tab = params.get('tab');
   if (tab) switchTab(tab);

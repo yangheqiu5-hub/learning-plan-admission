@@ -94,12 +94,12 @@ def resolve_flow(cfg, agent, data, primary=None, intent_why="", ask_round=0):
     if default == "consult" and ask_round <= 0 and not _intent_trusted(primary, intent_why):
         return "direct", "判型不可信，已按直接回答", "F-04"
     if default == "consult" and ask_round <= 0 and primary not in consult_types(cfg):
-        return "direct", "该题型不需要深度问诊，已按直接回答", "F-04"
+        return "direct", "该题型不需要 DEEP，已按直接回答", "F-04"
     if want == "consult":
         if not bool(((cfg or {}).get("app") or {}).get("deep_mode", True)):
-            return default, "深度问诊已关闭，按默认形态处理", "F-03"
+            return default, "DEEP 已关闭，按默认形态处理", "F-03"
         if not consult_on(cfg, agent):
-            return default, "该专家暂不支持深度问诊，已按直接回答", "F-01"
+            return default, "该专家暂不支持 DEEP，已按直接回答", "F-01"
         return "consult", "", ""
     if want == "direct":
         return "direct", "", ""
