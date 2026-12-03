@@ -2,7 +2,10 @@
 """问诊 · 对话式咨询轮调度（ADR-0022 两官试点：learning / admission）。
 
 实验台（lab/）验证过的剧本驱动多轮问诊搬进生产：
- - 跳过类型判定与表单——问什么、何时收口，全部由 plugins/<id>/playbook.md 驱动；
+ - 类型判定前置（ADR-0045）：每题先判型，L5/L2 才进问诊、L1/L3/L4 走标准流直答；
+   问诊会话中途的追问轮（ask_round>0）锚定问诊形态不重判，中途概念/求证/原因题
+   由剧本内「问题分流」直接答；
+ - 跳过表单——问什么、何时收口，全部由 plugins/<id>/playbook.md 驱动；
  - 档案作为上下文记忆进每一轮（profile_facts），档案/对话已有的不反问；
  - 「家长说的 vs 档案记的」冲突：代码检出（detect_updates）→ 顾问口头问「按哪个算」
    → ADR-0015 四分支裁决只进会话上下文，档案一字不改；
@@ -49,17 +52,49 @@ def consult_on(cfg, agent):
     return bool(((agent or {}).get("consult") or {}).get("enabled"))
 
 
-def resolve_flow(cfg, agent, data):
-    """请求级对话形态（ADR-0036）：auto / consult / direct → 生效形态 + 提示 + trace 码。
+def consult_types(cfg):
+    """题型门名单（ADR-0045）：只有这些题型才允许进剧本问诊，默认 L5/L2。
+
+    名单为空时回落默认（不视为「全关」）——与 agents 名单的语义保持一致，
+    永远不会因为漏配而静默全量。
+    """
+    c = (cfg.get("intent") or {}).get("consult") or {}
+    return [str(x).strip().upper() for x in (c.get("types") or ["L5", "L2"]) if str(x).strip()]
+
+
+def _intent_trusted(primary, intent_why):
+    """判型来源门（ADR-0045）：判型失败（primary 空）或走了词根兜底时判型不可信。
+
+    词根兜底的两种文案前缀见 intent.py 兜底 return；缓存命中与低置信
+    并入词根结论仍是模型真实判定，不算不可信。
+    """
+    if not primary:
+        return False
+    return not str(intent_why or "").startswith(("模型不可用，", "模型结论无效，"))
+
+
+def resolve_flow(cfg, agent, data, primary=None, intent_why="", ask_round=0):
+    """请求级对话形态（ADR-0036 + ADR-0045）：auto / consult / direct → 生效形态 + 提示 + trace 码。
 
     返回 (effective, note, code)：effective ∈ {consult, direct}（direct=标准流）；
-    note/code 只在降级时非空——F-01 专家不支持深度、F-03 急停关闭深度。
-    缺省与非法值按 auto（= 按专家现状），与历史行为逐字节等价。
+    note/code 只在降级时非空——F-01 专家不支持深度、F-03 急停关闭深度、
+    F-04 题型不走深度（ADR-0045）。
+    ADR-0045 两道门，只拦新一轮（ask_round==0）且专家是问诊官时生效——
+    追问轮锚定整场问诊形态不重判；非问诊官的 default 本来就是 direct，不报 F-04：
+    - 题型门：primary 不在 intent.consult.types（默认 L5/L2）→ direct（用户强制 consult 也拦）；
+    - 来源门：判型失败或词根兜底 → 判型不可信，宁可少问诊。
+    缺省与非法值按 auto（= 按专家现状 × 题型门）。
     """
     want = str((data or {}).get("flow") or "auto").strip().lower()
     if want not in ("auto", "consult", "direct"):
         want = "auto"
+    if want == "direct":
+        return "direct", "", ""
     default = "consult" if consult_on(cfg, agent) else "direct"
+    if default == "consult" and ask_round <= 0 and not _intent_trusted(primary, intent_why):
+        return "direct", "判型不可信，已按直接回答", "F-04"
+    if default == "consult" and ask_round <= 0 and primary not in consult_types(cfg):
+        return "direct", "该题型不需要深度问诊，已按直接回答", "F-04"
     if want == "consult":
         if not bool(((cfg or {}).get("app") or {}).get("deep_mode", True)):
             return default, "深度问诊已关闭，按默认形态处理", "F-03"

@@ -91,6 +91,11 @@ def main():
     _ws["on_answer_no"] = False
     # 实体缺口触发（2026-11-25）：问题点名校/专业而证据里没有才联网，模板恒关
     _ws["on_entity_gap"] = False
+    # 直答版报告重检索（ADR-0045）：报告生成前按主题多调一轮桥接，
+    # 与 pick/category_recall 同属实验开关，模板恒关；补问条数/轮数上限
+    # 是纪律参数（非开关），照原值进模板
+    _rp = (cfg.setdefault("intent", {}).setdefault("report", {}))
+    _rp["retrieval"] = False
     if os.path.exists(DST):
         keep_notes(cfg, json.load(open(DST, encoding="utf-8")))
     for section, vals in TEMPLATE_OVERRIDE.items():

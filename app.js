@@ -982,11 +982,13 @@ function aiEl(m) {
     if (m.failed) {
       actions = '<div class="ai-actions"><button class="act primary" data-act="retry">重试这次回答</button></div>';
     } else {
-      // 九板块报告只在问诊轮出现（ADR-0036）：direct/auto 标准答不显示报告按钮；
-      // 历史消息没有 flow 字段时回退看 consult（老会话兼容）
-      const canReport = m.flow ? (m.flow === 'consult') : !!m.consult;
+      // 报告按钮（ADR-0045）：direct/auto 会话常显（整场会话汇总 + 报告前盘点补问）；
+      // 问诊流只在收口那条消息出现（问够了报告信息也够了）；历史消息没有
+      // flow 字段时回退看 consult（老会话兼容）
+      const canReport = m.flow ? (m.flow !== 'consult' || !!m.consultClosed) : !!m.consult;
       actions = '<div class="ai-actions">'
         + (canReport ? '<button class="act primary" data-act="report">生成规划报告</button>' : '')
+        + (m.reportAsk ? '<button class="act primary" data-act="reportSkip">跳过提问，直接生成报告</button>' : '')
         + '<button class="act" data-act="copy">复制回答</button>'
         + (m.form ? '<button class="act" data-act="form">补充信息重答</button>' : '')
         + '</div>';
@@ -996,6 +998,7 @@ function aiEl(m) {
   d.innerHTML = head + think + gate + body + (m.done && m.kind !== 'MEDICAL' ? '' : '') + ev + actions;
   $$('button[data-act]', d).forEach(b => b.onclick = () => {
     if (b.dataset.act === 'report') makeReport(m);
+    if (b.dataset.act === 'reportSkip') skipReportAsks();
     if (b.dataset.act === 'copy') { navigator.clipboard.writeText(m.text || '').then(() => toast('已复制')); }
     if (b.dataset.act === 'form' && m.form) openSheet(m);
     if (b.dataset.act === 'retry') { runTurn(m, m.question, m.extra || {}, false, false, null, true); }
@@ -1043,6 +1046,18 @@ async function send(text) {
     pending.text = '> 已跳过补充信息，本次未生成回答。';
     patchAi(pending);
     $('#sheetMask').classList.add('hidden');
+  }
+
+  // 报告补问的回答（ADR-0045）：不触发一轮新问答——用户消息入会话历史后
+  // 直接进报告链（第二轮盘点→封顶直接生成），避免补问回答被当成新问题答一遍
+  const convR = curConv();
+  if (convR && convR.report && convR.report.pending) {
+    $('#input').value = '';
+    $('#input').style.height = 'auto';
+    S.msgs.push({ id: uid(), role: 'user', text: text });
+    renderMsgs();
+    await reportAnswer();
+    return;
   }
 
   $('#input').value = '';
@@ -1270,7 +1285,8 @@ async function runTurn(m, question, extra, keepText, skipForm, touched, retry) {
     await openChecklist(m);
     return;
   }
-  if (S.autoReport && !m._reported && m.agent) { m._reported = true; makeReport(m); }
+  // 自动报告（?report=1）：直连生成，不弹补问——自动场景不该反过来追问家长
+  if (S.autoReport && !m._reported && m.agent) { m._reported = true; genReport(m, ''); }
 }
 
 const renderQueue = new Map();
@@ -1680,26 +1696,126 @@ function collectProfile() {
 
 /* ---------------- 报告 ---------------- */
 let readerRepId = null;   // 预览层当前展示的是哪一份，删它时要能顺手关掉
+
+// 报告链（ADR-0045）：direct 会话点「生成规划报告」→ 先盘点（定主题 + 九板块缺口 + 补问，
+// 一轮 ≤3 条、总 ≤2 轮由后端硬卡）→ 家长回答或跳过 → 按主题重检索 → 九板块报告，
+// 会话内覆盖式重生成；问诊流收口的报告不盘点不重检索（问诊轮本来就在为报告攒信息）。
 async function makeReport(m) {
   if (!S.online) { toast('未连接本地服务'); return; }
-  toast('正在写规划报告，稍等片刻…');
+  if (S.reporting) { toast('报告正在生成，请稍候'); return; }
+  // 问诊收口的报告（ADR-0022）：对话已问够，直接生成；
+  // 老会话没带 flow 字段但带 consult 的，按问诊版兼容
+  if (m.flow === 'consult' || (!m.flow && m.consult)) { await genReport(m, ''); return; }
+  const conv = curConv();
   try {
+    S.reporting = true;
+    const p = await api('/api/report/prepare', {
+      qid: m.qid || '', question: m.question || '', agent_id: (m.agent && m.agent.id) || 'general',
+      slots: m.slots || {}, profile: S.profile, messages: consultMessages(),
+      report_round: 0,
+    });
+    if (p && p.asks && p.asks.length) {
+      if (conv) { conv.report = { round: p.round || 1, pending: true, topic: p.topic || '', srcId: m.id }; persistSession(); }
+      showReportAsks(p);
+      return;
+    }
+    await genReport(m, (p && p.topic) || '');
+  } catch (e) {
+    toast('报告生成失败：' + e.message);
+  } finally {
+    S.reporting = false;
+  }
+}
+
+// 补问气泡：正文列出问题与推荐答案，家长直接回复即可；「跳过」走消息上的按钮
+function showReportAsks(p) {
+  const nums = ['一', '二', '三'];
+  const lines = (p.asks || []).map((a, i) => nums[i] + '、' + a.label + (a.rec ? '（推荐：' + a.rec + '）' : ''));
+  S.msgs.push({
+    id: uid(), role: 'ai', agent: null, text: '',
+    trace: [], done: false, thinking: false, streaming: true,
+    question: '报告补问', reportAsk: true,
+  });
+  const m = S.msgs[S.msgs.length - 1];
+  m.text = '生成报告前，还想跟您确认几件事（回复一句即可，可以说「都按推荐」）：\n' + lines.join('\n');
+  m.streaming = false; m.done = true;
+  renderMsgs();
+  persistSession();
+}
+
+// 家长答完补问：用户消息已入历史（send 拦截），这里带新历史进第二轮盘点；
+// 总轮数 ≤2 由后端硬卡——第二轮盘点不再出补问，直接生成
+async function reportAnswer() {
+  const conv = curConv();
+  if (!conv || !conv.report) return;
+  const src = S.msgs.find(x => x.id === conv.report.srcId) || {};
+  try {
+    S.reporting = true;
+    const p = await api('/api/report/prepare', {
+      qid: src.qid || '', question: src.question || '', agent_id: (src.agent && src.agent.id) || 'general',
+      slots: src.slots || {}, profile: S.profile, messages: consultMessages(),
+      report_round: conv.report.round || 1,
+    });
+    if (p && p.asks && p.asks.length) {
+      conv.report.round = p.round || (conv.report.round + 1);
+      if (p.topic) conv.report.topic = p.topic;
+      persistSession();
+      showReportAsks(p);
+      return;
+    }
+    conv.report.pending = false;
+    persistSession();
+    await genReport(src, (p && p.topic) || conv.report.topic || '');
+  } catch (e) {
+    toast('报告生成失败：' + e.message);
+  } finally {
+    S.reporting = false;
+  }
+}
+
+// 跳过补问：按现有信息直接生成，缺的板块报告里明示
+async function skipReportAsks() {
+  const conv = curConv();
+  if (!conv || !conv.report || !conv.report.pending) return;
+  const src = S.msgs.find(x => x.id === conv.report.srcId) || {};
+  conv.report.pending = false;
+  persistSession();
+  await genReport(src, conv.report.topic || '');
+}
+
+// 报告生成本体（问诊版 ADR-0022 与直答版 ADR-0045 共用入口）：
+// convId 记会话归属——同会话重生成覆盖旧报告，不做版本历史
+async function genReport(m, topic) {
+  if (!S.online) { toast('未连接本地服务'); return; }
+  if (S.reporting) { toast('报告正在生成，请稍候'); return; }
+  toast('正在按九板块整理报告，稍等片刻…');
+  try {
+    S.reporting = true;
     const r = await api('/api/report', {
       // agent_id 必须带：后端缺省走 general，报告会按“通用专家”而不是当前专家生成（server.py /api/report）
       qid: m.qid || '', flow: m.flow || deepFlow(), question: m.question, agent_id: (m.agent && m.agent.id) || 'general', slots: m.slots || {},
       evidence: m.evidence || [], gate: m.gate || {}, kind: m.kind || 'GENERAL', profile: S.profile,
-      // 问诊官（ADR-0022）：整场对话生成九板块 Markdown 详版；其他官照旧 JSON 报告
-      messages: consultMessages(),
+      // 整场对话生成九板块 Markdown 详版（ADR-0022 问诊版 / ADR-0045 直答版）；
+      // topic 是盘点定的主题，直答版按它重检索
+      messages: consultMessages(), topic: topic || '',
     });
     const rep = r.report;
+    const conv = curConv();
     rep.id = uid();
     rep.createdAt = Date.now();
+    rep.convId = conv ? conv.id : '';
+    // 会话内覆盖：同会话旧报告移除（ADR-0045：不做版本历史，头部带生成时间）
+    const old = rep.convId ? S.reports.findIndex(x => x.convId === rep.convId) : -1;
+    if (old >= 0) S.reports.splice(old, 1);
     S.reports.unshift(rep);
     save(LS.reports, S.reports);
     renderReports();
     openReader(rep);
+    if (conv && conv.report) { conv.report = null; persistSession(); }
   } catch (e) {
     toast('报告生成失败：' + e.message);
+  } finally {
+    S.reporting = false;
   }
 }
 
@@ -1716,7 +1832,7 @@ function renderReports() {
         + '<svg viewBox="0 0 12 12" width="11" height="11" fill="none" stroke="currentColor" '
         + 'stroke-width="1.5" stroke-linecap="round"><path d="M2.6 2.6l6.8 6.8M9.4 2.6l-6.8 6.8"/></svg>'
         + '</button></div>').join('') + '</div>'
-      : '<div class="card"><div class="blank">还没有报告。<br>在任意一条回答下点「生成规划报告」，就能得到可导出 PDF 的结构化建议书。</div></div>')
+      : '<div class="card"><div class="blank">还没有报告。<br>在任意一条回答下点「生成规划报告」，就会先看看还缺什么信息，然后给出可导出 PDF 的九板块建议书。</div></div>')
     + '</div>'
     + '<div class="sec"><h3>说明</h3><div class="card"><div class="card-body"><p class="hintline">报告保留正文与免责说明，导出为 PDF 后可打印或转发。所有报告仅保存在本机浏览器。</p></div></div></div>'
     + '<div style="height:14px"></div>';

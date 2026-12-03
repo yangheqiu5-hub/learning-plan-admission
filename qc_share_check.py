@@ -143,7 +143,13 @@ def stream_call(base, body, token, timeout=180):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--url", default="http://127.0.0.1:8779")
-    base = ap.parse_args().url.rstrip("/")
+    # 来源姿势：回环免登录（server.py:_check_auth）让 auth 断言必须用非回环来源
+    # 才验得出来；管理台（ADR-0038）反过来只认回环。两种来源分开打：
+    #   --url 给「同事视角」（LAN IP），--admin-url 给「本机视角」（127.0.0.1）。
+    ap.add_argument("--admin-url", default="")
+    args = ap.parse_args()
+    base = args.url.rstrip("/")
+    admin_base = (args.admin_url or args.url).rstrip("/")
     ck = Check()
     minted = []
     cfg_raw = None
@@ -264,30 +270,43 @@ def main():
             ck.case("带令牌 stream 出答案（回全文给管理台用）",
                     len(answer) > 50, "%d字" % len(answer))
 
-            # ---------- D 管理台（票03，本机免令牌） ----------
-            st, _ = http(base, "GET", "/admin")
+            # ---------- D 管理台（票03，本机免令牌；走 --admin-url 的回环视角） ----------
+            st, _ = http(admin_base, "GET", "/admin")
             ck.case("/admin 页面可打开", st == 200, "status=%s" % st)
             today = time.strftime("%Y%m%d")
-            st, summ = http(base, "GET", "/api/admin/summary?day=" + today)
+            st, summ = http(admin_base, "GET", "/api/admin/summary?day=" + today)
             items = ((summ or {}).get("items") or [])
             item = next((i for i in items if i.get("qid") == qid), None)
             ck.case("管理台 summary 含该题", st == 200 and item is not None, "items=%d" % len(items))
-            ok_txt = bool(item) and item.get("account") == "测试甲（%s）" % P1 \
-                and bool(item.get("text")) and answer[:40] in (item.get("text") or "")
-            ck.case("管理台该题带账号与回答全文", ok_txt,
-                    "account=%s text=%d字" % ((item or {}).get("account"),
-                                              len((item or {}).get("text") or "")))
-            st, accs = http(base, "GET", "/api/admin/accounts")
+            # 列表接口不带全文（adminview.day_summary 用 with_text=False，
+            # 防止一天几十条全文把 JSON 撑大）：summary 只验账号归因，
+            # 回答全文由下一条 /api/admin/log 单条接口验。
+            ck.case("管理台该题带账号归因", bool(item) and item.get("account") == "测试甲（%s）" % P1,
+                    "account=%s" % ((item or {}).get("account"),))
+            st, accs = http(admin_base, "GET", "/api/admin/accounts")
             names = [a.get("name") for a in ((accs or {}).get("items") or [])]
             ck.case("管理台 accounts 列出测试账号", st == 200 and "测试甲" in names and "测试乙" in names,
                     "accounts=%s" % names)
             if item:
-                st, logj = http(base, "GET", "/api/admin/log?day=%s&file=%s" % (
+                st, logj = http(admin_base, "GET", "/api/admin/log?day=%s&file=%s" % (
                     today, urllib.parse.quote(item["file"])))
                 raw = (logj or {}).get("text") or ""
-                ck.case("管理台 log 原文含 C-04 回答全文", st == 200 and "C-04 回答全文" in raw,
-                        "len=%d" % len(raw))
-            st, _ = http(base, "GET", "/api/admin/log?day=%s&file=%s" % (
+                # ADR-0045 起政策概念题判 L4 走直答（G-15），问诊轮才是 C-04——
+                # 断言按「回答全文」通用前缀收，两种流都算。全文按 ensure_ascii
+                # 转义落盘（保单行），内容核对要解码那一行再比。
+                hit = False
+                for line in raw.splitlines():
+                    if "回答全文" in line:
+                        frag = line.split("｜", 1)[-1].strip()
+                        try:
+                            hit = answer[:40] in json.loads(frag)
+                        except Exception:
+                            hit = answer[:40] in frag
+                        if hit:
+                            break
+                ck.case("管理台 log 原文含该题回答全文", st == 200 and hit,
+                        "len=%d 命中=%s" % (len(raw), hit))
+            st, _ = http(admin_base, "GET", "/api/admin/log?day=%s&file=%s" % (
                 today, urllib.parse.quote("../../config.json")))
             ck.case("管理台 log 路径穿越 → 404", st == 404, "status=%s" % st)
         finally:

@@ -1379,10 +1379,22 @@
         "learning",
         "admission"
       ],
+      "types": [
+        "L5",
+        "L2"
+      ],
       "max_rounds": 12,
       "wrap_from": 10,
       "history_max": 30,
       "_note": "对话式问诊试点（ADR-0022）：列在 agents 里的专家走剧本驱动多轮问诊——跳过类型判定与表单，问什么/何时收口由 plugins/<id>/playbook.md（热加载）在 chat 侧决定；聊天回复全走简版口径，九板块详版经 /api/report 单独生成。manifest 的 consult.enabled 需同时为 true（双开关）。max_rounds=问诊轮次封顶（到达后系统注入强制收口），wrap_from=开始注入收口提示的轮次，history_max=送入模型的对话历史上限（条）。回退：把 agents 清空或 manifest 置 false 即回老流程，不改代码。"
+    },
+    "report": {
+      "ask_per_round": 3,
+      "ask_rounds": 2,
+      "retrieval": false,
+      "retrieve_k": 6,
+      "gap_note": "本次对话未涉及，如需补充请继续提问",
+      "_note": "直答版报告链（ADR-0045）：ask_per_round/ask_rounds=报告前补问的条数与轮数硬上限（结构由代码数，不信提示词）；retrieval=报告生成前按主题重新检索一轮（正式产物政策数字要有来源；桥接降级时回退会话证据）；retrieve_k=重检索段数；gap_note=缺板块的明示文案。问诊版报告不走这条（不补问、不重检索）。"
     }
   },
   "ops": {

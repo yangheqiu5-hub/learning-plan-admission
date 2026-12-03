@@ -36,7 +36,7 @@ from core.plugins import load_experts
 from core.store import active_child, read_json, write_json
 from layers.compose.mock import mock_answer
 from layers.compose.prompt import build_messages
-from layers.compose.report import build_report, build_report_consult
+from layers.compose.report import build_report_consult, build_report_direct, plan_report, report_cfg
 from layers.dispatch import route_agent
 from layers.intake import consult
 from layers.intake.conditions import checklist_from_model, condition_mode
@@ -1059,12 +1059,60 @@ class Handler(BaseHTTPRequestHandler):
                      rid, len(slots), json.dumps(slots, ensure_ascii=False) if slots else "-",
                      len(missing), ",".join(s["key"] for s in missing) or "-", time.time() - t)
 
-            # ── 对话式问诊（ADR-0022 两官试点）──────────────────────────────
-            # 问诊官：跳过类型判定与表单——问什么、何时收口由剧本在 chat 侧驱动。
+            # ── 类型判定前置（ADR-0045）────────────────────────────────────
+            # 每题先判型（问诊官题不再跳过），再按题型分流问诊：L5/L2 才进剧本问诊、
+            # L1/L3/L4 走标准流直答；判型不可信（失败/词根兜底）也走直答（F-04）。
+            # 追问轮（ask_round>0）的形态锚定在 resolve_flow 里判，不在这里拦。
+            t_par = time.time()
+            got_out = {}
+
+            def _detect(*args, **kwargs):
+                # 旧并行版在 future.result() 上兜异常；改串行后要在这里接住，
+                # 否则一次判定异常会把整次 prepare 打成 500。
+                try:
+                    return detect_intent(*args, **kwargs)
+                except Exception as exc:
+                    LOG.warning("[%s] T-00 判定异常：%s", rid, exc)
+                    return None, "判定异常（%s）" % type(exc).__name__
+
+            ack, tree = "", []
+            if restricted:
+                # 收紧模式：类型照判，但不规划追问——省掉一次 8—17s 的调用。
+                intent, intent_why = _detect(question, cfg, child, agent, want_ask=False)
+                llm_ask = []
+            elif force_answer or ask_round >= max_rounds:
+                # 重试回答 / 已到轮次上限：只取类型、不再规划新一轮
+                intent, intent_why = _detect(question, cfg, child, agent, want_ask=False)
+                llm_ask = []
+            elif ask_round <= 0:
+                intent, intent_why = _detect(question, cfg, child, agent,
+                                                  evidence=evidence_for_ask, got_out=got_out)
+                llm_ask = got_out.get("ask") or []
+                ack = got_out.get("ack") or ""
+                tree = got_out.get("tree") or []
+            else:
+                intent, intent_why = _detect(question, cfg, child, agent)
+                llm_ask, ack, tree = ask_next(question, cfg, child, agent, ctx={
+                    "round": ask_round + 1,
+                    "asked": sorted(answered),
+                    "known": sess_ctx,
+                    "answer": extra,
+                    "tree": sess_ctx.get("_tree") or [],
+                }, evidence=evidence_for_ask)
+            trace.append({"code": "T-00", "text": "问题类型：%s（%s）" % (
+                intent["name"] if intent else "未启用", intent_why)})
+            LOG.info("[%s] T-00 类型 | %s | %s | %.2fs", rid, (intent or {}).get("name", "未启用"),
+                     intent_why, time.time() - t_par)
+
+            # ── 对话式问诊（ADR-0022 两官试点 → ADR-0045 题型分流）────────
+            # 问诊官：跳过表单——问什么、何时收口由剧本在 chat 侧驱动；
+            # 类型判定已前置，进不进问诊由题型门（resolve_flow → F-04）定。
             # 档案口径（用户专项要求）：档案进上下文、档案已有的不反问、
             # 冲突先口头问「按哪个算」，裁决只进会话（对话永不写回档案）。
             # 请求级对话形态（ADR-0036）：auto/consult/direct，缺省与非法值按 auto。
-            flow, flow_note, flow_code = consult.resolve_flow(cfg, agent, data)
+            flow, flow_note, flow_code = consult.resolve_flow(
+                cfg, agent, data, primary=(intent or {}).get("id"),
+                intent_why=intent_why, ask_round=ask_round)
             if flow_code:
                 trace.append({"code": flow_code, "text": flow_note})
                 LOG.info("[%s] %s %s", rid, flow_code, flow_note)
@@ -1120,57 +1168,14 @@ class Handler(BaseHTTPRequestHandler):
                     "gate": gate,
                     "kind": kind,
                     "child_brief": child_brief(child),
-                    "intent": None,
+                    "intent": {"id": intent["id"], "name": intent["name"]} if intent else None,
                     "session_context": ctx,
                     "mode": "mock" if not llm_ready(cfg) else "real",
                     "rag_source": ev_src,
                     "suggestion": "跳过" if missing else "",
                 })
 
-            # 追问参数已在检索前置段算好（extra / ask_round / answered / max_rounds）。
-            # 第一轮把类型与追问合并成一次模型调用；第二轮起重新问一次模型，
-            # 把轮次、已问槽位、本轮回答一起带过去，否则模型会把第一轮的问句再弹一遍。
-            t_par = time.time()
-            got_out = {}
-
-            def _detect(*args, **kwargs):
-                # 旧并行版在 future.result() 上兜异常；改串行后要在这里接住，
-                # 否则一次判定异常会把整次 prepare 打成 500。
-                try:
-                    return detect_intent(*args, **kwargs)
-                except Exception as exc:
-                    LOG.warning("[%s] T-00 判定异常：%s", rid, exc)
-                    return None, "判定异常（%s）" % type(exc).__name__
-
-            ack, tree = "", []
-            if restricted:
-                # 收紧模式：类型照判，但不规划追问——省掉一次 8—17s 的调用。
-                intent, intent_why = _detect(question, cfg, child, agent, want_ask=False)
-                llm_ask = []
-            elif force_answer or ask_round >= max_rounds:
-                # 重试回答 / 已到轮次上限：只取类型、不再规划新一轮
-                intent, intent_why = _detect(question, cfg, child, agent, want_ask=False)
-                llm_ask = []
-            elif ask_round <= 0:
-                intent, intent_why = _detect(question, cfg, child, agent,
-                                                  evidence=evidence_for_ask, got_out=got_out)
-                llm_ask = got_out.get("ask") or []
-                ack = got_out.get("ack") or ""
-                tree = got_out.get("tree") or []
-            else:
-                intent, intent_why = _detect(question, cfg, child, agent)
-                llm_ask, ack, tree = ask_next(question, cfg, child, agent, ctx={
-                    "round": ask_round + 1,
-                    "asked": sorted(answered),
-                    "known": sess_ctx,
-                    "answer": extra,
-                    "tree": sess_ctx.get("_tree") or [],
-                }, evidence=evidence_for_ask)
-            trace.append({"code": "T-00", "text": "问题类型：%s（%s）" % (
-                intent["name"] if intent else "未启用", intent_why)})
-            LOG.info("[%s] T-00 类型 | %s | %s | %.2fs", rid, (intent or {}).get("name", "未启用"),
-                     intent_why, time.time() - t_par)
-
+            # 追问规划用的 llm_ask / ack / tree 已在类型判定前置段（ADR-0045）产出。
             ask_fields, post_form, trigger, mask = [], None, "无", []
             if not restricted:
                 ask_fields = plan_clarify(intent, question, child, answered=answered,
@@ -1401,7 +1406,14 @@ class Handler(BaseHTTPRequestHandler):
             answer_mode = (data.get("answer_mode") or "").strip() or None
             agents = load_experts(cfg=cfg)
             agent = next((a for a in agents if a["id"] == agent_id), agents[-1] if agents else {})
-            flow, flow_note, flow_code = consult.resolve_flow(cfg, agent, data)
+            # 生成侧也判型（吃 prepare 写入的按题缓存，不重发判定模型）：
+            # 题型门在 chat 侧同样生效（ADR-0045），问诊轮 ask_round>0 锚定不重判。
+            intent, intent_why = detect_intent(question, cfg, child, agent)
+            LOG.info("[%s] T-00 类型（生成侧）| %s | %s", rid,
+                     (intent or {}).get("name", "未启用"), intent_why)
+            flow, flow_note, flow_code = consult.resolve_flow(
+                cfg, agent, data, primary=(intent or {}).get("id"),
+                intent_why=intent_why, ask_round=max(0, int(data.get("ask_round") or 0)))
             if flow_code:
                 LOG.info("[%s] %s %s", rid, flow_code, flow_note)
             if flow == "consult":
@@ -1422,9 +1434,6 @@ class Handler(BaseHTTPRequestHandler):
             LOG.info("[%s] ─────── 生成请求 | 专家=%s | 片段=%d 条 | 网关=%s | 免责=%s | 模式=%s | 屏蔽档案=%s",
                      rid, agent["name"], len(evidence), gate.get("status"), kind,
                      answer_mode or "-", ",".join(mask) or "-")
-            intent, intent_why = detect_intent(question, cfg, child, agent)
-            LOG.info("[%s] T-00 类型（生成侧）| %s | %s", rid,
-                     (intent or {}).get("name", "未启用"), intent_why)
             if llm_ready(cfg):  # 生成侧沿用 prepare 写入的类型缓存，不重发判定模型
 
                 messages = build_messages(question, agent, child_for_prompt, slots, evidence,
@@ -1523,6 +1532,27 @@ class Handler(BaseHTTPRequestHandler):
                             rid, out_chars[0], time.time() - t_gen)
             return
 
+        if path == "/api/report/prepare":
+            # 报告盘点（ADR-0045）：direct 会话点「生成报告」的第一步——定主题、
+            # 对照九板块找硬缺口、出补问（一轮 ≤ask_per_round 条、总 ≤ask_rounds 轮，
+            # 由 report.py 代码硬卡）；无硬缺口（done=true）就无需补问，直接生成。
+            data = self._body()
+            question = (data.get("question") or "").strip()
+            rid = qclog.bind(data.get("qid"), question)
+            profile = data.get("profile") or read_json(PROFILE_PATH, {})
+            child = with_current_grade(active_child(profile))
+            agents = load_experts(cfg=cfg)
+            agent_id = data.get("agent_id") or "general"
+            agent = next((a for a in agents if a["id"] == agent_id), agents[-1] if agents else {})
+            report_round = max(0, int(data.get("report_round") or 0))
+            out = plan_report(cfg, agent, child, question, data.get("messages") or [],
+                              report_round=report_round, slots=data.get("slots") or {})
+            rc = report_cfg(cfg)
+            LOG.info("[%s] RPT-03 报告盘点 | 主题=%s | 补问=%d 条 | 轮次=%d/%d",
+                     rid, qclog.brief(out.get("topic"), 24), len(out.get("asks") or []),
+                     out.get("round"), rc["ask_rounds"])
+            return self._json({"ok": True, **out})
+
         if path == "/api/report":
             t_rep = time.time()
             data = self._body()
@@ -1538,8 +1568,10 @@ class Handler(BaseHTTPRequestHandler):
             agents = load_experts(cfg=cfg)
             agent = next((a for a in agents if a["id"] == agent_id), agents[-1] if agents else {})
             # 问诊官的报告（ADR-0022）：整场对话 → 剧本九板块 Markdown 详版；
-            # 旧会话没带 messages 时照旧走 JSON 报告，兼容两代报告并存
-            flow, flow_note, flow_code = consult.resolve_flow(cfg, agent, data)
+            # 旧会话没带 messages 时照旧走 JSON 报告，兼容两代报告并存。
+            # 报告不是新问题轮（ADR-0045）：形态沿用会话已定结果，ask_round=1
+            # = 题型门/来源门只拦新一轮，这里不重判、不带判型参数。
+            flow, flow_note, flow_code = consult.resolve_flow(cfg, agent, data, ask_round=1)
             if flow_code:
                 LOG.info("[%s] %s %s", rid, flow_code, flow_note)
             if flow == "consult" and data.get("messages"):
@@ -1555,15 +1587,36 @@ class Handler(BaseHTTPRequestHandler):
                          rid, qclog.brief(report.get("title"), 30),
                          len(report.get("md_body") or ""), time.time() - t_rep)
                 return self._json({"ok": True, "report": report})
-            LOG.info("[%s] ─────── 生成报告 | 专家=%s | 片段=%d 条 | 问题=%s",
-                     rid, agent["name"], len(evidence), qclog.brief(question, 40))
-            report = build_report(question, agent, child, slots, evidence, gate, kind, cfg)
+            # ── 直答版报告（ADR-0045）：整场会话汇总 + 按主题重检索 + 九板块缺板明示。
+            # 旧 JSON 版（build_report）退役：direct 会话的报告与问诊版同为九板块，
+            # 差别只在剧本（问诊官用自己的剧本，其他官用公共骨架）与证据（重检索）。
+            LOG.info("[%s] ─────── 生成报告（直答版）| 专家=%s | 对话 %d 条 | 片段=%d 条",
+                     rid, agent["name"], len(data.get("messages") or []), len(evidence))
+            topic = (data.get("topic") or "").strip()
+            rc = report_cfg(cfg)
+            ev_use, ev_note = evidence, "会话证据"
+            if rc["retrieval"] and data.get("messages"):
+                # 按主题重检索一轮（ADR-0045）：报告是正式产物，政策数字要有来源；
+                # 桥接降级（mock）不算真证据——回退会话证据，缺板明示兜底。
+                t_r = time.time()
+                ev_r, ev_src_r, _cov_r, _pool_r = rag_search(
+                    topic or question, cfg, rid, top_k=rc["retrieve_k"],
+                    per_doc_cap=max(1, int((cfg.get("rag") or {}).get("per_doc_cap") or 3)),
+                    agent=agent["id"], pick=False)
+                if ev_r and ev_src_r == "rag":
+                    ev_use, ev_note = ev_r, "重检索 %d 段" % len(ev_r)
+                else:
+                    ev_note = "重检索降级（%s），回退会话证据" % ev_src_r
+                LOG.info("[%s] RPT-04 报告重检索 | %s | %.1fs", rid, ev_note, time.time() - t_r)
+            report = build_report_direct(cfg, agent, child, question,
+                                         data.get("messages") or [], ev_use, gate, kind,
+                                         topic=topic, slots=slots)
             report["disclaimer"] = DISCLAIMER_TEXT[kind]
             report["watermark"] = cfg.get("app", {}).get("watermark", "")
             report["generated_at"] = time.strftime("%Y-%m-%d %H:%M")
-            LOG.info("[%s] RPT-01 报告完成 | 标题=%s | %d 章 | 计划 %d 阶段 | %.1fs",
-                     rid, qclog.brief(report.get("title"), 30), len(report.get("sections") or []),
-                     len(report.get("plan") or []), time.time() - t_rep)
+            LOG.info("[%s] RPT-05 直答报告完成 | 标题=%s | 正文=%d字 | 证据=%s | %.1fs",
+                     rid, qclog.brief(report.get("title"), 30),
+                     len(report.get("md_body") or ""), ev_note, time.time() - t_rep)
             return self._json({"ok": True, "report": report})
 
         return self._json({"error": "not found"}, 404)

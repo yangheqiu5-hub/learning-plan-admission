@@ -137,11 +137,13 @@ q('#deepMode').onchange();
 ok('流式中途切换被挡回滚', q('#deepMode').checked === false && T.deepFlow() === 'auto');
 T.S.streaming = false;
 
-/* 8. 报告按钮按 flow 显隐（aiEl 输出 innerHTML） */
+/* 8. 报告按钮按 flow 显隐（ADR-0045：direct 常显、问诊只在收口条显示；aiEl 输出 innerHTML） */
 const mk = (m) => T.aiEl(Object.assign({ id: 'm', done: true, failed: false, kind: 'GENERAL', evidence: [], text: '测试回答' }, m)).innerHTML;
-ok('direct 轮不显示报告按钮', mk({ flow: 'direct' }).indexOf('生成规划报告') < 0);
-ok('consult 轮显示报告按钮', mk({ flow: 'consult' }).indexOf('生成规划报告') >= 0);
+ok('direct 轮显示报告按钮', mk({ flow: 'direct' }).indexOf('生成规划报告') >= 0);
+ok('consult 未收口不显示报告按钮', mk({ flow: 'consult' }).indexOf('生成规划报告') < 0);
+ok('consult 收口条显示报告按钮', mk({ flow: 'consult', consultClosed: true }).indexOf('生成规划报告') >= 0);
 ok('老会话无 flow 有 consult → 显示', mk({ consult: { round: 1, max_rounds: 12 } }).indexOf('生成规划报告') >= 0);
+ok('报告补问气泡显示跳过按钮', mk({ reportAsk: true }).indexOf('跳过提问，直接生成报告') >= 0);
 
 /* ---------------- 输出 ---------------- */
 setTimeout(() => {

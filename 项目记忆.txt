@@ -1086,3 +1086,25 @@ doc/企微问答知识库.xlsx  394 条阿留/e生涯实测问答（字数基准
 - 备忘：真要重启时按「转 md → doc/ruku/选科/ → 停桥接 → rag/upload_kotaemon.py → 重启 → qc_rag_mode_eval.py 看官方文档有没有被顶掉」执行。
 - 本轮其余状态：无代码改动（上一批 5d73013 已上线并复测通过），只更新记忆待办与本节。
 
+
+
+【2026-12-03 批14：按题型分流问诊 + 全会话报告链（ADR-0045）】
+- 拍板（两轮 grill 14 问）：题型定走不走问诊——L5/L2 进剧本问诊，L1/L3/L4 直答（F-04 新码，
+  深度开关收窄为只控制 L5/L2）；问诊中途概念/求证/原因题整场锚定问诊、剧本内直答（learning 补「问题分流」节）；
+  direct 会话开放报告：盘点（主题+九板块缺口+补问 ≤3条/轮、总 ≤2 轮代码硬卡、可跳过）→ 按主题重检索 →
+  九板块+缺板明示（gap_note）→ 同会话覆盖式重生成；旧 JSON 报告退役（代码保留无入口）；问诊收口报告不动。
+- 代码：判型块上移到 consult 分支前（问诊官题也判型、T-00 每题都有、consult 返回 intent 实值）；
+  resolve_flow 加题型门+来源门（词根兜底文案前缀「模型不可用，/模型结论无效，」= 判型不可信→direct）；
+  新端点 /api/report/prepare（plan_report：一次 LLM 调用出 topic/asks/round）；
+  report.py 新增 DEFAULT_REPORT_PLAYBOOK（九板块公共骨架+红线迁移）、build_report_direct（重检索+缺板明示）；
+  app.js：canReport direct 常显/consult 收口显、makeReport 分流、send() 拦截补问回答不走 chat、
+  rep.convId 会话覆盖、?report=1 直连不弹补问。
+- 配置：intent.consult.types=["L5","L2"]、intent.report={ask_per_round:3,ask_rounds:2,retrieval:true,
+  retrieve_k:6,gap_note}（模板 retrieval 恒关，make_example 同步）。
+- 验收：qc_type_flow_check.py 新增 19/19（分流 14+报告链 5，进程内+替身）；qc_flow_check.py 重定六题 6/6
+  （题1 断言反转：3+3 判 L4→F-04 直答；题3 题面去年级防跨学段冲突抢首轮；题4 红线更新：映射须带角标——
+  语料已收全档位表/算例，无角标才是自造；新增题6 direct 报告全链）——教训：断言别写死句式（题2 曾挂在
+  「先说结论」上，模型实际说「先别急」）；node qc_deep_mode_check 18/18（场景8 重定）、qc_profile 35/35。
+  报告留痕 test_results/qc_flow_check-20261203.md。
+- 遗留待拍板：问诊版报告要不要统一重检索（本次不动）；qc_deep_mode_check 与 flow_check 的旧报告
+  （test_results/qc_flow_check-20261126/27.md）按五题口径属历史记录不重写。

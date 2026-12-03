@@ -2,7 +2,9 @@
 """合成 · 报告生成。
 
 报告是答复的结构化版本：标题、章节、分阶段计划。
-和问答共用同一份证据与槽位，不重新检索。
+问诊版（ADR-0022）：整场对话 → 剧本九板块 Markdown，和问答共用证据，不重新检索。
+直答版（ADR-0045）：direct 会话的报告 = 整场会话汇总，生成前按主题重新检索一轮；
+缺的板块明示「本次对话未涉及」，不硬编。旧 JSON 版（build_report）已退役，仅留回滚代码。
 """
 import json
 import re
@@ -107,6 +109,164 @@ def build_report_consult(cfg, agent, child, question, messages, evidence, gate, 
               "请稍后重新点「生成规划报告」；对话记录仍在，不会丢失。）")
     return {
         "title": "规划报告 · %s" % ((question or "")[:24] or (child.get("name") or "孩子")),
+        "md_body": md,
+        "evidence": evidence,
+        "gate": gate,
+        "agent": agent["name"],
+        "child_brief": child_brief(child),
+        "format": "consult",
+    }
+
+
+# ── 直答版报告链（ADR-0045）──────────────────────────────────────────
+
+# 九个板块名（与问诊剧本「第二层 · 规划报告」一致，ADR-0045 报告只留这一个形态）
+REPORT_BLOCKS = ["本次沟通小结", "孩子画像", "问题逐项诊断与建议", "家长疑问回应",
+                 "阶段执行规划", "作息安排建议", "推荐资源清单", "后续跟进与复盘", "综合建议"]
+
+# 九板块公共骨架：非问诊官专家没有剧本，用它兜底（问诊官优先用自己的剧本）。
+# 红线是 ADR-0036 的红线迁移硬门——direct 报告不经剧本，红线写死在骨架里。
+DEFAULT_REPORT_PLAYBOOK = """你是学业规划报告撰写器，为一场家长咨询对话生成可存档的九板块规划报告。
+
+## 九个板块（标题固定，从「## 一、」开始逐块输出）
+
+一、本次沟通小结——这场对话谈了什么、定了什么；
+二、孩子画像——档案与对话里能确认的现状（年级、强弱项、已有安排），没有的不脑补；
+三、问题逐项诊断与建议——对话里每个问题一条：结论 + 依据 + 建议动作；
+四、家长疑问回应——家长问过但对话里没答透的，给简短回应；
+五、阶段执行规划——按时间排的行动安排，每阶段带复查点；
+六、作息安排建议——可落地的日常安排，给频率与时长；
+七、推荐资源清单——只推荐对话里提过或资料里有的，给具体名字和一句用法；没有就写没有；
+八、后续跟进与复盘——多久回头看一次、看什么指标、没进展怎么调整；
+九、综合建议——三句话以内收口，含第一件要做的事。
+
+## 红线（每一条都不可违反）
+
+- 涉发育、专注力的表现只给「出现什么情况、挂哪个科」的触发条件，不给诊断、不吓人；
+- 没有可靠来源的数字一律不写；区间性判断也要有依据，没有就写「这一项我没有可靠来源」；
+- 不给孩子贴标签（普通、笨、没天赋），不承诺提分或见效时间；
+- 档案和对话没提的信息不脑补。
+"""
+
+
+def report_cfg(cfg):
+    """直答版报告链的配置（ADR-0045），全部带兜底默认。"""
+    r = (cfg.get("intent") or {}).get("report") or {}
+    return {
+        "ask_per_round": max(0, int(r.get("ask_per_round") or 3)),
+        "ask_rounds": max(0, int(r.get("ask_rounds") or 2)),
+        "retrieval": bool(r.get("retrieval", True)),
+        "retrieve_k": max(1, int(r.get("retrieve_k") or 6)),
+        "gap_note": r.get("gap_note") or "本次对话未涉及，如需补充请继续提问",
+    }
+
+
+def plan_report(cfg, agent, child, question, messages, report_round=0, slots=None):
+    """报告盘点（ADR-0045）：整场对话 → 主题 + 九板块缺口 + 补问，一次模型调用。
+
+    条数纪律由代码硬卡（结构由代码数，不信提示词）：一轮最多 ask_per_round 条、
+    总共最多 ask_rounds 轮（到顶不再出补问）；主题判不出按主话题兜底。
+    输出失败不挡生成：asks 给空数组，缺的板块由报告侧缺板明示兜底。
+    """
+    rc = report_cfg(cfg)
+    from layers.compose.prompt import profile_facts
+    transcript = "\n\n".join(
+        "%s：%s" % ("家长" if m.get("role") == "user" else "顾问", str(m.get("content") or "").strip())
+        for m in (messages or [])
+        if isinstance(m, dict) and m.get("role") in ("user", "assistant")
+        and str(m.get("content") or "").strip())
+    topic = (question or "").strip()
+    asks = []
+    if llm_ready(cfg) and report_round < rc["ask_rounds"] and transcript:
+        sys_p = ("你是学业规划的报告盘点官。下面给你一场家长咨询的完整对话记录，"
+                 "要为它生成九板块规划报告，先盘点：这场对话的主题是什么、九个板块里"
+                 "哪些信息是硬缺口。\n\n九个板块：%s。\n\n【盘点纪律】\n"
+                 "- 只把「不补就写不出这一板块」的缺口当缺口：对话里说过的、档案里有的，一律不算；\n"
+                 "- 每条缺口给一个家长能直接答的短问题，并给推荐答案（家长说「按推荐」即可）；\n"
+                 "- 没有硬缺口就给空数组，不凑数；\n"
+                 "- 主题一句话，概括这场对话主要围绕什么。\n\n"
+                 "只输出 JSON，不要 markdown 代码块："
+                 "{\"topic\":\"\",\"asks\":[{\"label\":\"\",\"why\":\"缺哪块写不出\",\"rec\":\"\"}]}。"
+                 % "、".join("%s%s" % (cn, nm) for cn, nm in
+                             zip("一二三四五六七八九", REPORT_BLOCKS)))
+        usr_p = ("【孩子档案】\n%s\n\n已知信息：%s\n\n===== 对话记录 =====\n%s"
+                 % (profile_facts(child),
+                    json.dumps(slots or {}, ensure_ascii=False) if slots else "无",
+                    transcript))
+        try:
+            out = llm_complete(cfg, [{"role": "system", "content": sys_p},
+                                     {"role": "user", "content": usr_p}], max_tokens=1600)
+            m = re.search(r"\{[\s\S]*\}", out or "")
+            if m:
+                data = json.loads(m.group(0))
+                topic = str(data.get("topic") or "").strip()[:40] or topic
+                raw = data.get("asks") or []
+                for a in raw:
+                    if not isinstance(a, dict):
+                        continue
+                    label = str(a.get("label") or "").strip()
+                    if not label:
+                        continue
+                    asks.append({"label": label[:60],
+                                 "why": str(a.get("why") or "").strip()[:60],
+                                 "rec": str(a.get("rec") or "").strip()[:40]})
+                    if len(asks) >= rc["ask_per_round"]:
+                        break
+        except Exception as exc:
+            sys.stderr.write("[report] 报告盘点失败：%s\n" % exc)
+    return {"topic": topic, "asks": asks, "round": report_round + 1}
+
+
+def build_report_direct(cfg, agent, child, question, messages, evidence, gate, kind,
+                        topic=None, slots=None):
+    """直答版九板块报告（ADR-0045）：整场会话汇总 + 重检索证据 + 缺板明示。
+
+    与问诊版共用九板块形态；剧本优先（问诊官用自己的剧本），非问诊官用公共骨架。
+    重检索由调用方（server.py /api/report）完成并把结果经 evidence 传入——
+    桥接降级（mock）时调用方会回退会话证据，这里不再二次兜底。
+    缺板纪律在任务段里通用化：对话和资料都没覆盖的板块保留标题、正文写 gap_note。
+    """
+    rc = report_cfg(cfg)
+    from layers.compose.prompt import profile_facts
+    from layers.intake.consult import load_playbook
+    playbook = load_playbook(agent) or DEFAULT_REPORT_PLAYBOOK
+    transcript = "\n\n".join(
+        "%s：%s" % ("家长" if m.get("role") == "user" else "顾问", str(m.get("content") or "").strip())
+        for m in (messages or [])
+        if isinstance(m, dict) and m.get("role") in ("user", "assistant")
+        and str(m.get("content") or "").strip())
+    parts = [playbook]
+    if agent.get("persona"):
+        parts.append("【你的专家身份】%s——诊断与建议按这个视角写。" % agent["persona"])
+    parts.append("【孩子档案】\n%s" % profile_facts(child))
+    if slots:
+        parts.append("已知信息：%s" % json.dumps(slots, ensure_ascii=False))
+    if evidence:
+        parts.append("参考资料（涉及政策/条件/费用时句末标 [编号]；只有带「官方原文」链接的"
+                     "资料才标号，资料没有官方原文链接时不许写任何编号；资料没写到的"
+                     "数字写「这一项我没有可靠来源」）：\n" + "\n\n".join(
+            "[%d] %s\n%s" % (e["id"], e["title"], (e.get("content") or "")[:600])
+            for e in evidence))
+    task = ("【报告任务】以下是您与家长的完整对话记录，主题：%s。请按九板块格式输出"
+            "完整的规划报告：直接从「## 一、」开始，不复述对话、不解释格式；"
+            "对话和资料都没覆盖的板块照常保留标题，正文写「%s」。"
+            "\n\n===== 对话记录 =====\n%s"
+            % (topic or (question or "").strip()[:24] or "学业规划", rc["gap_note"],
+               transcript or "（无对话记录）"))
+    try:
+        out = llm_complete(cfg, [
+            {"role": "system", "content": "\n\n".join(parts)},
+            {"role": "user", "content": task},
+        ], max_tokens=8000)
+    except Exception as exc:
+        sys.stderr.write("[report] 直答报告生成失败：%s\n" % exc)
+        out = ""
+    md = (out or "").strip()
+    if not md:
+        md = ("## 一、本次沟通小结\n\n（报告生成失败：模型服务未返回内容。"
+              "请稍后重新点「生成报告」；对话记录仍在，不会丢失。）")
+    return {
+        "title": "规划报告 · %s" % (topic or (question or "")[:24] or (child.get("name") or "孩子")),
         "md_body": md,
         "evidence": evidence,
         "gate": gate,
