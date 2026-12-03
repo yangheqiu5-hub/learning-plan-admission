@@ -35,22 +35,26 @@ function makeEl(sel) {
 }
 const q = (sel) => {
   if (absent.has(sel)) return null;
-  const m = sel.match(/\[data-iv="([^"]+)"\]/);   // $('#pfInterest .opt[data-iv="暂时没有方向"]')
+  const m = sel.match(/\[data-iv="([^"]+)"\]/);
   if (m) return registry.chips.filter(c => c.dataset.iv === m[1])[0] || null;
   if (!nodes.has(sel)) nodes.set(sel, makeEl(sel));
   return nodes.get(sel);
 };
 const qa = (sel) => {
-  if (sel.indexOf('#pfInterest') >= 0) {
-    let list = registry.chips;
-    const m = sel.match(/\[data-iv="([^"]+)"\]/);
-    if (m) list = list.filter(c => c.dataset.iv === m[1]);
-    if (/\.on(\s|$)/.test(sel)) list = list.filter(c => c.classList.contains('on'));
-    return list;
+  if (sel.indexOf('.pf-chips') >= 0) {
+    // 家庭意向多选标签（2026-12-03）：`#view-profile .pf-chips .opt` 返回全部多选按钮
+    return registry.chips;
   }
   if (sel.indexOf('data-f') >= 0) return registry.f;
   if (sel.indexOf('data-i') >= 0) return registry.i;
   return [];
+};
+/* 多选组桩：collectProfile 用 $('#pfSchoolType') 找到组，再 box.querySelectorAll('.opt.on')。
+   真实 DOM 里是容器包着按钮；桩里给容器挂一个按选中态过滤的 querySelectorAll 即可。 */
+const bindChipGroup = (id, chips) => {
+  const box = q('#' + id);
+  box.querySelectorAll = (s) => (s === '.opt.on' ? chips.filter(c => c.classList.contains('on')) : []);
+  return box;
 };
 
 const sandbox = {
@@ -81,8 +85,9 @@ sandbox.window.document = sandbox.document;
 sandbox.globalThis = sandbox;
 
 /* 把内部符号挂到 context 上：同一段脚本里的 const 才能被后面的测试体看见 */
-const EXPOSE = '\n;globalThis.__t = { S, PF_SEGS, GRADES, ROLES, INTEREST_OPTS, GOAL_OPTS, '
-  + 'INVEST_OPTS, renderProfile, collectProfile, profEdit, activeChild, roleVal, '
+const EXPOSE = '\n;globalThis.__t = { S, PF_SEGS, GRADES, ROLES, SCHOOL_TYPE_OPTS, GOAL_OPTS, '
+  + 'INVEST_OPTS, INTENT_MULTI, renderProfile, collectProfile, profEdit, activeChild, roleVal, '
+  + 'goalText, hasOther, '
   + 'get profSec() { return profSec; }, set profSec(v) { profSec = v; } };\n';
 
 vm.createContext(sandbox);
@@ -125,82 +130,107 @@ setTimeout(() => {
   ok('年级下拉仍含高三', basicEdit.indexOf('>高三</option>') >= 0);
   ok('基本信息编辑态无成绩输入框', basicEdit.indexOf('data-s=') < 0);
 
-  /* 4. 阅读态 / 编辑态：家庭意向 */
+  /* 4. 阅读态 / 编辑态：家庭意向（2026-12-03 用户口径，5 项） */
   const c = T.S.profile.children[0];
   c.intention = { schoolType: '公办', school: '中关村三小', interest: '体育类、科技类',
                   goal: '其他', goalOther: '想走科技竞赛', awards: '省级机器人一等奖', invest: '3—6 万' };
   const intent = render('intent');
   ok('阅读态显示填写的「其他」文本而不是「其他」二字',
     intent.indexOf('想走科技竞赛') >= 0 && intent.indexOf('>其他<') < 0);
-  ok('阅读态含赛事奖项与资金投入',
+  ok('阅读态含赛事奖项与资金投入（旧档位文案原样显示）',
     intent.indexOf('省级机器人一等奖') >= 0 && intent.indexOf('3—6 万') >= 0);
+  ok('阅读态不再展示「兴趣方向」', intent.indexOf('兴趣方向') < 0 && intent.indexOf('体育类') < 0);
+  ok('阅读态 5 项标签齐全',
+    ['升学目标期待', '目标学校', '兴趣培养主要目标', '赛事奖项', '资金投入']
+      .every(t => intent.indexOf(t) >= 0));
 
   const intentEdit = render('intent', true);
-  ok('升学目标是公办/民办/国际学校', ['公办', '民办', '国际学校'].every(o => intentEdit.indexOf('>' + o + '</option>') >= 0));
-  ok('升学目标不再有「还没定」选项', intentEdit.indexOf('还没定') < 0);
-  ok('兴趣方向是六个多选标签',
-    T.INTEREST_OPTS.every(o => intentEdit.indexOf('data-iv="' + o + '"') >= 0) && intentEdit.indexOf('id="pfInterest"') >= 0);
-  ok('兴趣方向不再是自由输入框', intentEdit.indexOf('data-i="interest"') < 0);
-  ok('主要目标六选一', T.GOAL_OPTS.every(o => intentEdit.indexOf('>' + o + '</option>') >= 0));
+  ok('升学目标期待是多选标签（三选）',
+    T.SCHOOL_TYPE_OPTS.every(o => intentEdit.indexOf('data-iv="' + o + '"') >= 0)
+    && intentEdit.indexOf('id="pfSchoolType"') >= 0
+    && intentEdit.indexOf('data-k="schoolType"') >= 0);
+  ok('升学目标不再是下拉单选', intentEdit.indexOf('data-i="schoolType"') < 0);
+  ok('兴趣培养主要目标是多选标签（六项）',
+    T.GOAL_OPTS.every(o => intentEdit.indexOf('data-iv="' + o + '"') >= 0)
+    && intentEdit.indexOf('id="pfGoal"') >= 0 && intentEdit.indexOf('data-k="goal"') >= 0);
+  ok('主要目标不再是下拉单选', intentEdit.indexOf('data-i="goal"') < 0);
   ok('选了「其他」才出现 goalOther 输入框', intentEdit.indexOf('data-i="goalOther"') >= 0
     && intentEdit.indexOf('想走科技竞赛') >= 0);
-  ok('资金投入五档', T.INVEST_OPTS.every(o => intentEdit.indexOf('>' + o + '</option>') >= 0));
+  ok('资金投入五档（新文案）',
+    T.INVEST_OPTS.every(o => intentEdit.indexOf('>' + o + '</option>') >= 0));
+  ok('旧投资档位归一化到新文案并选中（不被清掉）',
+    /<option selected>3-6万<\/option>/.test(intentEdit));
   ok('已移除目标专业', intentEdit.indexOf('data-i="major"') < 0 && intent.indexOf('目标专业') < 0);
+  ok('不再渲染兴趣方向多选', intentEdit.indexOf('id="pfInterest"') < 0
+    && intentEdit.indexOf('暂时没有方向') < 0);
 
   c.intention.goal = '为特长升学做准备';
   const intentEdit2 = render('intent', true);
   ok('未选「其他」时不出现 goalOther 输入框', intentEdit2.indexOf('data-i="goalOther"') < 0);
+
+  /* 4b. 多选串读档：多个目标按顿号切开、都点亮；「其他」有填写时读档显示填写内容 */
+  c.intention.goal = '为特长升学做准备、综合能力培养';
+  c.intention.schoolType = '公办、民办';
+  const intentEdit3 = render('intent', true);
+  ok('多选的目标都点亮',
+    intentEdit3.indexOf('class="opt on" data-k="goal" data-iv="为特长升学做准备"') >= 0
+    && intentEdit3.indexOf('class="opt on" data-k="goal" data-iv="综合能力培养"') >= 0);
+  ok('多选未选的项不点亮',
+    intentEdit3.indexOf('class="opt on" data-k="goal" data-iv="丰富课外生活"') < 0);
+  ok('阅读态多选目标用顿号连读', T.goalText(c.intention) === '为特长升学做准备、综合能力培养',
+    T.goalText(c.intention));
+  ok('「其他」+填写文本时读档显示填写内容',
+    T.goalText({ goal: '其他', goalOther: '想走科技竞赛' }) === '想走科技竞赛');
+  ok('hasOther 认多选里的「其他」', T.hasOther('为特长升学做准备、其他') === true
+    && T.hasOther('综合能力培养') === false);
 
   /* 5. 写回：collectProfile 读到的结构 */
   const mk = (attr, key, val) => ({ dataset: { [attr]: key }, value: val });
   registry.f = [mk('f', 'name', '小启'), mk('f', 'gender', '女'), mk('f', 'role', '妈妈'),
                 mk('f', 'grade', '幼儿园大班'), mk('f', 'province', '北京市'),
                 mk('f', 'city', '北京市'), mk('f', 'district', '海淀区')];
-  registry.i = [mk('i', 'schoolType', '公办'), mk('i', 'school', '中关村三小'),
-                mk('i', 'goal', '其他'), mk('i', 'goalOther', '想走科技竞赛'),
-                mk('i', 'awards', '省级机器人一等奖'), mk('i', 'invest', '3—6 万')];
-  registry.chips = [
-    Object.assign(makeEl('chip'), { dataset: { iv: '体育类' }, classList: { contains: () => true } }),
-    Object.assign(makeEl('chip'), { dataset: { iv: '科技类' }, classList: { contains: () => true } }),
-  ];
-  absent.delete('#pfInterest');
+  registry.i = [mk('i', 'school', '中关村三小'),
+                mk('i', 'goalOther', '想走科技竞赛'),
+                mk('i', 'awards', '省级机器人一等奖'), mk('i', 'invest', '3-6万')];
+  const chipEl = (k, iv, on) => {
+    const el = Object.assign(makeEl('chip'), { dataset: { k, iv } });
+    if (on) el.classList.add('on');
+    return el;
+  };
+  const schoolChips = [chipEl('schoolType', '公办', true), chipEl('schoolType', '民办', true),
+                       chipEl('schoolType', '国际学校', false)];
+  const goalChips = [chipEl('goal', '丰富课外生活', false), chipEl('goal', '为特长升学做准备', true),
+                     chipEl('goal', '其他', true)];
+  bindChipGroup('pfSchoolType', schoolChips);
+  bindChipGroup('pfGoal', goalChips);
+  registry.chips = schoolChips.concat(goalChips);
+  absent.delete('#pfSchoolType'); absent.delete('#pfGoal');
   T.collectProfile();
   const k = T.activeChild();
   ok('写回基本信息', k.name === '小启' && k.role === '妈妈' && k.grade === '幼儿园大班' && k.district === '海淀区');
-  ok('写回家庭意向', k.intention.schoolType === '公办' && k.intention.goal === '其他'
+  ok('写回家庭意向（自由填写项）', k.intention.school === '中关村三小'
     && k.intention.goalOther === '想走科技竞赛' && k.intention.awards === '省级机器人一等奖'
-    && k.intention.invest === '3—6 万');
-  ok('多选兴趣方向存成顿号串', k.intention.interest === '体育类、科技类', k.intention.interest);
+    && k.intention.invest === '3-6万');
+  ok('多选升学目标存成顿号串', k.intention.schoolType === '公办、民办', k.intention.schoolType);
+  ok('多选主要目标存成顿号串（含「其他」）', k.intention.goal === '为特长升学做准备、其他',
+    k.intention.goal);
+  ok('兴趣方向退役后不再被写回', k.intention.interest === '体育类、科技类', k.intention.interest);
   ok('不再写 scores', !('scores' in k));
 
-  /* 6. 多选标签的互斥：选「暂时没有方向」清掉其他，选别的反过来清掉它 */
-  registry.chips = T.INTEREST_OPTS.map(o => {
-    const el = makeEl('chip');
-    el.dataset.iv = o;
-    return el;
-  });
-  render('intent', true);                       // 重渲染才会把 onclick 绑到这批 chip 上
-  const chip = (o) => registry.chips.filter(c => c.dataset.iv === o)[0];
-  chip('体育类').onclick();
-  chip('科技类').onclick();
-  ok('多选可同时选中两项', chip('体育类').classList.contains('on') && chip('科技类').classList.contains('on'));
-  chip('暂时没有方向').onclick();
-  ok('选「暂时没有方向」清掉其他项',
-    chip('暂时没有方向').classList.contains('on') && !chip('体育类').classList.contains('on')
-    && !chip('科技类').classList.contains('on'));
-  chip('艺术类').onclick();
-  ok('再选具体方向会清掉「暂时没有方向」',
-    chip('艺术类').classList.contains('on') && !chip('暂时没有方向').classList.contains('on'));
-  chip('艺术类').onclick();
-  ok('再点一次取消选中', !chip('艺术类').classList.contains('on'));
+  /* 6. 多选整组收集：全部取消勾选 → 存成空串（能清掉旧值） */
+  goalChips.forEach(x => x.classList.remove('on'));
+  T.collectProfile();
+  ok('取消全部勾选后清空该组', k.intention.goal === '', JSON.stringify(k.intention.goal));
 
-  /* 7. 档案页不在意向段时，不能顺手把 interest 清空 */
-  c.intention.interest = '体育类、科技类';
-  absent.add('#pfInterest');
+  /* 7. 档案页不在意向段时，不能顺手把多选组清掉（组元素不在页面上） */
+  c.intention.goal = '为特长升学做准备、综合能力培养';
+  absent.add('#pfSchoolType'); absent.add('#pfGoal');
   registry.i = [];
   T.collectProfile();
+  ok('切到别的分段不误清多选目标', k.intention.goal === '为特长升学做准备、综合能力培养',
+    k.intention.goal);
   ok('切到别的分段不误清兴趣方向', k.intention.interest === '体育类、科技类', k.intention.interest);
-  absent.delete('#pfInterest');
+  absent.delete('#pfSchoolType'); absent.delete('#pfGoal');
 
   /* 8. 老档案的身份值不在新选项里，按未填处理 */
   ok('旧的「家长 / 其他监护人」当未填', T.roleVal({ role: '家长' }) === '' && T.roleVal({ role: '妈妈' }) === '妈妈',

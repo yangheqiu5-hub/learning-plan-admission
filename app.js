@@ -1553,10 +1553,16 @@ const GRADES = ['幼儿园小班', '幼儿园中班', '幼儿园大班',
                 '一年级', '二年级', '三年级', '四年级', '五年级', '六年级',
                 '初一', '初二', '初三', '高一', '高二', '高三'];
 const ROLES = ['爸爸', '妈妈', '爷爷', '奶奶', '姥姥', '姥爷', '其他'];
-const INTEREST_OPTS = ['体育类', '艺术类', '科技类', '数理类', '人文类', '暂时没有方向'];
-const GOAL_OPTS = ['丰富课外生活，培养孩子爱好', '为特长升学做准备', '缓解课内的学业压力，调节情绪',
+/* 家庭意向（2026-12-03 用户口径）：升学目标期待与兴趣培养目标都改多选；
+   「兴趣方向」（体育/艺术/科技…）退役，不再显示也不编辑，旧档案里的值保留不动。 */
+const SCHOOL_TYPE_OPTS = ['公办', '民办', '国际学校'];
+const GOAL_OPTS = ['丰富课外生活', '为特长升学做准备', '缓解课内的学业压力，调节情绪',
                    '综合能力培养', '身边其他孩子都在学，不想孩子落后', '其他'];
-const INVEST_OPTS = ['1 万以内', '1—3 万', '3—6 万', '6—10 万', '10 万以上'];
+const INVEST_OPTS = ['1万以内', '1-3万', '3-6万', '6-10万', '10万以上'];
+/* 投资档位文案改过（旧值带空格与破折号，如「3—6 万」）：老档案下拉要能原样显示，
+   否则一进编辑态 select 取到空值，存回去就把家长填过的档位清掉了。 */
+const INVEST_ALIAS = { '1 万以内': '1万以内', '1—3 万': '1-3万', '3—6 万': '3-6万',
+                       '6—10 万': '6-10万', '10 万以上': '10万以上' };
 
 /* ---------------- 成长档案 ---------------- */
 let profSec = 'basic';
@@ -1672,24 +1678,24 @@ function renderProfile() {
   }
 
   if (profSec === 'intent') {
-    /* 「其他」是唯一带自由文本的选项：选它才展开输入框，读档时显示填的文字而不是「其他」两个字 */
-    const goalTxt = it.goal === '其他' ? (it.goalOther || '其他') : it.goal;
+    /* 2026-12-03 用户口径：5 项——升学目标期待（多选）、目标学校（自由填）、
+       兴趣培养方向主要目标（多选，选「其他」可自由填）、赛事奖项（自由填）、资金投入（选择）。
+       「其他」是唯一带自由文本的选项：勾上才展开输入框，读档时显示填的文字而不是「其他」两个字。 */
     body = pfCard('intent', '家庭意向',
       '<div class="pf-grid">'
-      + pfItem('升学目标', it.schoolType) + pfItem('目标学校', it.school)
-      + pfItem('兴趣方向', it.interest) + pfItem('主要目标', goalTxt)
+      + pfItem('升学目标期待', it.schoolType) + pfItem('目标学校', it.school)
+      + pfItem('兴趣培养主要目标', goalText(it))
       + pfItem('赛事奖项', it.awards) + pfItem('资金投入', it.invest)
       + '</div>'
       + '<p class="pf-note">这部分决定回答的取向，没想好可以留空，之后随时补。</p>',
-      field('升学目标', select('i.schoolType', ['公办', '民办', '国际学校'], it.schoolType))
-      + field('目标学校', '<input data-i="school" value="' + esc(it.school) + '" placeholder="下一阶段准备冲刺的学校">')
-      + field('兴趣方向', interestChips(it.interest), true)
-      + field('主要目标', select('i.goal', GOAL_OPTS, it.goal))
-      + (it.goal === '其他'
+      field('升学目标期待（可多选）', multiChips('schoolType', 'pfSchoolType', SCHOOL_TYPE_OPTS, it.schoolType), true)
+      + field('目标学校名称', '<input data-i="school" value="' + esc(it.school) + '" placeholder="下一阶段准备冲刺的学校">')
+      + field('兴趣培养方向主要目标（可多选）', multiChips('goal', 'pfGoal', GOAL_OPTS, it.goal), true)
+      + (hasOther(it.goal)
           ? field('其他目标', '<input data-i="goalOther" value="' + esc(it.goalOther) + '" placeholder="请填写您的目标">')
           : '')
-      + field('赛事奖项', '<input data-i="awards" value="' + esc(it.awards) + '" placeholder="省级以上，多项用顿号隔开">')
-      + field('资金投入', select('i.invest', INVEST_OPTS, it.invest))
+      + field('省级以上赛事奖项', '<input data-i="awards" value="' + esc(it.awards) + '" placeholder="多项用顿号隔开">')
+      + field('近一年课外教育投入', select('i.invest', INVEST_OPTS, it.invest))
     );
   }
 
@@ -1762,48 +1768,64 @@ function renderProfile() {
     toast('已回填到档案');
   };
 
-  /* 兴趣方向是多选标签：选「暂时没有方向」清掉其他，选了别的反过来清掉它 */
-  $$('#pfInterest .opt').forEach(b => b.onclick = () => {
-    const on = !b.classList.contains('on');
-    if (b.dataset.iv === '暂时没有方向') {
-      $$('#pfInterest .opt').forEach(x => x.classList.remove('on'));
-      if (on) b.classList.add('on');
-    } else {
-      b.classList.toggle('on', on);
-      if (on) {
-        const none = $('#pfInterest .opt[data-iv="暂时没有方向"]');
-        if (none) none.classList.remove('on');
-      }
-    }
+  /* 家庭意向多选标签：点一下切换选中并落内存；「主要目标」变化要重渲染，
+     才能按「其他」是否勾选展开/收起自由填写框 */
+  $$('#view-profile .pf-chips .opt').forEach(b => b.onclick = () => {
+    b.classList.toggle('on');
+    const key = b.dataset.k || '';
     collectProfile();
+    if (key === 'goal') renderProfile();
   });
 
-  /* 输入即时落内存，避免切段丢改动；改「主要目标」要重渲染，才能展开/收起「其他」输入框 */
+  /* 输入即时落内存，避免切段丢改动；其余 input/select 直接收集即可 */
   $$('#view-profile input, #view-profile select').forEach(el => el.onchange = () => {
     collectProfile();
-    if (el.dataset.i === 'goal') renderProfile();
   });
 }
 
 function field(label, inner, wide) {
   return '<div class="field' + (wide ? ' wide' : '') + '"><label>' + esc(label) + '</label>' + inner + '</div>';
 }
-/* 兴趣方向多选：存成「体育类、科技类」一个字符串，与槽位映射、提示词注入的既有格式一致 */
-function interestChips(val) {
-  const on = String(val || '').split(/[、,，]/).map(s => s.trim()).filter(Boolean);
-  return '<div class="pf-opts" id="pfInterest">' + INTEREST_OPTS.map(o =>
-    '<button type="button" class="opt' + (on.indexOf(o) >= 0 ? ' on' : '') + '" data-iv="' + esc(o) + '">' + esc(o) + '</button>'
+/* 家庭意向多选标签：存成「公办、民办」一个字符串（与旧单选值天然兼容——单值按顿号切也是它自己）。
+   每个按钮带 data-k（写回 intention 的哪个键），容器带 id 供 collectProfile 整组收集。 */
+function multiChips(key, id, opts, val) {
+  const on = chipsOn(val);
+  return '<div class="pf-opts pf-chips" id="' + id + '">' + opts.map(o =>
+    '<button type="button" class="opt' + (on.indexOf(o) >= 0 ? ' on' : '') + '"'
+    + ' data-k="' + key + '" data-iv="' + esc(o) + '">' + esc(o) + '</button>'
   ).join('') + '</div>';
+}
+/* 意向里的多选组：id ↔ 写回键。收集按整组重算，没勾就是空串（要能清掉旧值）。 */
+const INTENT_MULTI = [['pfSchoolType', 'schoolType'], ['pfGoal', 'goal']];
+function chipsOn(val) {
+  return String(val || '').split(/[、,，]/).map(s => s.trim()).filter(Boolean);
+}
+/* 多选里勾了「其他」才展开自由填写框；历史单选值 '其他' 同样算勾上 */
+function hasOther(val) {
+  return chipsOn(val).indexOf('其他') >= 0;
+}
+/* 阅读态：勾了「其他」的那一格显示家长自己填的文字，而不是「其他」两个字 */
+function goalText(it) {
+  const parts = chipsOn((it || {}).goal);
+  if (!parts.length) return '';
+  const other = String((it || {}).goalOther || '').trim();
+  return parts.map(p => (p === '其他' && other) ? other : p).join('、');
 }
 /* 老档案里的「家长 / 其他监护人」已不在选项里，渲染时当未填，免得下拉与读档显示打架 */
 function roleVal(c) {
   const r = (c && c.role) || '';
   return ROLES.indexOf(r) >= 0 ? r : '';
 }
+/* 老档案里投资档位是旧文案（「3—6 万」），不在新选项里也要能显示，
+   否则一进编辑态 select 取空值、存回去就把家长填过的档位清掉 */
 function select(key, opts, val) {
+  const v = String(val || '').trim();
+  const alias = key.startsWith('i.') && key === 'i.invest' && INVEST_ALIAS[v] ? INVEST_ALIAS[v] : v;
+  const options = opts.slice();
+  if (alias && options.indexOf(alias) < 0) options.push(alias);
   return '<select data-' + (key.startsWith('i.') ? 'i' : 'f') + '="' + key.replace('i.', '') + '">'
     + '<option value="">请选择</option>'
-    + opts.map(o => '<option' + (o === val ? ' selected' : '') + '>' + esc(o) + '</option>').join('')
+    + options.map(o => '<option' + (o === alias ? ' selected' : '') + '>' + esc(o) + '</option>').join('')
     + '</select>';
 }
 
@@ -1814,10 +1836,14 @@ function collectProfile() {
   $$('#view-profile input[data-i],#view-profile select[data-i]').forEach(el => {
     c.intention = c.intention || {}; c.intention[el.dataset.i] = el.value.trim();
   });
-  if ($('#pfInterest')) {
+  /* 多选组（升学目标期待 / 兴趣培养主要目标）：整组重算，没勾就是空串。
+     只在编辑态（元素在页面上）才动，切到别的分段不能顺手清掉。 */
+  INTENT_MULTI.forEach(pair => {
+    const box = $('#' + pair[0]);
+    if (!box || typeof box.querySelectorAll !== 'function') return;
     c.intention = c.intention || {};
-    c.intention.interest = $$('#pfInterest .opt.on').map(b => b.dataset.iv).join('、');
-  }
+    c.intention[pair[1]] = Array.from(box.querySelectorAll('.opt.on')).map(b => b.dataset.iv).join('、');
+  });
   if (c.demo && c.name !== '示例孩子') c.demo = false;
   save(LS.profile, S.profile);
 }
