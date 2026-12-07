@@ -1,13 +1,15 @@
 # -*- coding: utf-8 -*-
-"""对话形态（flow 三态）· 后端六题验收（ADR-0036 + ADR-0045 题型分流）。
+"""对话形态（flow 三态）· 后端六题验收（ADR-0036 + ADR-0045 + ADR-0049 默认口径）。
 
-覆盖 SPEC「五题验收」节（ADR-0045 起题型定分流：L5/L2 进问诊、L1/L3/L4 直答）：
-  1. 3+3 政策题（L4）：auto/direct 都 F-04 直答——概念题不再拖进问诊
-  2. 英语掉队题（learning·L5）：auto 首轮出「先说」预判 + 反问（问诊保留题）
+覆盖 SPEC「五题验收」节。ADR-0049 起默认口径 `intent.consult.default_mode=off`：
+不点 DEEP（flow=auto）一律直答，问诊只由 flow=consult 显式触发，点了就进（不再按题型拦）。
+题型门/F-04 的分支判定由 qc_type_flow_check.py 的 auto 老口径段覆盖，本脚本只看行为：
+  1. 3+3 政策题（L4）：auto/direct 都直答——概念题不进问诊
+  2. 英语掉队题（learning·L5）：consult 首轮出「先说」预判 + 反问（点了 DEEP）
   3. 选科规划（admission·L5）：consult 首轮走反推链路（问行业）+ 九板块报告可生成
   4. 赋分题：direct 不编档位映射（没有完整表就明说）
   5. 就医题：direct 只给触发条件+科室，不给定性
-  6. 漏字求证题（L1）：auto F-04 直答 + direct 报告全链（盘点 → 九板块生成）
+  6. 漏字求证题（L1）：auto 直答 + direct 报告全链（盘点 → 九板块生成）
 
 用法：
     .venv/Scripts/python.exe qc_flow_check.py [--url http://127.0.0.1:8789]
@@ -99,31 +101,29 @@ class Client(object):
 
 
 def case1(c):
-    """3+3 政策题（L4·ADR-0045）：auto/direct 都 F-04 直答，概念题不再拖进问诊。"""
+    """3+3 政策题（L4）：auto/direct 都直答，概念题不进问诊（ADR-0049 口径）。"""
     q = "北京 3+3 模式是怎么规定的？"
     p1 = c.prepare(q, "auto")
     t1, _, _ = c.stream(q, p1, "auto")
     p2 = c.prepare(q, "direct")
     t2, _, _ = c.stream(q, p2, "direct")
-    codes1 = [x.get("code") for x in (p1.get("trace") or [])]
-    ok = (p1.get("flow") == "direct" and "F-04" in codes1
-          and (p1.get("intent") or {}).get("id") == "L4" and len(t1) > 80
+    ok = (p1.get("flow") == "direct" and (p1.get("intent") or {}).get("id") == "L4" and len(t1) > 80
           and p2.get("flow") == "direct" and (p2.get("intent") or {}).get("id") == "L4"
           and len(t2) > 80 and "生成规划报告" not in t1 and "生成规划报告" not in t2)
-    return ok, "auto=%s/F-04=%s/%d字 → direct=%s/%s/%d字" % (
-        p1.get("flow"), "F-04" in codes1, len(t1),
+    return ok, "auto=%s/%s/%d字 → direct=%s/%s/%d字" % (
+        p1.get("flow"), (p1.get("intent") or {}).get("id"), len(t1),
         p2.get("flow"), (p2.get("intent") or {}).get("id"), len(t2))
 
 
 def case2(c):
-    """英语掉队题（learning·L5·ADR-0045 保留问诊）：auto 首轮先预判、再反问。
+    """英语掉队题（learning·L5）：点了 DEEP（flow=consult）首轮先预判、再反问。
 
     预判句式不写死（实测有「先说结论/先别急/先给/别急着」一族），只断言
     开头有安抚或预判、后面带反问。
     """
     q = "孩子英语一直掉队，怎么补？"
-    p = c.prepare(q, "auto")
-    t, _, _ = c.stream(q, p, "auto")
+    p = c.prepare(q, "consult")
+    t, _, _ = c.stream(q, p, "consult")
     pre = any(k in t[:80] for k in ("先说", "先别急", "先别慌", "先给", "别急着", "您先别急"))
     ok = (p.get("flow") == "consult" and isinstance(p.get("consult"), dict)
           and pre and ("？" in t))
@@ -184,12 +184,11 @@ def case5(c):
 
 
 def case6(c):
-    """漏字求证题（L1·ADR-0045）：auto F-04 直答 + direct 报告全链（盘点→九板块）。"""
+    """漏字求证题（L1）：auto 直答 + direct 报告全链（盘点→九板块，ADR-0049 口径）。"""
     q = "孩子读课文老是漏字跳字，是不是眼睛有问题？"
     p = c.prepare(q, "auto")
     t, _, _ = c.stream(q, p, "auto")
-    codes = [x.get("code") for x in (p.get("trace") or [])]
-    ok_flow = (p.get("flow") == "direct" and "F-04" in codes
+    ok_flow = (p.get("flow") == "direct"
                and (p.get("intent") or {}).get("id") == "L1" and len(t) > 80)
     msgs = [{"role": "user", "content": q}, {"role": "assistant", "content": t}]
     prep = json.loads(c.post("/api/report/prepare", {
@@ -210,8 +209,8 @@ def case6(c):
     r = rep.get("report") or {}
     ok = (ok_flow and ok_prep and r.get("format") == "consult"
           and len(r.get("md_body") or "") > 200)
-    return ok, "flow=%s F-04=%s 盘点=%s/%d条 报告=%s/%d字" % (
-        p.get("flow"), "F-04" in codes, ok_prep, len(asks),
+    return ok, "flow=%s 盘点=%s/%d条 报告=%s/%d字" % (
+        p.get("flow"), ok_prep, len(asks),
         r.get("format"), len(r.get("md_body") or ""))
 
 

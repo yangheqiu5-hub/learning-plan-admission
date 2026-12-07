@@ -137,6 +137,31 @@ q('#deepMode').onchange();
 ok('流式中途切换被挡回滚', q('#deepMode').checked === false && T.deepFlow() === 'auto');
 T.S.streaming = false;
 
+/* 7b. 会话锚定（ADR-0049）：本场以问诊开过口 → 后续轮固定 consult，关按钮也不回退 */
+T.newConv();
+T.S.deepAllowed = true;
+T.S.deepMode = false;                    // 用户这轮没点 DEEP
+ok('新会话未问诊：deepFlow=auto', T.deepFlow() === 'auto', T.deepFlow());
+const cva = T.curConv();
+cva.flowLock = 'consult';                // 模拟 prepare 返回 flow=consult 后写入的锁
+ok('锚定后关按钮仍 consult', T.deepFlow() === 'consult', T.deepFlow());
+T.S.deepMode = true;                     // 开了也还是 consult（不冲突）
+ok('锚定后开按钮仍 consult', T.deepFlow() === 'consult', T.deepFlow());
+T.S.deepAllowed = false;                 // 急停也不解锚（形态整场不变）
+ok('锚定后急停仍 consult', T.deepFlow() === 'consult', T.deepFlow());
+T.S.deepAllowed = true;
+T.S.deepMode = false;
+T.newConv();                             // 新对话解除锚定
+ok('新对话解除锚定 → auto', T.deepFlow() === 'auto', T.deepFlow());
+
+/* 7c. 旧会话兜底（ADR-0049）：没有 flowLock、但有未收口的 conv.consult → 仍按 consult 续 */
+const cvc = T.curConv();
+cvc.consult = { round: 2, closed: false };
+ok('旧问诊会话（无 flowLock）→ consult', T.deepFlow() === 'consult', T.deepFlow());
+cvc.consult.closed = true;
+ok('旧会话已收口且无锁 → auto', T.deepFlow() === 'auto', T.deepFlow());
+T.newConv();
+
 /* 8. 报告按钮按 flow 显隐（ADR-0045：direct 常显、问诊只在收口条显示；aiEl 输出 innerHTML） */
 const mk = (m) => T.aiEl(Object.assign({ id: 'm', done: true, failed: false, kind: 'GENERAL', evidence: [], text: '测试回答' }, m)).innerHTML;
 ok('direct 轮显示报告按钮', mk({ flow: 'direct' }).indexOf('生成规划报告') >= 0);

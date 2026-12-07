@@ -1,14 +1,21 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""题型分流问诊（ADR-0045）：L5/L2 进剧本问诊，L1/L3/L4 走标准流直答。
+"""题型分流问诊（ADR-0045 + ADR-0049）：DEEP 是否与默认形态两种口径。
+
+ADR-0049 起默认口径 `intent.consult.default_mode=off`：不点 DEEP（flow=auto）一律直答，
+问诊只由按钮显式触发（flow=consult），且点了就进——不再按题型拦。
+本脚本两段跑：off 段验新口径，auto 段验老口径仍可回退（config 每次 POST 重读）。
 
 用法：python qc_type_flow_check.py（离线、无参数；进程内起服务，端口 8793）
 前提：仓库根可导入；.qc_tmp/ 可写；模型用替身（server.detect_intent / llm_stream_iter
 打桩），不改写仓库 config.json；桥接未起时检索走 mock 降级，不影响 flow 断言。
-断言（M1 分流面）：
-  prepare：L5/L2→问诊官=consult；L1/L3/L4→问诊官=F-04 direct；非问诊官任意型=direct 无码；
-           词根兜底/判定异常=F-04 direct；ask_round>0 锚定 consult；强制 consult+L4=F-04 direct。
-  chat：L5 auto=剧本进 prompt；L4 auto=标准流 prompt；ask_round>0+L4=剧本进 prompt（锚定）。
+断言（M1a off 口径：不点=直答、点了就进）：
+  prepare：L5/L2/L1/L4 auto=direct 无码；L5/L1/L4 consult=consult；
+           非问诊官 consult=F-01 direct；词根兜底 consult=F-04 direct；
+           ask_round>0 不吃来源门（锚定）。
+  chat：L5 auto=标准流 prompt；L5/L1 consult=剧本进 prompt。
+断言（M1b auto 老口径：问诊官×题型门自动判，ADR-0045）：
+  prepare：L5/L2 auto=consult；L1/L3/L4 auto=F-04 direct；L1 consult 仍 F-04 direct。
 断言（M2 报告链，ADR-0045 直答版）：
   盘点：一轮 ≤3 条硬卡（替身给 5 条只留 3）；report_round≥2 封顶不再出补问；
   生成：直答版同为九板块（format=consult + md_body），主题进生成 prompt；
@@ -48,7 +55,7 @@ def check(name, cond, detail=""):
         print("❌ %s %s" % (name, detail))
 
 
-def prep_cfg():
+def prep_cfg(default_mode="off"):
     os.makedirs(TMP, exist_ok=True)
     cfg = json.load(open(ORIG, encoding="utf-8"))
     app = cfg.setdefault("app", {})
@@ -67,7 +74,12 @@ def prep_cfg():
         (sec.get(key) or {})["enabled"] = False
     rag["type_backfill"] = False
     ic = cfg.setdefault("intent", {})
-    (ic.setdefault("consult", {}))["types"] = ["L5", "L2"]
+    con = ic.setdefault("consult", {})
+    con["types"] = ["L5", "L2"]
+    con["default_mode"] = default_mode
+    # 路由固定 rule 口径（ADR-0051）：本脚本验的是 flow/题型分流，用替身判型，
+    # 不能让 llm 路由在离线场景真调模型（否则每次跑都要网、还要 1—2 秒/题）。
+    (cfg.setdefault("routing", {}))["mode"] = "rule"
     with open(CFG, "w", encoding="utf-8", newline="\n") as f:
         json.dump(cfg, f, ensure_ascii=False, indent=2)
         f.write("\n")
@@ -152,74 +164,94 @@ def main():
     th.start()
     try:
         # ── prepare 面 ──────────────────────────────────────────
+        # ── M1a：off 口径（ADR-0049）——不点 DEEP 一律直答、点了就进 ──────
+        print("\n── off 口径：不点 DEEP=直答，点了就进 ──")
         d = prepare("孩子英语一直掉队，怎么补", stub=stub_intent("L5", MODEL % "L5"))
-        check("L5→问诊官 consult", d.get("flow") == "consult" and d.get("intent", {}).get("id") == "L5"
-              and isinstance(d.get("consult"), dict),
-              "flow=%s intent=%s" % (d.get("flow"), d.get("intent")))
+        check("off auto L5→直答", d.get("flow") == "direct"
+              and d.get("intent", {}).get("id") == "L5"
+              and "F-04" not in [t.get("code") for t in d.get("trace") or []],
+              "flow=%s codes=%s" % (d.get("flow"), [t.get("code") for t in d.get("trace") or []]))
 
         d = prepare("先补数学还是先补英语", stub=stub_intent("L2", MODEL % "L2"))
-        check("L2→问诊官 consult", d.get("flow") == "consult", "flow=%s" % d.get("flow"))
+        check("off auto L2→直答", d.get("flow") == "direct", "flow=%s" % d.get("flow"))
 
-        d = prepare("北京中考体育多少分", stub=stub_intent("L4", MODEL % "L4"))
-        codes = [t.get("code") for t in d.get("trace") or []]
-        check("L4→问诊官 F-04 direct", d.get("flow") == "direct" and "F-04" in codes
-              and d.get("intent", {}).get("id") == "L4",
-              "flow=%s codes=%s" % (d.get("flow"), codes))
+        d = prepare("孩子英语一直掉队，怎么补", extra={"flow": "consult"},
+                    stub=stub_intent("L5", MODEL % "L5"))
+        check("off consult L5→问诊", d.get("flow") == "consult"
+              and isinstance(d.get("consult"), dict), "flow=%s" % d.get("flow"))
 
-        d = prepare("孩子上课总走神，是不是专注力有问题", stub=stub_intent("L1", MODEL % "L1"))
-        check("L1→问诊官 F-04 direct", d.get("flow") == "direct"
-              and "F-04" in [t.get("code") for t in d.get("trace") or []], "flow=%s" % d.get("flow"))
-
-        d = prepare("为啥写作不要天天练", stub=stub_intent("L3", MODEL % "L3"))
-        check("L3→问诊官 F-04 direct", d.get("flow") == "direct"
-              and "F-04" in [t.get("code") for t in d.get("trace") or []], "flow=%s" % d.get("flow"))
-
-        d = prepare("孩子学围棋还是学编程好", stub=stub_intent("L5", MODEL % "L5"))
-        codes = [t.get("code") for t in d.get("trace") or []]
-        check("非问诊官任意型 direct 无码", d.get("flow") == "direct" and "F-04" not in codes,
-              "flow=%s codes=%s" % (d.get("flow"), codes))
-
-        d = prepare("孩子英语一直掉队，怎么补",
-                    stub=stub_intent("L5", "模型不可用，词根命中「怎么」"))
-        check("词根兜底 F-04 direct", d.get("flow") == "direct"
-              and "F-04" in [t.get("code") for t in d.get("trace") or []], "flow=%s" % d.get("flow"))
-
-        d = prepare("孩子英语一直掉队，怎么补", stub=stub_intent(None, "判定异常（RuntimeError）"))
-        check("判定异常 F-04 direct", d.get("flow") == "direct"
-              and "F-04" in [t.get("code") for t in d.get("trace") or []], "flow=%s" % d.get("flow"))
-
-        d = prepare("北京中考体育多少分", extra={"ask_round": 1},
-                    stub=stub_intent("L4", MODEL % "L4"))
-        check("ask_round>0 锚定 consult", d.get("flow") == "consult", "flow=%s" % d.get("flow"))
+        d = prepare("孩子上课总走神，是不是专注力有问题", extra={"flow": "consult"},
+                    stub=stub_intent("L1", MODEL % "L1"))
+        check("off consult L1→问诊（题型门放开）", d.get("flow") == "consult",
+              "flow=%s" % d.get("flow"))
 
         d = prepare("北京中考体育多少分", extra={"flow": "consult"},
                     stub=stub_intent("L4", MODEL % "L4"))
-        check("强制 consult+L4 仍 F-04 direct", d.get("flow") == "direct"
+        check("off consult L4→问诊（题型门放开）", d.get("flow") == "consult",
+              "flow=%s" % d.get("flow"))
+
+        d = prepare("孩子学围棋还是学编程好", extra={"flow": "consult"},
+                    stub=stub_intent("L5", MODEL % "L5"))
+        check("off consult 非问诊官→F-01 直答", d.get("flow") == "direct"
+              and "F-01" in [t.get("code") for t in d.get("trace") or []],
+              "flow=%s codes=%s" % (d.get("flow"), [t.get("code") for t in d.get("trace") or []]))
+
+        d = prepare("孩子英语一直掉队，怎么补", extra={"flow": "consult"},
+                    stub=stub_intent("L5", "模型不可用，词根命中「怎么」"))
+        check("off consult 词根兜底→F-04 直答", d.get("flow") == "direct"
               and "F-04" in [t.get("code") for t in d.get("trace") or []], "flow=%s" % d.get("flow"))
 
-        # ── chat 面（替身模型看剧本进没进 prompt）────────────────
+        d = prepare("孩子英语一直掉队，怎么补",
+                    extra={"flow": "consult", "ask_round": 1},
+                    stub=stub_intent("L5", "模型不可用，词根命中「怎么」"))
+        check("off consult 追问轮不吃来源门", d.get("flow") == "consult", "flow=%s" % d.get("flow"))
+
+        # chat 面：替身模型看剧本进没进 prompt
         fake = FakeLLM()
         ok, sysmsg = chat("孩子英语一直掉队，怎么补", stub_intent("L5", MODEL % "L5"), fake)
-        check("chat L5 auto 剧本进 prompt", ok and "时机五律" in sysmsg,
+        check("chat off L5 auto 标准流 prompt", ok and "时机五律" not in sysmsg and sysmsg,
+              "done=%s" % ok)
+
+        fake = FakeLLM()
+        ok, sysmsg = chat("孩子英语一直掉队，怎么补", stub_intent("L5", MODEL % "L5"), fake,
+                          extra={"flow": "consult", "agent_id": "learning"})
+        check("chat off L5 consult 剧本进 prompt", ok and "时机五律" in sysmsg,
               "done=%s 剧本=%s" % (ok, "时机五律" in sysmsg))
 
         fake = FakeLLM()
         ok, sysmsg = chat("孩子上课总走神，是不是专注力有问题",
-                          stub_intent("L1", MODEL % "L1"), fake)
-        check("chat L1 auto 标准流 prompt", ok and "时机五律" not in sysmsg and sysmsg,
-              "done=%s" % ok)
-
-        fake = FakeLLM()
-        ok, sysmsg = chat("北京中考体育多少分", stub_intent("L4", MODEL % "L4"), fake,
-                          extra={"agent_id": "admission"})
-        check("chat L4 auto 标准流 prompt", ok and "时机五律" not in sysmsg and sysmsg,
-              "done=%s" % ok)
-
-        fake = FakeLLM()
-        ok, sysmsg = chat("北京中考体育多少分", stub_intent("L4", MODEL % "L4"), fake,
-                          extra={"agent_id": "admission", "ask_round": 1})
-        check("chat ask_round>0 锚定剧本", ok and "时机五律" in sysmsg,
+                          stub_intent("L1", MODEL % "L1"), fake,
+                          extra={"flow": "consult", "agent_id": "learning"})
+        check("chat off L1 consult 剧本进 prompt", ok and "时机五律" in sysmsg,
               "done=%s 剧本=%s" % (ok, "时机五律" in sysmsg))
+
+        # ── M1b：auto 老口径回退（ADR-0045）────────────────────────
+        print("\n── auto 老口径：问诊官×题型门自动判（可回退） ──")
+        prep_cfg("auto")
+        d = prepare("孩子英语一直掉队，怎么补", stub=stub_intent("L5", MODEL % "L5"))
+        check("auto L5→问诊", d.get("flow") == "consult"
+              and isinstance(d.get("consult"), dict), "flow=%s" % d.get("flow"))
+
+        d = prepare("北京中考体育多少分", stub=stub_intent("L4", MODEL % "L4"))
+        codes = [t.get("code") for t in d.get("trace") or []]
+        check("auto L4→F-04 直答", d.get("flow") == "direct" and "F-04" in codes,
+              "flow=%s codes=%s" % (d.get("flow"), codes))
+
+        d = prepare("孩子上课总走神，是不是专注力有问题", stub=stub_intent("L1", MODEL % "L1"))
+        check("auto L1→F-04 直答", d.get("flow") == "direct"
+              and "F-04" in [t.get("code") for t in d.get("trace") or []], "flow=%s" % d.get("flow"))
+
+        d = prepare("北京中考体育多少分", extra={"flow": "consult"},
+                    stub=stub_intent("L4", MODEL % "L4"))
+        check("auto consult L4 仍 F-04 直答", d.get("flow") == "direct"
+              and "F-04" in [t.get("code") for t in d.get("trace") or []], "flow=%s" % d.get("flow"))
+
+        d = prepare("孩子英语一直掉队，怎么补", stub=stub_intent("L5", "模型不可用，词根命中「怎么」"))
+        check("auto 词根兜底→F-04 直答", d.get("flow") == "direct"
+              and "F-04" in [t.get("code") for t in d.get("trace") or []], "flow=%s" % d.get("flow"))
+
+        # 回到 off 口径，供后续报告链断言（报告链与口径无关，保持一致即可）
+        prep_cfg("off")
 
         # ── 报告链（ADR-0045 直答版，替身报告模型）────────────────
         import layers.compose.report as report_mod
@@ -266,13 +298,26 @@ def main():
         check("直答版九板块生成", rep.get("format") == "consult"
               and "## 一、" in (rep.get("md_body") or ""), "format=%s" % rep.get("format"))
         check("主题进生成 prompt", "英语补差规划" in gen_prompt, "prompt=%r" % gen_prompt[:40])
-        check("桥接降级回退会话证据", (rep.get("evidence") or [{}])[0].get("title") == "会话证据",
-              "ev=%s" % [e.get("title") for e in rep.get("evidence") or []])
 
-        # 问诊版报告同口径重检索：假桥接返回真证据（source=rag）→ 报告证据应换成重检索结果
-        # 打桩 server.rag_search（server 用 from ... import 持有引用，改 layers.rag 无效）
+        # 直答版重检索降级 → 回退会话证据；问诊版重检索成功 → 换成重检索结果。
+        # 两个断言都靠打桩 server.rag_search（server 用 from ... import 持有引用，改
+        # layers.rag 无效）。**必须打桩、不能靠桥接真的不在**：本机桥接常驻 7871，
+        # 不桩的话「降级回退」断言会因重检索成功而必然失败（环境依赖，非回归）。
         rag_orig = server.rag_search
         try:
+            server.rag_search = lambda *a, **k: (
+                [{"id": 8, "title": "mock 资料", "content": "mock://降级示例"}], "mock-fallback", {}, [])
+            req = urllib.request.Request(BASE + "/api/report",
+                                         data=json.dumps(body3, ensure_ascii=False).encode("utf-8"),
+                                         headers={"Content-Type": "application/json"})
+            with OP.open(req, timeout=60) as r:
+                d = json.loads(r.read().decode("utf-8"))
+            rep3 = d.get("report") or {}
+            check("桥接降级回退会话证据",
+                  (rep3.get("evidence") or [{}])[0].get("title") == "会话证据",
+                  "ev=%s" % [e.get("title") for e in rep3.get("evidence") or []])
+
+            # 问诊版报告同口径重检索：假桥接返回真证据（source=rag）→ 报告证据应换成重检索结果
             server.rag_search = lambda *a, **k: (
                 [{"id": 9, "title": "重检索真证据", "content": "九板块政策依据", "source": "x"}],
                 "rag", {}, [])

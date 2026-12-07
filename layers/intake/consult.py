@@ -74,36 +74,56 @@ def _intent_trusted(primary, intent_why):
     return not str(intent_why or "").startswith(("模型不可用，", "模型结论无效，"))
 
 
+def consult_default_mode(cfg):
+    """默认形态口径（ADR-0049）：不点 DEEP 时走哪一态。
+
+    off（推荐）：不点 DEEP 一律直接答，问诊只由按钮显式触发；
+    auto：老行为（问诊官 × 题型门自动判，ADR-0045）。
+    缺省按 auto——未显式配置的部署（如云端旧 config）不受新口径影响，
+    要改行为必须显式写 `intent.consult.default_mode`。非法值同样按 auto。
+    """
+    c = (cfg.get("intent") or {}).get("consult") or {}
+    mode = str(c.get("default_mode") or "auto").strip().lower()
+    return mode if mode in ("auto", "off") else "auto"
+
+
 def resolve_flow(cfg, agent, data, primary=None, intent_why="", ask_round=0):
-    """请求级对话形态（ADR-0036 + ADR-0045）：auto / consult / direct → 生效形态 + 提示 + trace 码。
+    """请求级对话形态（ADR-0036 + ADR-0045 + ADR-0049）：auto / consult / direct → 生效形态 + 提示 + trace 码。
 
     返回 (effective, note, code)：effective ∈ {consult, direct}（direct=标准流）；
     note/code 只在降级时非空——F-01 专家不支持深度、F-03 急停关闭深度、
-    F-04 题型不走深度（ADR-0045）。
-    ADR-0045 两道门，只拦新一轮（ask_round==0）且专家是问诊官时生效——
-    追问轮锚定整场问诊形态不重判；非问诊官的 default 本来就是 direct，不报 F-04：
-    - 题型门：primary 不在 intent.consult.types（默认 L5/L2）→ direct（用户强制 consult 也拦）；
-    - 来源门：判型失败或词根兜底 → 判型不可信，宁可少问诊。
-    缺省与非法值按 auto（= 按专家现状 × 题型门）。
+    F-04 判型不可信（ADR-0045）。
+    ADR-0049 两种默认口径（intent.consult.default_mode）：
+    - off（推荐）：不点 DEEP（auto）一律 direct；问诊只由 flow=consult 显式触发，
+      点了就进——不再按题型拦（题型门只在 auto 口径下保留）；
+    - auto（老口径）：问诊官 × 题型门自动判，题型门/来源门两道都生效。
+    两道门只拦新一轮（ask_round==0）——追问轮锚定整场形态不重判：
+    - 来源门（两种口径都保留）：判型失败或词根兜底 → 判型不可信，宁可直答；
+    - 题型门（仅 auto 口径）：primary 不在 intent.consult.types → direct。
+    缺省与非法 flow 值按 auto。
     """
     want = str((data or {}).get("flow") or "auto").strip().lower()
     if want not in ("auto", "consult", "direct"):
         want = "auto"
     if want == "direct":
         return "direct", "", ""
-    default = "consult" if consult_on(cfg, agent) else "direct"
-    if default == "consult" and ask_round <= 0 and not _intent_trusted(primary, intent_why):
+    auto_consult = consult_default_mode(cfg) == "auto" and consult_on(cfg, agent)
+    default = "consult" if auto_consult else "direct"
+    # auto 口径的两道门（ADR-0045）
+    if auto_consult and ask_round <= 0 and not _intent_trusted(primary, intent_why):
         return "direct", "判型不可信，已按直接回答", "F-04"
-    if default == "consult" and ask_round <= 0 and primary not in consult_types(cfg):
+    if auto_consult and ask_round <= 0 and primary not in consult_types(cfg):
         return "direct", "该题型不需要 DEEP，已按直接回答", "F-04"
     if want == "consult":
         if not bool(((cfg or {}).get("app") or {}).get("deep_mode", True)):
             return default, "DEEP 已关闭，按默认形态处理", "F-03"
         if not consult_on(cfg, agent):
             return default, "该专家暂不支持 DEEP，已按直接回答", "F-01"
+        # ADR-0049：按钮是唯一入口，点了就进（不再按题型拦）；
+        # 但判型不可信时剧本没有可信走法，仍退回直答，只看新一轮。
+        if ask_round <= 0 and not _intent_trusted(primary, intent_why):
+            return "direct", "判型不可信，已按直接回答", "F-04"
         return "consult", "", ""
-    if want == "direct":
-        return "direct", "", ""
     return default, "", ""
 
 
