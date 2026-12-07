@@ -1418,8 +1418,25 @@
       "web_max_results": 8,
       "web_official_first": false,
       "use_profile_grade": true,
+      "direct_search": true,
+      "direct_per_query": 3,
+      "direct_max_results": 4,
       "web_per_query": 4,
-      "_note": "详细规划追问链（ADR-0052/0053，2026-12-07 用户拍板）：直答（learning+问题含 keywords 中任一词）时，「下一步可以问」尾部固定多出一条 offer_text 追问；家长点了才联网检索，走原直答机制重排详细版，之后不再注入（防套娃）。目标年级取 plan_target：问题写了学段就用问题的，没写就用档案年级（use_profile_grade）。两轮查询——①「{年级} {学科} {场景} 学习规划 每天 具体安排」捞执行层；②教材篇目/知识点捞硬内容；每轮取 web_per_query 条，合并去重后按年级定向排序（prefer_target_grade，只排序不丢），总量卡 web_max_results。official_first 恒关（教材与经验类内容不在官方域）。enabled=false 整链下线；answerable=no 自动联网兜底与 DEEP 问诊不受影响。"
+      "specificity": true,
+      "max_tokens": 3600,
+      "timeout": 120,
+      "check": {
+        "enabled": true,
+        "max_retry": 1
+      },
+      "dsh": {
+        "enabled": false,
+        "command": "dsh",
+        "profile": "headless",
+        "api_key_env": "DEEPSEEK_API_KEY",
+        "timeout": 90
+      },
+      "_note": "详细规划与直答定向检索（ADR-0052/0053/0055，2026-12-07 用户拍板）：①直答（learning+问题含 keywords 任一词）先做一轮轻量定向检索（direct_search，只发规划层查询、direct_per_query 条、合并后卡 direct_max_results），首答就有具体内容；②直答尾部出 offer_text 追问，点了才做两轮全量检索重排详细版（web_per_query 每条查询、web_max_results 总上限），之后不再注入（防套娃）。③目标年级由 plan_target 定：家长明说「现在三年级」等 → 按家长说的（作答与检索同源，use_profile_grade 只管「问题完全没提年级」时要不要回退档案）。两轮查询=规划层「{年级} {学科/板块} {场景} 学习规划 每天 具体安排」+ 教材层「{年级} 语文 必修 选择性必修 必背篇目 知识点」；板块词（文言文/作文/听力/函数）并入。official_first 恒关（教材与经验类内容不在官方域）。enabled=false 整链下线；answerable=no 自动联网兜底与 DEEP 问诊不受影响。"
     }
   },
   "ops": {

@@ -5,9 +5,16 @@
 再拼上档案、本次已知信息、参考资料。这里只做拼装，不做判断。
 """
 import json
+import os
 
 from core.child import child_brief, loc_of
+from core import curriculum as curriculum_mod
+from core import plan_brief as plan_brief_mod
 from layers.intake.intent import intent_block, length_enforce
+
+_DETAIL_PROMPT_PATH = os.path.join(
+    os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))),
+    "plugins", "learning", "prompt_detail_plan.md")
 
 def profile_facts(child):
     """给模型看的档案事实：换算好的时间轴 + 有值的结构化字段。
@@ -109,7 +116,9 @@ def coverage_rule(coverage):
             "网络公开检索的资料（标「网络来源（官方）」的 %d 条%s）。\n"
             "你必须：\n"
             "①第一句说明：本地资料没有覆盖%s，以下依据来自网络公开检索；\n"
-            "②网络资料照常标 [n] 引用编号；引用处表述「据网络公开资料」；\n"
+            "②只有标「网络来源（官方）」的条目才标 [n] 编号、才可写网址；学习计划、"
+            "经验分享、教辅与文库总结这类网络内容不是政策，**一律不标编号、不写网址**，"
+            "直接陈述即可；\n"
             "③标「网络来源（官方）」的条目优先采信；标「网络来源（非官方平台）」的"
             "只作线索，不得作为政策依据、分数线或数字出处；标「网络来源（公开资料）」"
             "的只作参考；\n"
@@ -162,8 +171,105 @@ def digest_block(coverage):
     )
 
 
+def _detail_skeleton(brief):
+    b = brief or {}
+    grade = b.get("grade") or b.get("span") or "目标年级"
+    subj = b.get("subject") or "、".join(b.get("subjects") or []) or "学科"
+    topic = b.get("topic") or "本次问题"
+    scene = b.get("scene") or "本阶段"
+    if b.get("kind") == "plan":
+        return """## {grade}这个节点
+## {scene}总目标（可验收）
+## 每周安排（周表）
+## 每日时间表（日表）
+## 学科专项（{subj}）
+## 开学验收（怎么判断做到了）""".format(grade=grade, scene=scene, subj=subj)
+    return """## 问题定位：{grade} {subj} {topic}
+## 要补的知识点（3—8 个）
+## 教材对应（册次/章节/篇目）
+## 解题步骤（按题型拆）
+## 一个例题（只讲思路和关键步骤）
+## 练习与检查（做完怎么验）""".format(grade=grade, subj=subj, topic=topic)
+
+
+def _detail_edition_note(brief, entries):
+    """把「先按某版本算」写对：多学科用各科版本，不拿数学版本套语文/英语。"""
+    b = brief or {}
+    pairs = []
+    for e in (entries or []):
+        subj = str(e.get("subject") or "").strip()
+        ed = str(e.get("edition") or "").strip()
+        if ed and (subj, ed) not in pairs:
+            pairs.append((subj, ed))
+    subs = {s for s, _ in pairs if s}
+    if len(subs) > 1:
+        body = "、".join("%s%s" % (s or "该科", ed) for s, ed in pairs)
+        return "各科教材版本不同（%s），以课程地图为准；学校版本不同告诉我" % body
+    if len({ed for _, ed in pairs}) > 1:
+        body = "、".join("%s%s" % (s or "该科", ed) for s, ed in pairs)
+        return "教材版本涉及多册（%s），以课程地图为准；学校版本不同告诉我" % body
+    ed = pairs[0][1] if pairs else str((b.get("textbook") or {}).get("edition") or "")
+    if not ed:
+        return "档案没填教材版本，先按学校本学期课本写；版本不同告诉我"
+    if b.get("edition_assumed"):
+        return "先按%s算，学校版本不同告诉我" % ed
+    return "版本按%s写；学校版本不同告诉我" % ed
+
+
+def _detail_plan_messages(question, agent, child, slot_lines, ev_block, brief, entries, note):
+    """ADR-0055 D12：详细规划专用提示词，不套 plugins/learning/prompt.md 的通用骨架。"""
+    b = brief or {}
+    tb = b.get("textbook") or {}
+    try:
+        with open(_DETAIL_PROMPT_PATH, "r", encoding="utf-8") as f:
+            tpl = f.read()
+    except OSError:
+        tpl = ("你是「{name}」，负责{persona}。\n【PlanBrief】\n{brief_block}\n"
+               "【课程地图】\n{curriculum_block}\n【参考资料】\n{evidence_block}\n"
+               "【硬规则】只写目标年级，具体章节/数字只来自地图或证据。\n【输出骨架】\n{skeleton}\n")
+    expert = str((agent or {}).get("_prompt") or "").strip()
+    # 规划类和问题类的第 4/5 条硬规则互斥：只给「本次类型」要求的那一套，
+    # 否则问题类也被逼着凑周表/日表，又退回归纳式通用范式。
+    if b.get("kind") == "plan":
+        kind_label = "规划类（排时间表/定阶段目标）"
+        rule4 = ("规划类必须给两张 Markdown 表：一张周安排表（列：周次/重点/完成量/检查方式），"
+                 "一张每日时间表（列：时段/任务/时长/检查方式）。周表至少 5 行，日表至少 5 行；"
+                 "表里的任务必须带学科和章节/知识点，不许只写「复习数学」。")
+        rule5 = ("规划类不要写例题，也不要把问题链当成主骨架；学科专项一节里写清本科用哪几章、"
+                 "每天完成多少量、怎么检查。")
+    else:
+        kind_label = "问题类（某块内容学不会/老丢分，要解决路径）"
+        rule4 = ("问题类必须有问题解决链，至少 4 步：问题定位 → 要补的知识点（3—8 个）→ 教材对应 → "
+                 "解题步骤 → 一个例题 → 练习与检查。例题只讲思路和关键步骤，不替孩子写作业答案；"
+                 "练习要写「做完怎么检查」。")
+        rule5 = ("问题类可以给一张 2—4 周的专项安排表作为收尾，不作为主骨架；"
+                 "不要写成换到任何一个年级都成立的四段式总结。")
+    system = tpl.format(
+        name=agent.get("name") or "学习规划师",
+        persona=agent.get("persona") or "学业规划",
+        brief_block=plan_brief_mod.prompt_block(b),
+        curriculum_block=curriculum_mod.prompt_block(entries),
+        evidence_block=ev_block,
+        profile_block=profile_facts(child),
+        slots_block=slot_lines,
+        note_block=note or "（无额外口径）",
+        skeleton=_detail_skeleton(b),
+        expert_rule=expert or "（无额外判断标准）",
+        grade=b.get("grade") or b.get("span") or "目标年级",
+        edition=tb.get("edition") or "默认教材版本",
+        edition_note=_detail_edition_note(b, entries),
+        kind_label=kind_label,
+        kind_rule_4=rule4,
+        kind_rule_5=rule5,
+    )
+    return [
+        {"role": "system", "content": system},
+        {"role": "user", "content": question},
+    ]
+
+
 def build_messages(question, agent, child, slots, evidence, gate, kind, intent=None, coverage=None,
-                   mode=None, note=None):
+                   mode=None, note=None, brief=None, curriculum=None):
     # 槽位用中文标签给模型看：传 country/grade 这种英文 key，模型会当变量名而不是事实
     label_of = {s["key"]: (s.get("label") or s["key"]) for s in (agent.get("slots") or [])}
     label_of.setdefault("grade", "孩子现在的年级")
@@ -189,6 +295,12 @@ def build_messages(question, agent, child, slots, evidence, gate, kind, intent=N
             head += "\n官方原文：%s" % pairs
         ev_lines.append("%s\n%s" % (head, e["content"]))
     ev_block = "\n\n".join(ev_lines) or "（无检索结果）"
+    # ADR-0055 D12：详细规划走专用骨架，不再套通用四段（能力定位/阶段任务/资源配置/避坑）。
+    # 必须在 ev_block 之后插入，才能把带编号的证据原样交给专用提示词。
+    if mode == "detail_plan" and brief:
+        return _detail_plan_messages(
+            question, agent, child, slot_lines, ev_block, brief,
+            curriculum if curriculum is not None else (brief.get("curriculum") or []), note)
     # R3 摘要区（v9 §6）：紧接【参考资料】之后；无资料线索时 ev_block 与现状逐字一致
     dg_block = digest_block(coverage)
     if dg_block:
@@ -335,7 +447,7 @@ def build_messages(question, agent, child, slots, evidence, gate, kind, intent=N
 2. 明确站队：能推荐就写「建议直接选 X」「优先 X」。不要用「各有千秋」「因人而异」「取决于」来代替结论。信息不足时基于已知部分给出倾向，并说明这是倾向而非定论。
 3. 每条建议必须落到可执行动作：做什么、多久做一次、怎么判断有没有效。禁止「多鼓励」「要耐心」「循序渐进」这类空话。
 4. 参数要具体：年龄、周期、频率、金额给区间或量级。没有把握的数字一律不写，改用本来就成立的说法（如「以机构当期简章为准」「以学校当年安排为准」），禁止编造人数、比例、文号、排名。禁止写「我没有可靠来源」「这一项没有可靠来源」这类解释——没把握就直接不写那一条，不要向家长交代为什么没写。
-5. 引用资料时在句末标 [1][2]，编号必须对应下方参考资料；只有带「官方原文」链接的资料才允许标号，引用没带官方原文链接的资料时正文不许出现任何编号写法（[1]、【1】一律不写），直接陈述即可。没有把握的判断就不写，或改写成家长能自查的条件，不要写「这部分我没有可靠依据」这类交代。若【参考资料】整体与本题无关（答不上本题），不要引用、不要标号，直接给通用方法，不要向家长解释没有资料。凡陈述政策条文、文号、时间节点、条件门槛的句子必须标号；所引资料带「官方原文」链接的，在引用该条的段落末尾附上对应链接，同一条链接全文只写一次，不要每句重复。
+5. 引用资料时在句末标 [1][2]，编号必须对应下方参考资料；只有带「官方原文」链接的资料才允许标号，引用没带官方原文链接的资料时正文不许出现任何编号写法（[1]、【1】一律不写），直接陈述即可。没有把握的判断就不写，或改写成家长能自查的条件，不要写「这部分我没有可靠依据」这类交代。若【参考资料】整体与本题无关（答不上本题），不要引用、不要标号，直接给通用方法，不要向家长解释没有资料。**只有官方政策文件才标号、才附链接**：陈述政策条文、文号、时间节点、条件门槛且出自带「官方原文」链接的资料时，必须标号并在该段末尾附上对应链接（同一条链接全文只写一次）；学习计划、经验分享、教辅资料、文库总结这类内容不是政策，一律不标编号、不附任何网址，直接当参考写进正文即可。
 6. 只用 Markdown 二级标题，禁止三级标题；章内用「- 」列表和 **加粗** 组织；需要并列比较参数时用表格。
 7. 只允许使用 ✅ 和 ❌ 两个语义标记（用于正反对照的章节标题与列表项），其余任何 emoji、数字锚点（1️⃣ 之类）和装饰性符号一律不用。
 8. 不承诺提分或见效时间；不做诊断、不给用药建议；政策类结论以官方当年发布为准。

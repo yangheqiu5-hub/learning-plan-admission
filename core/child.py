@@ -500,26 +500,36 @@ def question_span(text, child=None):
 
 
 def plan_target(text, child=None):
-    """详细规划链的目标年级（ADR-0053）：问题自带学段优先，没有就用档案年级。
+    """这题该按哪个年级作答与检索（ADR-0053/0055）。
 
-    与 question_span 的分工：question_span 只回答「问题里说的是哪个学段」，
-    问题没提就返回空（调用方按原口径回退档案、不掺和）；本函数回答「这题该
-    按哪个年级的教材/知识点去检索」——问题没提学段时直接用档案年级。
+    一条铁律（ADR-0056）：**作答口径与检索目标必须是同一个年级**。家长说
+    「我的孩子现在三年级寒假…」，答案开头写「按您说的三年级算」，检索却发
+    「高二 语文 寒假…」——检回来的全是高二内容，模型又被禁止挪用，只能退回
+    换个年级也成立的通用框架。所以本函数先问 explicit_grade（它的结论决定
+    作答口径），再退到列举/学段词，最后才用档案。
 
-    为什么需要它：家长原话「我的孩子寒假快到了，出一个寒假语文学习规划
-    时间表」不带任何年级，question_span 返回空 → 详细规划轮整条教材检索
-    链跳过（DP-04），只能拿本地方法论凑通用范式。档案里明明写着高二。
-
-    `src` 标明目标来自哪里（决定作答口径，见 server.py answer_note）：
-    - "question"：问题里说了学段/年级段（列举或同学段单提），档案不掺和；
-    - "profile"：问题没提，或只单提了一个跨档案学段的年级（那题按 ADR-0042
-      仍以档案为准，检索必须跟作答同口径，不能拿三年级教材配高二答案）；
+    `src` 三态：
+    - "question"：家长明确说了年级（含跨档案学段的单年级——explicit_grade 判
+      conflict:X 的那类，按 ADR-0056 家长拍板「按家长这次说的年级答」），
+      或问题里写了学段/年级段；档案不掺和；
+    - "profile"：问题完全没提年级，按档案年级作答与检索；
     - ""：两边都认不出，链上按无目标降级（DP-04）。
     """
+    text = text or ""
+    # ① 家长明确说了自家孩子的年级（explicit_grade 是作答口径的权威判定）：
+    # 含 "conflict:三年级" 这种跨档案学段的写法——口径按家长说的算，检索也必须跟。
+    eg = explicit_grade(text, child)
+    if eg:
+        g = eg[len("conflict:"):] if eg.startswith("conflict:") else eg
+        span = _span_key(_grade_span(g))
+        if span:
+            return {"span": span, "grades": [g], "text": g, "src": "question"}
+    # ② 列举 / 学段词（「小学三、四、五、六年级」「小学三年级」）
     q = question_span(text, child)
     if q.get("span"):
         return {"span": q["span"], "grades": q.get("grades") or [],
                 "text": q.get("text") or "", "src": "question"}
+    # ③ 档案
     g = str((child or {}).get("grade") or "").strip()
     span = _span_key(_grade_span(g))
     if span:

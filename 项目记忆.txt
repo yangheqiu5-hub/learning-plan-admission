@@ -1399,3 +1399,71 @@ doc/企微问答知识库.xlsx  394 条阿留/e生涯实测问答（字数基准
   「小学三四五六年级语文规划」→ DP-02 检 4 条（全是部编版小学内容，无高中串档）。
   全回归：grade 70 / route 10 / type_flow 22 / deep_mode 31 / next_q 12 / profile 45 /
   report_gate 15 / refs / llm_conf 11 / empty_retry 6 / ops / tunnel 全绿。
+
+【ADR-0056 · 作答口径与检索目标同源 + 直答轮预检（2026-12-07 用户第二次报「答案仍宽泛」）】
+【病】家长问「我的孩子现在三年级寒假快到了，出一个寒假语文学习规划时间表」（档案高二），
+  答案 2299/2794 字、篇目 0 个，「直接给四年级五年级六年级用都可以」。日志三套判定各说各话：
+  explicit_grade=conflict:三年级（认了）｜slots=高二+_grade_hold挂起｜plan_target=高中/高二/src=profile，
+  而实际作答写「按您说的三年级算」。_grade_hold 挂起后 ask_policy=restricted 不追问 →
+  ctx._conflict 从未设置 → answer_note 为空 → 没有一侧告诉模型按谁算。DP-02 检回的 6 条全是高二内容，
+  上一轮刚加的「不挪用别的年级」硬约束把模型逼死：手里证据一根不能用，只能退回通用框架。
+【治①core/child.py::plan_target 成唯一口径源】判定顺序改成 explicit_grade（含 conflict:三年级）
+  → question_span（列举/学段词）→ 档案。src 三态 question/profile/空。「课本语境」（三年级的内容孩子
+  都跟不上）、「别人家孩子」、「列举」仍被判 None 回档案——explicit_grade 自己的判定没动，
+  use_profile_grade 现在只管「问题完全没提年级」。
+【治②server.py 挂起即定性（S-07）】judge_slots 返回 _grade_hold 后立即 slots.grade="X（家长本次说明）"、
+  ctx.grade=X、ctx._conflict="grade"、cleared _grade_hold，**并把 sess_grade 同步成 X**——关键：
+  ask_conflict 拿 decided 比旧口径，不设它 S-04 仍会弹「按哪个算」（用户已拍板不用问）。
+  answer_note 措辞按来源分岔：slots 带「（家长本次说明）」→「家长这次说的是」，否则「家长已确认」
+  （家长没点按钮，不能对模型说他确认过）。
+【治③answer_note 口径段改由 dp_tgt 驱动（所有轮次）】原来挂 dp_on 上（只有详细版有）：
+  src=question（含直答轮）→「按家长说的X作答与检索、档案是另一个口径、不写调和句」；
+  src=profile+详细版→按档案；src=profile+直答预检→「参考资料就是这个年级的，能用就落进正文」。
+【治④直答轮预检（用户拍板「直答也做一轮轻量检索」）】_direct_search_on = direct_search and not dp_on
+  and learning and 有目标学段 and 含规划词 and coverage≠web（W-01 已兜底的轮跳过）。
+  只发规划层一轮（deep_plan_queries(...)[:1]）、每轮 direct_per_query=3、合并卡 direct_max_results=4；
+  详细版仍两轮全量（web_per_query=4 / web_max_results=8）。问诊流不会白检（判型后 return）。
+  配置 intent.deep_plan 加 direct_search / direct_per_query / direct_max_results。
+【实测（档案高二，原题「我的孩子现在三年级寒假快到了…」）】
+  直答（预检）：3024 字，3 条全安排类，0 篇目，其它年级 0 次，无调和句；
+  详细版：4317 字，8 条（安排4/教材4），**20 个篇目全三年级教材**，其它年级 0 次，无调和句：
+  第1周《所见》袁枚+《山行》杜牧（第4课古诗三首/语文园地一）→第2周《赠刘景文》《夜书所见》→
+  第3周《秋天的雨》第2段+语文园地二词语→第5周《望天门山》《饮湖上初晴后雨》《望洞庭》（第17课）→
+  第6周《早发白帝城》《采莲曲》+《大自然的声音》第2、3段；三下《绝句》《惠崇春江晚景》《三衢道中》
+  《燕子》《荷花》留开学前预习朗读不要求背。作者/出处/三上三下区分全对，逐个核对都在证据正文里。
+【边界偏移（用户拍板）】档案 vs 家长现说年级不再挂起追问，直接按家长说的答、档案不改；
+  想回「先问再答」只需删 S-07 那一处。直答轮仍不出篇目（只发规划层一轮）；要首答就出篇目，
+  把 _queries 从 [:1] 改全量，代价每轮多 2—4s。
+【验收】qc_deep_plan_check.py 66/66（新增 plan_target 五形态/直答预检只发一轮/详细版两轮全发）；
+  全套回归全绿（grade 70 / route 10 / type_flow 22 / deep_mode 31 / next_q 12 / profile 45 /
+  report_gate 15 / refs / llm_conf 11 / empty_retry 6 / ops / tunnel）。
+
+【ADR-0058 · 只有官方政策才标号附链接（2026-12-07 用户提的口径）】
+【病】三年级寒假学习规划这类题的答案末尾挂着「政策原文（可点开核对）」清单，里面是第一范文网、
+  新浪、腾讯文库的链接，正文还标 [9][10] 角标。用户原话：「这些联网检索的学习计划、学习资料
+  都不算政策，你检索的网站也都不是官方网站，所以不需要可以超链接的角标……只有官方政策才需要，
+  官方政策是只，用户在问题中出现政策的字眼，否则一律不认为是问政策」。
+【治①layers/rag.py::disclaimer_for】删掉「agent==admission 一律算 POLICY」兜底，只按
+  POLICY_WORDS 判——admission 官接的很多题是选专业/选方向的经验问题，没政策字眼也套上政策免责
+  和标号要求，编号与清单跟着泛化。agent 参数保留（签名兼容）。POLICY_WORDS 补「必须选」
+  （选科要求专用）；**没补**「什么科目」「哪些科目」——实测「语文数学这些科目怎么安排时间」
+  「孩子这几科里哪些科目比较吃力」「寒假各科目时间怎么排」会误伤（四组反例验证）。
+【治②server.py 两处联网证据并入】只有 tier=="official" 才挂 links。links 是三重触发的唯一开关：
+  prompt.py 证据块渲染「官方原文：URL」+文号 / append_official_links 进末尾清单 / app.js
+  refLinks 渲染可点角标。append_official_links 另加一道「web 且 tier≠official 跳过」；
+  本地语料（web 未标记）按原口径放行。前端对无 links 的 [n] 是整条删除不留裸数字（既有设计）。
+【治③提示词两处】统一要求 5 补「只有官方政策文件才标号、才附链接；学习计划/经验分享/教辅/文库
+  总结一律不标编号不附网址」；网络来源说明②「网络资料照常标 [n]」改成「只有标官方来源的才标号」。
+【实测对照（8779 在线）】三年级寒假学习规划：kind=GENERAL、3123 字、末尾政策原文清单=无、
+  正文网址 0 个；北京中考体育多少分：kind=POLICY、末尾清单有 bjeea.cn/beijing.gov.cn。
+  前端渲染（用真实 app.js 的 refLinks+inline）：「晨读 20 分钟 [9]，写字 15 分钟 [10]」→
+  「晨读 20 分钟，写字 15 分钟」残留裸角标 false；政策题仍渲染 <a class="ref">[1]</a>。
+【验收】qc_deep_plan_check.py 83/83（新增政策分级 11 条含四组误伤检查、append_official_links
+  4 条、非官方不带 links 1 条）。全套回归全绿。
+【并行冲突提示】**同一天另一条会话在改同一批文件**（core/plan_brief.py、curriculum.py、
+  plan_queries.py、plan_pipeline.py、dsh_planner.py、plugins/learning/prompt_detail_plan.md，
+  它叫 ADR-0055 D10-D12，占用了 0055 编号，所以我这条用 0058）。它在 server.py 的定向检索块里
+  把查询构造换成了 plan_brief/plan_queries，并加了 specificity 开关（true 时详细版任务由
+  prompt_detail_plan.md 剧本接管、answer_note 不再追加任务）。我的 _direct_search_on / web_kind /
+  _merge_cap / links 官方过滤都保留着。注意：data/curriculum/ 只有 high2.json（高二），
+  一至九年级没有地图 → build_plan_queries 只发 plan 一条、不发教材层（三年级暂时无篇目）。
