@@ -29,8 +29,8 @@ from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 import qclog
 
 from core.child import (child_brief, current_grade, detect_updates, explicit_grade,
-                        loc_of, norm_grade, norm_region, stamp_grade_anchor,
-                        with_current_grade)
+                        loc_of, norm_grade, norm_region, plan_target, question_span,
+                        stamp_grade_anchor, with_current_grade)
 from core.config import (CONFIG_PATH, DATA, FAST, MIME, PROFILE_PATH, ROOT,
                          SESSION_PATH, ensure_config, load_config)
 from core.llm import (LLM_STATE, _complete_with, llm_candidates, llm_ready,
@@ -705,9 +705,39 @@ class Handler(BaseHTTPRequestHandler):
             t_req = time.time()
             data = self._body()
             question = (data.get("question") or "").strip()
+            # ── 详细规划追问链（ADR-0052）───────────────────────────────
+            # 家长点了「给出更详细的计划」这条追问：追问文本本身不含学科/年级，
+            # 路由、判型、检索、作答一律用触发它的原问题（ref_question）。
+            # 替换在 rid 绑定之前——日志标题也按原问题记，便于追查。
+            dp_cfg = (cfg.get("intent") or {}).get("deep_plan") or {}
+            dp_ref = str((data.get("deep_plan") or {}).get("ref_question") or "").strip()
+            dp_on = bool(dp_cfg.get("enabled", True)) and bool(dp_ref)
+            if dp_on:
+                question = dp_ref
             rid = qclog.bind(data.get("qid"), question)
             profile = data.get("profile") or read_json(PROFILE_PATH, {})
             child = with_current_grade(active_child(profile))
+            if dp_on:
+                LOG.info("[%s] DP-01 详细规划轮 | 按原问题重排：%s", rid, qclog.brief(question, 24))
+            # 学段口径对所有轮生效（不只详细版轮）：问题自带学段（列举/学段词）时
+            # 这题按问题的学段答，档案年级/时间轴不掺和——修「档案里孩子是高二，
+            # 距 2028 年高考 2 年」调和句（2026-12-07 三次真实答案实测）。
+            # 单年级跨档案学段的场景 question_span 返回空，照旧走 ADR-0042 裁决。
+            dp_span = question_span(question, child)
+            # 详细规划轮的目标年级（ADR-0053）：question_span 只认问题里写没写，
+            # 问题没提（「寒假语文学习规划时间表」）就用档案年级——否则检索链
+            # 整条跳过（DP-04），答案只能给可套任何年级的通用范式。
+            dp_tgt = {"span": "", "grades": [], "src": ""}
+            if dp_on:
+                dp_tgt = plan_target(question, child)
+                if (dp_tgt.get("src") == "profile"
+                        and not dp_cfg.get("use_profile_grade", True)):
+                    dp_tgt = {"span": "", "grades": [], "src": ""}
+                LOG.info("[%s] DP-06 规划目标=%s%s | 来源=%s", rid,
+                         dp_tgt.get("span") or "-",
+                         ("（%s）" % "、".join(dp_tgt.get("grades") or []))
+                         if dp_tgt.get("grades") else "",
+                         dp_tgt.get("src") or "-")
             LOG.info("[%s] ─────── 新问题：%s", rid, question)
             self._log_account(rid)
             if not child:
@@ -733,10 +763,18 @@ class Handler(BaseHTTPRequestHandler):
             gap_keys = [k for k in extra if k.startswith("条件：") and extra[k]]
 
             t = time.time()
-            agent, how, why = route_agent(
-                question, cfg,
-                prev_agent=((data.get("prev_agent") or "").strip() or None),
-                ask_round=ask_round)
+            if dp_on:
+                # 详细规划轮直派 learning：这条追问只在 learning+规划词的直答后出现
+                # （用户拍板），点击后也只在 learning 内重排，不再让路由判一次。
+                _ags = load_experts(cfg=cfg)
+                agent = next((a for a in _ags if a["id"] == "learning"),
+                             _ags[-1] if _ags else {})
+                how, why = "deep_plan", "详细规划轮，沿用学习指导师"
+            else:
+                agent, how, why = route_agent(
+                    question, cfg,
+                    prev_agent=((data.get("prev_agent") or "").strip() or None),
+                    ask_round=ask_round)
             trace = [{"code": "R-01", "text": "路由「%s」→ %s（%s）" % (agent["name"], how, why)}]
             LOG.info("[%s] R-01 路由 → %s | 方式=%s | %s | %.2fs", rid, agent["name"], how, why, time.time() - t)
 
@@ -1057,6 +1095,84 @@ class Handler(BaseHTTPRequestHandler):
                     LOG.warning("[%s] W-02 联网检索空手（触发=%s），保持覆盖=%s", rid, web_trig,
                                  coverage.get("status"))
 
+            # ── 两轮定向检索（ADR-0053 详细规划链）──────────────────────
+            # 只在详细规划轮做。目标年级取 plan_target：问题写了学段就用问题的，
+            # 没写就用档案年级（否则只能给可套任何年级的通用范式——用户实测
+            # 「高二档案问寒假语文规划，答案放高一高三都成立」）。
+            # 两轮查询：①「{年级} {学科} {寒假} 学习规划 每天 具体安排」捞执行层
+            # 内容（这个年级怎么排、每天多少量）；②教材篇目/知识点查询捞硬内容。
+            # official_first 关掉：实测官方域对这类内容四条全不相干（教研总结/
+            # 教案/大学课程大纲）。学段污染由 filter_by_span 硬卡（W-03），
+            # 年级定向由 prefer_target_grade 排序（DP-05，只排序不丢）。
+            # W-01 的 answerable=no 自动兜底在上面已跑完，两段互不干扰。
+            if dp_on:
+                if (dp_tgt or {}).get("span"):
+                    _t0 = time.time()
+                    _wc = dict(cfg)
+                    _wc["web_search"] = dict(cfg.get("web_search") or {})
+                    _wc["web_search"]["official_first"] = bool(dp_cfg.get("web_official_first", False))
+                    _per_q = max(1, int(dp_cfg.get("web_per_query") or 4))
+                    _wc["web_search"]["max_results"] = _per_q
+                    _queries = websearch.deep_plan_queries(dp_tgt, question)
+                    _wr, _seen, _hits = [], set(), []
+                    # 已进证据池的联网条目（W-01 自动兜底刚检过同一批）不重复并入
+                    for _e in (evidence or []):
+                        for _l in (_e.get("links") or []):
+                            if isinstance(_l, dict) and _l.get("url"):
+                                _seen.add(str(_l["url"]))
+                    for _wq in _queries:
+                        _part = websearch.filter_by_span(
+                            websearch.search(_wq, _wc, rid), dp_tgt["span"], rid)
+                        _got = 0
+                        for _it in _part:
+                            _key = str(_it.get("url") or "")
+                            if _key and _key in _seen:
+                                continue
+                            if _key:
+                                _seen.add(_key)
+                            _it["_query"] = _wq
+                            _wr.append(_it)
+                            _got += 1
+                        _hits.append("%s→%d" % (qclog.brief(_wq, 16), _got))
+                    _wr = websearch.prefer_target_grade(_wr, dp_tgt.get("grades") or [], rid)
+                    if dp_cfg.get("web_max_results"):
+                        _wr = _wr[:max(1, int(dp_cfg["web_max_results"]))]
+                    if _wr:
+                        _cred = {"official": "网络来源（官方）",
+                                 "unofficial": "网络来源（非官方平台）",
+                                 "unknown": "网络来源（公开资料）"}
+                        _gname = "、".join(dp_tgt.get("grades") or []) or dp_tgt["span"]
+                        base = len(evidence or [])
+                        for i, r in enumerate(_wr, 1):
+                            _tier = r.get("tier") or ("official" if r.get("official") else "unknown")
+                            # 是「怎么排」还是「课本内容」——落进证据标题，模型据此分工，
+                            # 也是 DP-02 日志里可归因的字段（ADR-0053）。
+                            _kind = "安排" if "规划" in str(r.get("_query") or "") else "教材"
+                            evidence.append({
+                                "id": base + i, "title": r["title"], "content": r["content"],
+                                "source": "web:%s" % r["domain"], "org": r["domain"],
+                                "credibility": _cred.get(_tier, _cred["unknown"]),
+                                "tier": _tier, "year": "", "score": None, "web": True,
+                                "web_kind": _kind,
+                                "links": [{"url": r["url"], "no": r["domain"], "title": r["title"]}],
+                            })
+                        coverage = dict(coverage or {})
+                        coverage["web"] = dict(coverage.get("web") or {})
+                        coverage["web"]["deep_plan"] = len(_wr)
+                        trace.append({"code": "DP-02",
+                                      "text": "定向检索补充 %d 条（目标=%s %s，来源=%s）" % (
+                                          len(_wr), dp_tgt["span"], _gname,
+                                          "问题" if dp_tgt.get("src") == "question" else "档案")})
+                        LOG.info("[%s] DP-02 定向检索 | %s | 合并=%d 条 | %.1fs",
+                                 rid, " / ".join(_hits), len(_wr), time.time() - _t0)
+                        put_evidence(qid, evidence, ev_src, coverage, pool)
+                    else:
+                        trace.append({"code": "DP-03", "text": "定向检索空手，仅按本地资料作答"})
+                        LOG.warning("[%s] DP-03 定向检索空手 | %s", rid, " / ".join(_hits))
+                else:
+                    trace.append({"code": "DP-04", "text": "未识别到目标学段，仅按本地资料作答"})
+                    LOG.info("[%s] DP-04 详细规划轮未识别到学段", rid)
+
             kind = disclaimer_for(question, agent)
             trace.append({"code": "D-05", "text": "免责分级：%s" % {"MEDICAL": "健康类（转介 + 观察阈值）", "POLICY": "政策类（来源 + 启用年份）", "GENERAL": "一般建议"}[kind]})
             LOG.info("[%s] D-05 免责分级=%s", rid, kind)
@@ -1375,6 +1491,44 @@ class Handler(BaseHTTPRequestHandler):
                             "两版结论都要完整可执行，不许只写「视情况而定」；"
                             "两版合计字数可放宽到常规上限的一倍。" % (nv, nv, ov, ov))
 
+            # ── 学段口径（ADR-0052/0053）──────────────────────────────
+            # 问题自带学段/年级段时这题按问题的学段答——answer_note 走 note →
+            # note_block 通道进提示词，不加 build_messages 参数。单年级跨档案
+            # 学段的场景 question_span 已返回空，照旧走上面的冲突裁决，互不干扰。
+            # 详细规划轮另有两条口径：目标来自档案时按档案年级写（不写调和句，
+            # 档案就是本题口径）；详细版一律禁通用范式。
+            if (dp_span or {}).get("span"):
+                _g = "、".join(dp_span.get("grades") or [])
+                _seg = ("本题问的是%s%s的学习规划，正文一律按%s口径写，时间轴/升学节点也按%s推算；"
+                        "【孩子档案】里的年级与时间轴是另一个孩子的口径，不要引用到本题，"
+                        "也不要写「先说明一点」「档案里孩子是…」这类调和句。"
+                        % (dp_span["span"], ("（%s）" % _g) if _g else "",
+                           dp_span["span"], dp_span["span"]))
+                answer_note = (answer_note + "；" + _seg) if answer_note else _seg
+            elif dp_on and (dp_tgt or {}).get("src") == "profile":
+                _pg = "、".join(dp_tgt.get("grades") or []) or dp_tgt.get("span") or ""
+                _seg = ("本题家长没另说年级，就按【孩子档案】里的年级（%s）作答，"
+                        "正文所有安排都以这个年级为准，不写「如果孩子是高一／初三则…」"
+                        "这类多档并列，也不写「先说明一点」调和句。" % _pg)
+                answer_note = (answer_note + "；" + _seg) if answer_note else _seg
+            if dp_on:
+                # 详细版任务（ADR-0052/0053）：检索补充的证据分两类（web_kind
+                # =安排/教材），不下任务模型只会引数字或复述通用框架——实测
+                # 首版只引课标数字，第二版给了「条件清单/自查」这类可套任何年级
+                # 的范式（家长原话：「放高一高三初一初二初三都可套用」）。
+                _gt = "、".join((dp_tgt or {}).get("grades") or []) or (dp_tgt or {}).get("span") or ""
+                _task = ("这是家长要的详细版，必须完全针对%s来写："
+                         "①把【参考资料】里标「本篇属安排类」的网络内容（这个年级的假期怎么排、"
+                         "每天多少时间、每周做多少篇）落成按周/按天的执行表，写清每天各时段做什么、"
+                         "每周完成量；②把标「本篇属教材类」的内容（必背篇目、文言文/古诗篇名、"
+                         "知识点、书目）逐条排进对应周次，写明篇名与作者。"
+                         "只能写%s这个年级真实存在的内容：资料里没提到这个年级、只提了别的年级的，"
+                         "不要挪用过来；编不出来就写「这一项以学校本学期课本为准」，"
+                         "不要用「先自查条件清单」「按板块补短板」这类换个年级也成立的通用框架凑字数。"
+                         "篇目、数字、书目只能来自资料，资料没有的不编。" % (_gt, _gt))
+                answer_note = (answer_note + "；" + _task) if answer_note else _task
+
+
             answer_mode = None
             if restricted and not force_answer:
                 if gap_keys:
@@ -1459,6 +1613,14 @@ class Handler(BaseHTTPRequestHandler):
                 "mode": "mock" if not llm_ready(cfg) else "real",
                 "rag_source": ev_src,
                 "suggestion": "跳过" if missing else "",
+                # 详细规划追问（ADR-0052）：只在 learning + 直答 + 问题含规划词 +
+                # 非详细版轮注入；措辞从配置下发，前后端不双维护。DEEP 问诊流不走
+                # L5 骨架尾章，天然不出这条（用户拍板）。
+                "deep_plan_offer": bool(
+                    dp_cfg.get("enabled", True) and not dp_on
+                    and agent.get("id") == "learning" and flow == "direct"
+                    and any(k in question for k in (dp_cfg.get("keywords") or []))),
+                "deep_plan_text": str(dp_cfg.get("offer_text") or ""),
             })
 
         if path == "/api/checklist":
@@ -1478,7 +1640,17 @@ class Handler(BaseHTTPRequestHandler):
             t_gen = time.time()
             data = self._body()
             question = (data.get("question") or "").strip()
+            # 详细规划轮（ADR-0052）：追问文本「给出更详细的计划」不含学科/年级，
+            # 生成侧同样按原问题判型、组提示词（evidence 里已带 prepare 检的教材 web 证据）。
+            _dp_ref = str((data.get("deep_plan") or {}).get("ref_question") or "").strip()
+            if _dp_ref and (((cfg.get("intent") or {}).get("deep_plan") or {}).get("enabled", True)):
+                question = _dp_ref
+                _dp_chat = True
+            else:
+                _dp_chat = False
             rid = qclog.bind(data.get("qid"), question)
+            if _dp_chat:
+                LOG.info("[%s] DP-01 生成侧按原问题重排：%s", rid, qclog.brief(question, 24))
             agent_id = data.get("agent_id") or "general"
             slots = data.get("slots") or {}
             evidence = data.get("evidence") or []

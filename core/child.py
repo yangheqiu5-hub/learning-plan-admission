@@ -312,6 +312,221 @@ def seq_grades(text):
     return [(m.start(), m.group(0), _grade_span(m.group(0))) for m in _GRADE_RUN.finditer(text or "")]
 
 
+# 列举式年级（ADR-0052/0053）：「小学三、四、五、六年级」「三四五年级」「三到六年级」
+# 「初一、初二」「七、八年级」。
+# `_GRADE_RUN` 要求「数字+年级」完整 token，顿号拆开的裸数字（三、四、五）不产生
+# token，finditer 只会漏抓到末尾那个「六年级」——列举意图在 seq_grades 层看不到。
+_ENUM_DUN_ANY = re.compile(
+    r"(?:初[一二三]|[一二三四五六七八九]|高[一二三])(?:年级)?"
+    r"(?:\s*[、，,和与及~]\s*(?:初[一二三]|[一二三四五六七八九]|高[一二三])(?:年级)?)+")
+_ENUM_RANGE = re.compile(
+    r"(初[一二三]|高[一二三]|[一二三四五六七八九])(?:年级)?\s*"
+    r"(?:到|至|~|～|-|－)\s*"
+    r"(初[一二三]|高[一二三]|[一二三四五六七八九])(?:年级)?")
+_ENUM_RUN = re.compile(r"[一二三四五六七八九]{2,}年级")
+
+# 「七年级/八年级/九年级」与「初一/初二/初三」同档（ADR-0053 边界）：此前只认初一
+# 这类写法，学校普遍写七年级的地方整条识别不到。
+_GRADE7_9 = {"七": "初一", "八": "初二", "九": "初三"}
+
+_CN_SEQ = "一二三四五六"
+
+# 「三到六岁」「三到六个月」是岁数/月龄，不是年级（ADR-0053 边界）：范围命中后
+# 紧跟这些量词一律不认。实测把「三到六岁的孩子怎么启蒙」判成小学三、六年级，
+# answer_note 会写「本题问的是小学」——学段、检索目标、作答口径全跟着错。
+_RANGE_UNIT = re.compile(r"^(?:个?月|岁|天|周|星期|年|小时|分钟|课时|单元|篇|公里)")
+# 「老二/老大」是多孩子指代（ADR-0042），不是同一档年级的列举。
+_MULTI_KID = re.compile(r"老[一二三四五]|老大")
+
+
+def _multi_kid(text, start):
+    """列举片段前面是不是「老二/老大」这类称谓。
+
+    切片必须带上触发字符本身（m.start()）——「老二、五年级」的匹配从「二」开始，
+    只切 [start-2:start] 拿到的是「老」，永远匹配不到「老二」（ADR-0053 边界实测）。
+    """
+    return bool(_MULTI_KID.search((text or "")[max(0, start - 2):start + 1]))
+
+
+def _grade_tok(tok):
+    """列举元素 → 规范年级写法；认不出返回空。
+
+    裸数字「三」→ 三年级（小学档）；「七/八/九」→ 初一/初二/初三；
+    「初一二三」「高一二三」原样（补「年级」后缀由调用方决定，这里保留短写法）。
+    """
+    tok = (tok or "").strip()
+    if not tok:
+        return ""
+    if re.fullmatch(r"[初高][一二三]", tok):
+        return tok
+    if tok in _GRADE7_9:
+        return _GRADE7_9[tok]
+    if tok in "一二三四五六":
+        return tok
+    return ""
+
+
+def _full_grade(g):
+    """规范写法补全：小学档裸数字「三」→「三年级」；初高中档「初一」原样。"""
+    g = (g or "").strip()
+    if g in "一二三四五六":
+        return "%s年级" % g
+    return g
+
+
+# 「小学三年级」「初中二年级」「高中一年级」：学段词紧邻年级（ADR-0053 边界）。
+# 「小学三年级语文怎么规划」在档案高二下原来返回空 → plan_target 掉回档案高二，
+# 检索成高二教材：问题问的是小学，检索目标却按档案，这类口子必须堵。
+_SPAN_GRADE = re.compile(r"(小学|初中|高中)\s*((?:初[一二三]|高[一二三]|[一二三四五六七八九])年级?)")
+
+
+def _enum_grades(text):
+    """列举式年级 → (原文片段, [规范年级写法...])；不是列举返回 None。
+
+    三种形态统一归一（ADR-0052/0053）：顿号/和列举「三、四、五、六年级」「初一、初二」
+    「七、八年级」、范围「三到六年级」「初一到初三」、连写「三四五年级」。
+    规范写法：小学档「三年级」…，初高中档「初一」「高二」。
+    """
+    text = text or ""
+    m = _ENUM_DUN_ANY.search(text)
+    if m:
+        if _multi_kid(text, m.start()):
+            return None                                # 「老二、五年级」交回裁决
+        frag = m.group(0)
+        toks = [t for t in re.findall(r"初[一二三]|高[一二三]|[一二三四五六七八九]", frag)]
+        grades = [g for g in (_grade_tok(t) for t in toks) if g]
+        # 必须至少跨两档才算列举（「三、四年级」是列举，「三年级」不是）
+        if len(grades) < 2:
+            return None
+        return frag, [_full_grade(g) for g in grades]
+    m = _ENUM_RANGE.search(text)
+    if m:
+        if _multi_kid(text, m.start()):
+            return None
+        frag = m.group(0)
+        # ①量词跟着 = 岁数/月龄，不是年级（「三到六岁」「三到六个月」）
+        if _RANGE_UNIT.search(text[m.end():m.end() + 3]):
+            return None
+        a, b = _grade_tok(m.group(1)), _grade_tok(m.group(2))
+        if not (a and b):
+            return None
+        # ②必须是年级语境，三选一：片段含「年级」、两侧都是「初一…高三」、
+        # 前面紧邻学段词（「小学三到六」）。都没有就是裸数字范围，不认。
+        if not ("年级" in frag
+                or (re.fullmatch(r"[初高][一二三]", a) and re.fullmatch(r"[初高][一二三]", b))
+                or re.search(r"(?:小学|初中|高中)\s*$", text[:m.start()])):
+            return None
+        return frag, [_full_grade(a), _full_grade(b)]
+    m = _ENUM_RUN.search(text)
+    if m:
+        if _multi_kid(text, m.start()):
+            return None
+        frag = m.group(0)
+        digits = list(frag[:-2])                       # 「三四五年级」→ [三,四,五]
+        idx = [_CN_SEQ.find(d) for d in digits]
+        # 连写列举天然连续递增（三四五、五六）；「二五」这种跳写不是列举——
+        # 实测「孩子三年级，老二五年级」被「二五年级」误抓，交给②单年级分支。
+        if not all(b - a == 1 for a, b in zip(idx, idx[1:])):
+            return None
+        return frag, [_full_grade(_grade_tok(d)) for d in digits]
+    return None
+
+
+def question_span(text, child=None):
+    """这道题在问哪个学段/年级段（ADR-0052）。
+
+    与 explicit_grade 职责分开：explicit_grade 管「这句话是否在说明自家孩子**现在**
+    的年级」（决定改不改档案口径）；本函数管「这道题按哪个学段作答/检索教材」。
+    两者结论可以相反：家长问「小学三、四、五、六年级怎么规划」，explicit_grade
+    判列举返回 None（不改档案，对的），本函数要返回「小学」（这题就按小学答）。
+
+    用户拍板的两条边界：
+    - 列举优先：列举就是在问学段路径，直接按列举，档案不掺和；
+    - 单提一个年级且跨档案学段（档案高二、问「三年级怎么补」）：有歧义，返回空，
+      交给 ADR-0042 冲突裁决问「按哪个算」，这里不擅自定学段。
+
+    返回 {"span": 学段, "grades": [年级写法...], "text": 命中的原文片段}；
+    识别不到一律返回空字段，调用方回退档案口径。
+    """
+    text = (text or "").strip()
+    empty = {"span": "", "grades": [], "text": ""}
+    if not text:
+        return empty
+    # ① 列举优先
+    enum = _enum_grades(text)
+    if enum:
+        frag, grades = enum
+        spans = grade_spans(text)
+        if spans:
+            span = _span_key(spans[0])
+        else:
+            # 裸列举（「三、四、五、六年级」）按首项的学段：三～六 → 小学；
+            # 「初一到初三」→ 初中；「高一到高三」→ 高中。
+            span = _grade_span(grades[0] if grades else "") or _span_key("小学")
+        return {"span": span, "grades": grades, "text": frag}
+    # ② 学段词 + 单年级（「小学三年级」「初中二年级」）：学段已明确，直接认
+    # ADR-0053 边界修补——此前落进 ③ 只拿到学段、或落进 ② 的跨学段判断返回空，
+    # 「小学三年级语文怎么规划」在档案高二下被判成空、plan_target 掉回档案。
+    sg = _SPAN_GRADE.search(text)
+    if sg:
+        span = _span_key(sg.group(1))
+        digits = re.findall(r"[一二三四五六七八九]", sg.group(2))
+        grades = []
+        if digits:
+            d = digits[0]
+            if span == "高中":
+                grades = ["高%s" % d] if d in "一二三" else []
+            elif span == "初中":
+                # 「初中二年级」→ 初二；「初中七年级」→ 初一
+                grades = [(_GRADE7_9.get(d) or "初%s" % d)] if d in "一二三七八九" else []
+                grades = [g for g in grades if re.fullmatch(r"初[一二三]", g)]
+            else:
+                grades = ["%s年级" % d] if d in "一二三四五六" else []
+        return {"span": span, "grades": grades, "text": sg.group(0)}
+    # ③ 单个年级词（不是列举）
+    runs = seq_grades(text)
+    if runs:
+        _, src, span = runs[0]
+        span = _span_key(span)
+        mine_span = _span_key(_grade_span((child or {}).get("grade") or ""))
+        if span and mine_span and span != mine_span:
+            return empty          # 跨学段单提：留给 ADR-0042 裁决
+        return {"span": span, "grades": [src], "text": src}
+    # ④ 只提了学段词（「小学语文怎么规划」）
+    spans = grade_spans(text)
+    if spans:
+        return {"span": _span_key(spans[0]), "grades": [], "text": spans[0]}
+    return empty
+
+
+def plan_target(text, child=None):
+    """详细规划链的目标年级（ADR-0053）：问题自带学段优先，没有就用档案年级。
+
+    与 question_span 的分工：question_span 只回答「问题里说的是哪个学段」，
+    问题没提就返回空（调用方按原口径回退档案、不掺和）；本函数回答「这题该
+    按哪个年级的教材/知识点去检索」——问题没提学段时直接用档案年级。
+
+    为什么需要它：家长原话「我的孩子寒假快到了，出一个寒假语文学习规划
+    时间表」不带任何年级，question_span 返回空 → 详细规划轮整条教材检索
+    链跳过（DP-04），只能拿本地方法论凑通用范式。档案里明明写着高二。
+
+    `src` 标明目标来自哪里（决定作答口径，见 server.py answer_note）：
+    - "question"：问题里说了学段/年级段（列举或同学段单提），档案不掺和；
+    - "profile"：问题没提，或只单提了一个跨档案学段的年级（那题按 ADR-0042
+      仍以档案为准，检索必须跟作答同口径，不能拿三年级教材配高二答案）；
+    - ""：两边都认不出，链上按无目标降级（DP-04）。
+    """
+    q = question_span(text, child)
+    if q.get("span"):
+        return {"span": q["span"], "grades": q.get("grades") or [],
+                "text": q.get("text") or "", "src": "question"}
+    g = str((child or {}).get("grade") or "").strip()
+    span = _span_key(_grade_span(g))
+    if span:
+        return {"span": span, "grades": [g] if g else [], "text": "", "src": "profile"}
+    return {"span": "", "grades": [], "text": "", "src": ""}
+
+
 def grade_key(g):
     """年级比较用的序号：幼儿园小/中/大班 = -1，一年级 = 0 … 高三 = 11。认不出返回 None。"""
     g = (g or "").strip()

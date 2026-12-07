@@ -202,9 +202,20 @@ function authHeaders() {
   return S.token ? { 'X-QC-Token': S.token } : {};
 }
 
-/* DEEP（ADR-0036）：请求级 flow——开关打开且未被急停时强制 consult，否则 auto。
+/* DEEP（ADR-0036 + ADR-0049）：请求级 flow。
+   - 默认（不点按钮）= auto → 后端按 intent.consult.default_mode 判（off=直接答）；
+   - 点了按钮 = consult；
+   - 会话锚定（ADR-0049 拍板）：本场对话一旦以问诊形态开过口，后续轮一律 consult，
+     中途关按钮不回退——避免同一场对话中途从多轮问诊翻转成单轮直答、报告版本错乱。
    三个请求（prepare / chat / report）必须带同一个值，漏一处就是两端分叉。 */
 function deepFlow() {
+  const conv = curConv();
+  if (conv) {
+    if (conv.flowLock === 'consult') return 'consult';
+    // 旧会话兜底（本次改动前建的问诊会话只有 conv.consult、没有 flowLock）：
+    // 未收口的问诊会话按 consult 续，避免刷新/切回后中途翻成直答。
+    if (conv.consult && !conv.consult.closed) return 'consult';
+  }
   return (S.deepAllowed !== false && S.deepMode) ? 'consult' : 'auto';
 }
 
@@ -975,14 +986,30 @@ function nextQChips(html) {
       if (t) blocks.push({ tag: 'p', inner: t });
     });
   let listOpen = false;
+  // 问句可能被成对引号包着（「…？」）——引号是标点不是 chip 内容。
+  // 旧实现按 /(?<=[？?])\s*/ 切，问号后的收尾引号「」会留在原地变成孤零零的 <p>」</p>；
+  // 多问连写时还会切出「」「问题二…？这种带脏字符的 chip（2026-12-07 实测）。
+  // 现在：按问号切 → 问句去掉首尾引号；只剩收尾引号的碎片直接丢弃，不进正文。
+  const ONLY_CLOSERS = /^[」』”"’）)\]]+$/;
   const out = blocks.map(b => {
     const parts = [];
     (b.inner || '').split('\n').forEach(raw => {
-      raw.split(/(?<=[？?])\s*/).forEach(piece => {
-        const t = piece.trim();
+      let prevWasQ = false;
+      raw.split(/(?<=[？?])/).forEach(piece => {
+        let t = piece.trim();
         if (!t) return;
-        if (/[？?]$/.test(t)) qs.push(t);
-        else parts.push(t);
+        // 紧跟问句的收尾引号：连同其后紧挨着的收尾符号一起去掉
+        if (prevWasQ) t = t.replace(/^[」』”"’]+/, '').trim();
+        prevWasQ = false;
+        if (!t) return;
+        if (/[？?]$/.test(t)) {
+          // 问句：剥掉外层开引号（含多问连写残留的」「）
+          const q = t.replace(/^[「『“"」]+/, '').trim();
+          if (q) qs.push(q);
+          prevWasQ = true;
+        } else if (!ONLY_CLOSERS.test(t)) {
+          parts.push(t);
+        }
       });
     });
     const closeList = () => { const s = listOpen ? '</ul>' : ''; listOpen = false; return s; };
@@ -995,11 +1022,23 @@ function nextQChips(html) {
     return closeList() + '<p>' + parts.join(' ') + '</p>';
   }).join('') + (listOpen ? '</ul>' : '');
   if (!qs.length) return html;
-  const chips = '<div class="next-qs">' + qs.map(q =>
+  // 固定 3 个（ADR-0050）：只渲染前 3 个，多写的不给家长看（后验另记 WARNING）。
+  // 少于 3 个不补——宁可少一个，也不拿凑数的问题占位置。
+  const chips = '<div class="next-qs">' + qs.slice(0, 3).map(q =>
     '<button class="chip next-q" data-q="' + esc(q) + '">' + esc(q) + '</button>').join('') + '</div>';
   return html.slice(0, m.index) + '<' + m[1] + '>' + m[2] + '</' + m[1] + '>'
     + out + chips
     + html.slice(m.index + m[0].length);
+}
+
+/* 详细规划 chip（ADR-0052）：插进「下一步可以问」chips 容器（排最前，入口醒目）；
+   正文没有尾章容器时单独占一行。 */
+function deepChipWrap(chip, html) {
+  if (!chip) return html;
+  const TAG = '<div class="next-qs">';
+  const i = html.indexOf(TAG);
+  if (i >= 0) return html.slice(0, i + TAG.length) + chip + html.slice(i + TAG.length);
+  return html + TAG + chip + '</div>';
 }
 
 /* ---------------- 消息渲染 ---------------- */
@@ -1077,8 +1116,16 @@ function aiEl(m) {
   const waiting = m.awaitingForm && !m.done;
   const ack = (m.form && m.form.ack) ? '<p class="wait-note">' + esc(m.form.ack) + '</p>' : '';
   const refs = refLinks(m);
+  // 详细规划追问（ADR-0052）：直答完成后追加一条「给出更详细的计划」——服务端
+  // 判定（learning+直答+规划词）才给 offer，点击后按原问题联网检教材重排详细版。
+  // 放在「下一步可以问」同一行的 chips 容器里，样式零新增；正文没有尾章（如
+  // DEEP 问诊流，天然不给 offer）时单独占一行。
+  let deepChip = '';
+  if (m.done && !m.streaming && m.deepPlanOffer && m.deepPlanText) {
+    deepChip = '<button class="chip next-q deep-plan" data-act="deepPlan" data-q="' + esc(m.deepPlanText) + '">' + esc(m.deepPlanText) + '</button>';
+  }
   const body = '<div class="md">'
-    + (bodyText ? ((m.done && !m.streaming) ? nextQChips(md2html(bodyText, refs)) : md2html(bodyText, refs))
+    + (bodyText ? deepChipWrap(deepChip, (m.done && !m.streaming) ? nextQChips(md2html(bodyText, refs)) : md2html(bodyText, refs))
       : waiting
         ? ack + '<p class="wait-note">写回答之前，想先跟您确认几项信息，这样结论会更贴合您家孩子。<br>'
           + '不想填也没关系，直接跳过，我按通用情况来答。</p>'
@@ -1115,8 +1162,16 @@ function aiEl(m) {
     if (b.dataset.act === 'form' && m.form) openSheet(m);
     if (b.dataset.act === 'retry') { runTurn(m, m.question, m.extra || {}, false, false, null, true); }
   });
-  // 「下一步可以问」的问题 chips：点一下即作为新问题发送（同会话上下文会带过去）
-  $$('.next-q', d).forEach(b => b.onclick = () => send(b.dataset.q));
+  // 「下一步可以问」的问题 chips：点一下即作为新问题发送（同会话上下文会带过去）。
+  // 「给出更详细的计划」（ADR-0052）是特殊 chip：按触发它的原问题走详细规划链
+  // （服务端 deep_plan 分支：联网检教材 + 原直答机制重排），不把它当普通新问题。
+  $$('.next-q', d).forEach(b => b.onclick = () => {
+    if (b.classList.contains('deep-plan') && m.question) {
+      send(b.dataset.q, { deepPlan: { ref_question: m.question } });
+      return;
+    }
+    send(b.dataset.q);
+  });
   return d;
 }
 
@@ -1141,7 +1196,9 @@ function patchAi(m) {
 }
 
 /* ---------------- 发送与流式 ---------------- */
-async function send(text) {
+// opts.deepPlan（ADR-0052）：点「给出更详细的计划」进来的轮——原问题挂在
+// opts.deepPlan.ref_question 上，服务端据此按原问题路由/判型/联网检教材。
+async function send(text, opts) {
   text = (text || '').trim();
   if (!text || S.streaming) return;
   if (!S.online) { toast('未连接本地服务，请先运行 start.bat'); return; }
@@ -1175,7 +1232,7 @@ async function send(text) {
   $('#input').value = '';
   $('#input').style.height = 'auto';
   S.msgs.push({ id: uid(), role: 'user', text: text });
-  S.msgs.push({ id: uid(), role: 'ai', agent: null, text: '', trace: [], thinking: true, streaming: true, done: false, question: text });
+  S.msgs.push({ id: uid(), role: 'ai', agent: null, text: '', trace: [], thinking: true, streaming: true, done: false, question: text, deepPlan: (opts && opts.deepPlan) || null });
   renderMsgs();
 
   await runTurn(S.msgs[S.msgs.length - 1], text, {});
@@ -1250,6 +1307,7 @@ async function runTurn(m, question, extra, keepText, skipForm, touched, retry) {
       extra_slots: extra || {}, session_slots: (curConv() || {}).ctx || {},
       ask_round: askRound, force_answer: !!retry,
       prev_agent: prevAgent,
+      deep_plan: m.deepPlan || null,   // ADR-0052 详细规划轮：带原问题，服务端按它路由/检教材
     }, ctrl.signal);
   } catch (err) {
     if (m._turn !== turn || err.name === 'AbortError') return;
@@ -1269,6 +1327,10 @@ async function runTurn(m, question, extra, keepText, skipForm, touched, retry) {
   m.kind = prep.kind || 'GENERAL';
   m.childBrief = prep.child_brief;
   m.form = prep.form;
+  // 详细规划追问（ADR-0052）：prepare 判定本轮直答要不要在尾部多出一条「要更详细
+  // 的规划吗」。措辞由服务端从配置下发（前后端不双维护）；详细版轮服务端不会再给。
+  m.deepPlanOffer = !!prep.deep_plan_offer;
+  m.deepPlanText = prep.deep_plan_text || '';
   // 条件类问题：先作答，答完再弹核对表，所以后端的表单走 post_form 这条通道
   m.postForm = prep.post_form || null;
   m.profileMask = prep.profile_mask || [];
@@ -1282,6 +1344,12 @@ async function runTurn(m, question, extra, keepText, skipForm, touched, retry) {
   m.flow = prep.flow || 'auto';
   m.flowNote = prep.flow_note || '';
   if (m.flowNote) toast(m.flowNote);
+  // 会话锚定（ADR-0049）：本场一旦以问诊形态开过口，后续轮固定 consult——
+  // 中途关掉 DEEP 也不回退，形态与报告版本都按整场走。
+  if (prep.flow === 'consult') {
+    const cvf = curConv();
+    if (cvf) { cvf.flowLock = 'consult'; persistSession(); }
+  }
   // 问诊模式（ADR-0022）：轮次徽标数据 + 待决冲突（chat 侧带给顾问口头问「按哪个算」）
   m.consult = prep.consult || null;
   m.pendingConflict = prep.pending_conflict || '';
@@ -1349,6 +1417,8 @@ async function runTurn(m, question, extra, keepText, skipForm, touched, retry) {
         // 问诊模式（ADR-0022）：整场对话历史 + 轮次 + 待决冲突指令
         messages: consultMessages(), ask_round: askRound,
         consult_pending: m.pendingConflict || '',
+        // 详细规划轮（ADR-0052）：生成侧同样要按原问题判型/组提示词
+        deep_plan: m.deepPlan || null,
       }),
     });
     if (res.status === 401) {

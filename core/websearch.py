@@ -36,6 +36,216 @@ DEFAULT_UNOFFICIAL = ("zhihu.com", "baike.baidu.com", "baijiahao.baidu.com",
 # 不裁的话 max_results 条 × 每条约 2k 字符会直接把提示词撑大。
 _CONTENT_CLIP = 1200
 
+# 学段无关词表（ADR-0052 详细规划链）：目标学段是 key 时，正文/标题出现 value
+# 中的词 = 别的学段的内容，丢弃。实测起因：「三年级寒假学习计划」检索命中
+# yjbys.com，正文是「每天做中考数学最后一题、两天做一题物理竞赛、化学竞赛」
+# ——三年级的孩子配中考内容。宁可少一条，不要错一条。
+# 各学段保留自己学段的标志性词：小学目标不丢「小升初」（衔接话题），
+# 初中目标不丢「中考」，高中目标不丢「高考」。
+#
+# ADR-0053 边界修补：原来三张表手写，漏得很厉害——小学目标放行「七年级/初一/高一」，
+# 初中目标放行「高一」。改成按学段表生成，一种写法都不漏；七年级 与 初一 两套写法
+# 同时进表（学校普遍写七年级）。
+_SPAN_GRADES = {
+    "小学": ("一年级", "二年级", "三年级", "四年级", "五年级", "六年级",
+             "1年级", "2年级", "3年级", "4年级", "5年级", "6年级"),
+    "初中": ("初一", "初二", "初三", "七年级", "八年级", "九年级",
+             "初中", "初中一年级", "初中二年级", "初中三年级"),
+    "高中": ("高一", "高二", "高三", "高中", "高中一年级", "高中二年级", "高中三年级"),
+}
+_SPAN_MARKS = {
+    "小学": ("中考", "高考", "物理竞赛", "化学竞赛", "必修", "选修", "大学", "考研",
+             "一模", "二模", "自主招生", "强基计划"),
+    "初中": ("高考", "物理竞赛", "化学竞赛", "必修", "选修", "大学", "考研"),
+    "高中": ("幼儿园", "小学", "拼音", "识字", "小升初", "中考"),
+}
+_SPAN_ALIEN = {}
+for _span, _marks in _SPAN_MARKS.items():
+    _alien = list(_marks)
+    for _other, _grades in _SPAN_GRADES.items():
+        if _other != _span:
+            _alien.extend(_grades)
+    _SPAN_ALIEN[_span] = tuple(_alien)
+
+
+def filter_by_span(items, span, rid="-"):
+    """按目标学段丢弃学段不符的联网条目（ADR-0052）。
+
+    items 是 search() 的返回；span 是 question_span 给的目标学段。
+    未知学段（空串/幼儿园）原样放行——过滤只治「明显是别的学段」。
+    """
+    alien = _SPAN_ALIEN.get(span) or ()
+    if not alien or not items:
+        return items or []
+    out = []
+    for it in items:
+        hay = "%s %s" % (str(it.get("title") or ""), str(it.get("content") or ""))
+        hit = next((w for w in alien if w in hay), None)
+        if hit:
+            LOG.warning("[%s] W-03 学段不符丢弃 | %s | 目标=%s | 命中词=%s",
+                        rid, it.get("domain"), span, hit)
+            continue
+        out.append(it)
+    return out
+
+
+# 全档年级词（ADR-0053 年级定向）：判断联网条目讲的是不是目标年级。
+# 「七年级」与「初一」同档归并，其余按原词比较（列举取并集，命中任一即算）。
+_GRADE_TOKENS = ("幼儿园", "一年级", "二年级", "三年级", "四年级", "五年级", "六年级",
+                 "初一", "初二", "初三", "七年级", "八年级", "九年级",
+                 "高一", "高二", "高三")
+_GRADE_ALIAS = {"七年级": "初一", "八年级": "初二", "九年级": "初三",
+                "初中一年级": "初一", "初中二年级": "初二", "初中三年级": "初三",
+                "高中一年级": "高一", "高中二年级": "高二", "高中三年级": "高三"}
+
+# 场景词：原问题里带了场景就并进规划查询（实测「寒假」并入后召回质量明显不同）。
+_SCENE_WORDS = ("寒假", "暑假", "周末", "期中", "期末", "开学", "国庆", "五一")
+
+# 学科内的具体板块（ADR-0053 第三味药）：家长说的往往是「文言文老丢分」「作文写不好」
+# 这种具体问题，不只是「语文怎么规划」。原问题点到哪个板块就把哪个板块并进查询——
+# 否则检回来的全是通用作息表，答不出「这个毛病用什么知识点治」。
+_ASPECTS = ("文言文", "古诗文", "古诗词", "默写", "作文", "写作", "阅读理解",
+            "现代文", "名著", "整本书", "字音字形", "病句", "成语",
+            "函数", "几何", "代数", "计算", "应用题", "压轴题",
+            "听力", "语法", "单词", "完形", "听说",
+            "物理", "化学", "生物", "政治", "历史", "地理")
+
+# 板块 → 学科：家长说「文言文丢分」时原话里没有「语文」二字，查询不能因此丢掉学科
+_ASPECT_OF_CHINESE = ("文言文", "古诗文", "古诗词", "默写", "作文", "写作", "阅读理解",
+                      "现代文", "名著", "整本书", "字音字形", "病句", "成语")
+_ASPECT_SUBJ = {
+    "语文": _ASPECT_OF_CHINESE,
+    "数学": ("函数", "几何", "代数", "计算", "应用题", "压轴题"),
+    "英语": ("听力", "语法", "单词", "完形", "听说"),
+}
+
+
+def _aspect_of(ref):
+    """原问题点到的学科板块（没有返回空串，只取第一个——多板块会让查询发散）。"""
+    return next((a for a in _ASPECTS if a in (ref or "")), "")
+
+
+def _subject_of(ref):
+    """学科：先认原话里的学科名，认不出用板块反推（文言文→语文）。"""
+    subj = next((s for s in ("语文", "数学", "英语", "外语") if s in (ref or "")), "")
+    if subj:
+        return subj
+    asp = _aspect_of(ref)
+    for k, words in _ASPECT_SUBJ.items():
+        if asp in words:
+            return k
+    return ""
+
+
+def _grade_hits(hay):
+    """条目里出现了哪些年级词（归并后）。"""
+    out = set()
+    for t in _GRADE_TOKENS:
+        if t in hay:
+            out.add(_GRADE_ALIAS.get(t, t))
+    return out
+
+
+def prefer_target_grade(items, grades, rid="-"):
+    """把命中目标年级的条目排到最前（ADR-0053），只排序不丢弃。
+
+    实测两轮检索混回来的条目里一半是「高一寒假学习计划通用12篇」这种别的
+    年级或无年级的通用模板，家长要的是「高二怎么安排」。分三档：
+    命中目标年级 = 0（对症）、没提任何年级 = 1（通用）、只提了别的年级 = 2
+    （错年级）。档内保持 Tavily 原顺序。不硬丢是因为可能唯一几条可用的
+    都是「高中寒假怎么学」这种覆盖型/无年级文章，丢了就空手。
+    """
+    want = set()
+    for g in grades or []:
+        g = str(g or "").strip()
+        if g:
+            want.add(_GRADE_ALIAS.get(g, g))
+    if not want or not items:
+        return items or []
+    tagged = []
+    for idx, it in enumerate(items):
+        hay = "%s %s" % (str(it.get("title") or ""), str(it.get("content") or ""))
+        hits = _grade_hits(hay)
+        rank = 0 if (hits & want) else (1 if not hits else 2)
+        tagged.append((rank, idx, it))
+    tagged.sort(key=lambda x: (x[0], x[1]))
+    cnt = {r: sum(1 for t in tagged if t[0] == r) for r in (0, 1, 2)}
+    if cnt[0] or cnt[2]:
+        LOG.info("[%s] DP-05 年级定向 | 目标=%s | 对症 %d / 通用 %d / 错年级 %d（仅排序不丢）",
+                 rid, "、".join(sorted(want)), cnt[0], cnt[1], cnt[2])
+    return [t[2] for t in tagged]
+
+
+def _target_text(grades, span):
+    """目标年级串：多档写「三年级到六年级」，单档写那一档，无档退学段。"""
+    if len(grades) >= 2:
+        return "%s到%s" % (grades[0], grades[-1])
+    if grades:
+        return grades[0]
+    return span
+
+
+def deep_plan_queries(qspan, ref):
+    """详细规划链的两轮查询（ADR-0053）：这个年级的假期规划 + 教材知识点。
+
+    原口径（ADR-0052）只查教材目录，实测「高二寒假语文怎么规划」检回来的
+    全是「必修下册必背篇目」——篇目有了，但「这个年级寒假该干什么、每天
+    多少量」仍只能靠模型编通用范式。用户原话：「让模型去网络上检索这个
+    年级应该怎么做寒假规划，如果没有，那就检索知识点、教材，比如提到的
+    某个问题，应该要检索什么知识点、什么教材内容来解决」。两轮都发，
+    结果合并后按年级定向排序（prefer_target_grade），不空手也不串档。
+    原问题点到具体板块（文言文/作文/听力…）时并进查询——家长问的是那个
+    毛病的治法，不是泛泛的「语文怎么学」。
+    返回 (规划查询, 教材查询)。
+    """
+    qspan = qspan or {}
+    subj = _subject_of(ref)
+    aspect = _aspect_of(ref)
+    # 板块已经点名了学科（文言文），就不再重复写学科词——「语文 文言文」查出来更散
+    if aspect and aspect in (_ASPECT_SUBJ.get(subj) or ()):
+        subj = ""
+    g = _target_text(qspan.get("grades") or [], qspan.get("span") or "")
+    scene = next((s for s in _SCENE_WORDS if s in (ref or "")), "")
+    head = " ".join(x for x in (g, subj, aspect, scene) if x)
+    plan = "%s 学习规划 每天 具体安排" % head
+    return [" ".join(plan.split()), deep_plan_query(qspan, ref)]
+
+
+def deep_plan_query(qspan, ref):
+    """详细规划链的教材检索查询（ADR-0052/0053）：目标年级 + 学科 + 教材要素。
+
+    qspan 是 question_span/plan_target 的返回，ref 是触发这条链的原问题
+    （用来认学科与板块）。各学科的「要素词」按实测命中率定：语文=课文目录/
+    必背古诗/生字（篇目级），数学/英语=知识点/目录/单词；高中语文额外带
+    「必修 选择性必修」——实测「高二 语文 必修 选择性必修 必背篇目 知识点」
+    首条就是部编版必修下册必背篇目整理。学科认不出时只给学段+要素，宁泛勿错。
+    原问题点到具体板块（「文言文老丢分」）时用该板块替代泛学科词——用户原话
+    「提到的某个问题，应该要检索什么知识点、什么教材内容来解决」。
+    """
+    span = (qspan or {}).get("span") or ""
+    grades = (qspan or {}).get("grades") or []
+    subj = _subject_of(ref)
+    aspect = _aspect_of(ref)
+    g = _target_text(grades, span)
+    # 板块精确到知识点：数学/英语等无篇目体系的学科直接用板块当检索词，
+    # 语文仍保留「必背篇目」这条主线（板块词并进去，不替换）。
+    if aspect and aspect not in _ASPECT_OF_CHINESE:
+        subj = aspect
+        aspect = ""
+    if span == "小学":
+        tail = {"语文": "课文目录 必背古诗 生字",
+                "数学": "知识点 目录 口算",
+                "英语": "单词表 课文目录",
+                "外语": "单词表 课文目录"}.get(subj, "课文目录")
+        return "部编版 %s%s %s" % (g, (" " + subj) if subj else "", tail)
+    if span == "高中" and subj == "语文":
+        return "%s 语文%s 必修 选择性必修 必背篇目 知识点" % (
+            g, (" " + aspect) if aspect else "")
+    if span in ("初中", "高中"):
+        base = ("%s %s" % (g, span)) if g != span else span
+        return "%s%s 教材 目录 知识点" % (base, (" " + subj) if subj else "")
+    return (ref or "").strip()
+
 
 def web_cfg(cfg):
     """取 web_search 段；热改配置手滑写成字符串/列表时回落空表。
