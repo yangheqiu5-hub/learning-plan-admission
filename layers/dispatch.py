@@ -1,10 +1,17 @@
 # -*- coding: utf-8 -*-
 """调度 · 由意图决定谁来回答。
 
-规则优先（词根最长命中），规则未命中再问模型，最后落 general 兜底。
+两种口径（config routing.mode）：
+- rule（默认，旧口径）：词根最长命中优先，未命中再问模型，最后落 general 兜底；
+- llm（ADR-0051）：模型先判领域归属，判不出来或调用失败才回落词根，最后 general。
+  起因：词根把「长度」当「领域强度」——「寒假语文学习规划时间表」里的形态词
+  「时间表」(3 字，general) 压过主题词「语文」(2 字，learning)，专业题被兜底专家抢走。
+  形态词对领域零辨识力，长度不成立，故改由模型判主诉落在哪个领域。
+
 插件从 plugins/ 目录发现，config 只做兜底，加新智能体不需要改这里。
 """
 import re
+import threading
 
 import qclog
 from core.llm import _complete_with, _intent_model, llm_complete, llm_ready
@@ -14,6 +21,12 @@ from core.plugins import load_experts
 from layers.rag import POLICY_WORDS
 
 LOG = qclog.get("app")
+
+# 路由缓存（ADR-0051）：同一句话 prepare 与 chat 生成侧各调一次，缓存后只花一次模型调用。
+# 进程内、按原问题字符串（词根口径本来就只看字面），换措辞自然重新判。
+_ROUTE_CACHE = {}
+_ROUTE_CACHE_MAX = 500
+_ROUTE_LOCK = threading.Lock()
 
 # 制度词抢占的让路段（lan-share 05）：科名=语数外（必考科目，不参与选考），
 # 行为词=学习规划语境。两者同在时制度词（高考/学考等）多为背景时间轴而非主诉。
@@ -43,14 +56,154 @@ _ENTITY_LEARN_EXCLUDE = ("怎么学", "如何学", "学习方法", "怎么练", 
 _HOT_MAJORS = ("临床医学", "口腔医学", "计算机", "软件工程", "电气工程",
                "法学", "心理学", "会计学")
 
+
+# 领域判定的边界说明（ADR-0051）。只描述「主诉落在哪个领域」，禁止用句式当判据——
+# 「怎么」「多少」这类句式词在任何领域都出现，拿句式判领域正是词根方案的病根。
+#
+# 末尾两组「先分清楚」是模型实测最容易混的两对（2026-12-07 对比 12 题抓的）：
+#   ①「专业」出现在句子里不等于归 career——问「这专业要求选什么科目」是制度要求，归 admission；
+#      问「这专业学什么、以后做什么」才是职业认知，归 career。
+#      career 的 persona 写着「专业选择」，模型见「专业」二字就往那里靠，必须显式掰开。
+#   ②港澳台不算留学（项目红线：讲留学/出国不含港澳台），问赴港升学条件归 admission；
+#      只有问海外国家/国际课程的申请流程才归 abroad。
+_ROUTE_BOUNDARY = (
+    "判据是「家长真正要解决的问题属于哪个领域」，不是句式、不是交付形式。\n"
+    "- 问学习方法、作业习惯、专注力、某学科的提升与规划（含寒假/暑假/学期的学科安排、"
+    "作息表、时间表这类「形式」诉求，领域仍是那个学科）→ learning；\n"
+    "- 问入学政策、招生规则、摇号派位、学区、报名资格与材料、**某专业/某院校要求选什么科目**"
+    "（选科要求、科目限制）→ admission；\n"
+    "- 问升学路径怎么选、有哪些路线、转轨节点 → path；\n"
+    "- 问兴趣特长培养、赛事考级、集训 → talent；\n"
+    "- 问海外国家留学、国际课程、语言考试、海外大学申请流程 → abroad；\n"
+    "- 问职业认知、专业怎么选（选哪个专业更适合）、专业学什么、行业就业前景 → career；\n"
+    "- 只有确实不属于以上任何领域（成长期通用安排、教育投入预算、跨领域闲聊）才 → general。\n"
+    "「时间表」「作息表」「帮我安排」「规划方案」只是要什么形式，不决定领域；"
+    "同一句话里既有学科又有时段诉求时，按学科归属，不要交给 general。\n"
+    "【先分清楚这两对，最容易混】\n"
+    "① 句子里出现「专业」不等于 career。问「这个专业要求选什么科目/科目限制/能不能报」→ admission"
+    "（制度要求）；问「这个专业学什么、以后做什么工作、我家孩子适合哪个专业」→ career（职业认知）。\n"
+    "② 港澳台不算留学。问去香港/澳门/台湾读书的条件、申请要求 → admission；"
+    "只有问美国/英国/加拿大/澳洲等海外国家或国际课程 → abroad。"
+)
+
+
+def _route_cache_get(question):
+    with _ROUTE_LOCK:
+        return _ROUTE_CACHE.get(question)
+
+
+def _route_cache_put(question, agent_id, why):
+    with _ROUTE_LOCK:
+        if len(_ROUTE_CACHE) >= _ROUTE_CACHE_MAX:
+            _ROUTE_CACHE.clear()
+        _ROUTE_CACHE[question] = (agent_id, why)
+
+
+def _model_route(question, cfg, agents, rid_hint=""):
+    """模型判领域归属（ADR-0051）。返回 (agent, why) 或 (None, 原因)。
+
+    只认列表内 id；模型给出的 id 不在名单里、回复为空、解析失败一律视为「判不出」，
+    由调用方回落词根——不因为模型抽风把题塞进一个不存在的专家。
+    """
+    if not llm_ready(cfg):
+        return None, "未接入模型"
+    m2 = _intent_model(cfg)
+    if not m2:
+        return None, "判定模型未配置"
+    catalog = "\n".join("- %s：%s" % (a["id"], a.get("persona") or "") for a in agents)
+    msgs = [
+        {"role": "system",
+         "content": ("你是学业规划系统的路由分类器。只输出 JSON，不要解释，不要输出别的字。\n"
+                     + _ROUTE_BOUNDARY)},
+        {"role": "user",
+         "content": ("可选领域：\n%s\n\n用户问题：%s\n\n"
+                     "输出格式：{\"agent\":\"learning\"}" % (catalog, question))},
+    ]
+    out = None
+    for attempt in range(1 + int(m2.get("retries") or 1)):
+        try:
+            # max_tokens 给足 120：只回一个 JSON 也怕被截断成半截引号（ADR-0043 同口径）
+            out = _complete_with(m2, msgs, max_tokens=120, temperature=0, timeout=25)
+            if (out or "").strip():
+                break
+        except Exception as exc:
+            out = None
+            LOG.warning("[R-01] 模型路由第 %d 次调用失败：%s", attempt + 1, str(exc)[:120])
+    m = re.search(r'"agent"\s*:\s*"([a-z_]+)"', out or "")
+    if not m:
+        return None, "模型未给出有效分类"
+    aid = m.group(1)
+    hit = next((a for a in agents if a["id"] == aid), None)
+    if not hit:
+        return None, "模型给了名单外的领域「%s」" % aid
+    return hit, "模型判定为「%s」" % hit["name"]
+
+
+def _rule_route(question, agents):
+    """词根最长命中（旧口径）。返回 (agent, why) 或 (None, "")。"""
+    best_agent, best_kw, best_len = None, None, 0
+    for a in agents:
+        for kw in a.get("keywords", []):
+            if kw and kw in question and len(kw) > best_len:
+                best_agent, best_kw, best_len = a, kw, len(kw)
+    if best_agent:
+        return best_agent, "词根命中「%s」" % best_kw
+    return None, ""
+
+
 def route_agent(question, cfg, prev_agent=None, ask_round=0):
     agents = load_experts(cfg=cfg)
+    general = next((a for a in agents if a["id"] == "general"), agents[-1] if agents else None)
+    # 追问继承（两种口径都先做）：同一话题的深入，上一轮已判对过一次；重新猜等于
+    # 丢掉已知答案去赌一个新的。新问题（ask_round=0）不受影响。
+    if ask_round > 0 and prev_agent:
+        prev = next((a for a in agents if a["id"] == prev_agent), None)
+        if prev:
+            return prev, "inherit", "追问沿用上一轮专家「%s」（新问题会自动重新路由）" % prev["name"]
+
+    mode = str(((cfg or {}).get("routing") or {}).get("mode") or "rule").strip().lower()
+    if mode == "llm":
+        return _route_by_model(question, cfg, agents, general)
+    return _route_by_rule(question, cfg, agents, general)
+
+
+def _route_by_model(question, cfg, agents, general):
+    """ADR-0051 口径：模型判领域 → 判不出/调用失败回落词根 → 最后 general。
+
+    模型路由不做「制度语汇/点名院校」这类特例抢占——那正是用户要求退役的补丁。
+    这些特例在 rule 口径里继续保留，随时可用 routing.mode="rule" 回退。
+    """
+    q = (question or "").strip()
+    cached = _route_cache_get(q)
+    if cached:
+        hit = next((a for a in agents if a["id"] == cached[0]), None)
+        if hit:
+            return hit, "model", cached[1] + "（缓存）"
+    hit, why = _model_route(q, cfg, agents)
+    if hit:
+        _route_cache_put(q, hit["id"], why)
+        LOG.info("[R-01] 模型路由 → %s | %s", hit["id"], why)
+        return hit, "model", why
+    LOG.info("[R-01] 模型路由不可用（%s）→ 词根兜底", why)
+    rule_hit, rule_why = _rule_route(question, agents)
+    if rule_hit:
+        return rule_hit, "rule", "模型判不出（%s），词根兜底：%s" % (why, rule_why)
+    if general:
+        return general, "fallback", "模型判不出（%s），词根也未命中，落通用兜底" % why
+    return agents[-1], "fallback", "无可用专家"
+
+
+def _route_by_rule(question, cfg, agents, general):
+    """旧口径（rule）：制度语汇 → 点名院校/专业 → 词根最长 → 模型 → general。
+
+    保留原样以支持回退；ADR-0051 的 llm 口径不走这里。
+    """
     # 1) 制度语汇抢占：词根最长命中会把「体育类目标专业必选哪些科目」判给特长专家
     #    （「体育」2 字先命中），而特长库是教研语料、没有官方溯源，角标链接全会落空。
     #    只要句子里出现制度语汇，这就是选科/升学规则问题，先于一切直接归 admission。
     hits = [w for w in POLICY_WORDS if w and w in question]
     if hits:
-        # 让路段：语数外是必考科目、不是选考对象，「制度词+科名+行为词」的组合
+        # 让路段：语数外是必考科目，不是选考对象，「制度词+科名+行为词」的组合
         # 几乎都是学科学习规划题——Q17 实测：「高二语文从现在到高考怎么安排」
         # 被「高考」二字整题劫给 admission。此时制度词让路：learning 词根有
         # 命中直接归 learning，没命中回落正常词根最长匹配（不硬塞）。
@@ -65,14 +218,7 @@ def route_agent(question, cfg, prev_agent=None, ask_round=0):
         adm = next((a for a in agents if a["id"] == "admission"), None)
         if adm:
             return adm, "rule", "制度语汇命中「%s」" % hits[0]
-    # 2) 追问继承：追问是对同一话题的深入（qid 没换），上一轮路由已经判对过一次，
-    #    这轮再靠表面词根重新猜，等于丢掉已知答案去赌一个新的。换新问题（ask_round=0）
-    #    不受影响；追问里真问到了规则类内容，会被上面的制度语汇抢占接走。
-    if ask_round > 0 and prev_agent:
-        prev = next((a for a in agents if a["id"] == prev_agent), None)
-        if prev:
-            return prev, "inherit", "追问沿用上一轮专家「%s」（新问题会自动重新路由）" % prev["name"]
-    # 3) 点名院校/专业抢占（2026-11-26）：先于普通词根，避免「计算机专业」的
+    # 2) 点名院校/专业抢占（2026-11-26）：先于普通词根，避免「计算机专业」的
     #    「计算」被 learning 抢走。只在带选考/招生口径时触发，纯学习语境让路。
     m_school = _ENTITY_SCHOOL.search(question)
     m_major = _ENTITY_MAJOR.search(question)
@@ -144,5 +290,6 @@ def route_agent(question, cfg, prev_agent=None, ask_round=0):
             detail = "词根未命中，模型未给出有效分类，落通用兜底"
     else:
         detail = "词根未命中，未接入模型，落通用兜底"
-    general = [a for a in agents if a["id"] == "general"][0]
-    return general, "fallback", detail
+    if general:
+        return general, "fallback", detail
+    return agents[-1], "fallback", detail
