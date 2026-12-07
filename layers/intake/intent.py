@@ -741,15 +741,21 @@ def intent_block(intent):
                             for i in range(len(secs)))
     if intent.get("action"):
         quota_lines += "；先做一件事 ≤25 字"
-    quota_lines += "；给您的提醒、下一步可以问各 ≤35 字"
+    # 「下一步可以问」不再按整章限字数（ADR-0050 改成固定 3 个问句，整章 35 字装不下），
+    # 只给「给您的提醒」限 35 字；问句字数在上面的尾章纪律里单独规定。
+    quota_lines += "；给您的提醒 ≤35 字"
     if no_cap:
         # 实验口径（no_length_cap，ADR-0017 同批）：放弃每节配额，只保留尾章纪律
         quota_lines = ("；先做一件事 ≤25 字" if intent.get("action") else "")
-        quota_lines += "；给您的提醒、下一步可以问各 ≤35 字"
+        quota_lines += "；给您的提醒 ≤35 字"
     # 模型爱在结尾补一段「（注：参考[1]显示……）」，把 35 字的反问章写成 120 字。
     # 只靠配额压不住，必须明确「到这就结束」。
+    # 条数（ADR-0050）：原来是「最多 2 个问句、每个不超过 20 字」——这条比类型规则里
+    # 「固定 3 个」更靠后、更具体，模型一律听它，实测永远只写 2 个。现在统一成 3 个，
+    # 字数也放到 40 字以内（30 字装不下「怎么判断是内容不够还是表达不够」这类问法）。
     quota_lines += ("。全文写到「下一步可以问」就结束，后面不许再有任何括注、注释、"
-                    "参考文献汇总、总结语或补充说明；该章最多 2 个问句，每个问句不超过 20 字")
+                    "参考文献汇总、总结语或补充说明；该章固定写 3 个问句，"
+                    "每个单独成行、用「」括起来、以问号结尾，每个不超过 40 字")
     rule_txt = ""
     rules = intent.get("rules") or []
     if rules:
@@ -791,13 +797,17 @@ def intent_block(intent):
 
     if no_cap:
         # 实验口径：不设每节/全文字数与要点数上限，按材料写全。
-        # 尾章配额必须保留：先做一件事是签名动作章（≤25 字），不是小作文（实测被写过 296 字）
+        # 尾章配额必须保留：先做一件事是签名动作章（≤25 字），不是小作文（实测被写过 296 字）。
+        # ADR-0050：这里原来写「给您的提醒、下一步可以问各 ≤35 字」——它不走 quota_lines，
+        # 是独立文案，所以上面那条「固定 3 个」改完后 L5/L4（全是 strategy 模式）仍只出 2 个。
+        # 现在拆开：提醒仍 ≤35 字，下一步可以问固定 3 个、每个 ≤40 字。
         tail_quota = (("先做一件事 ≤25 字；" if intent.get("action") else "")
-                      + "给您的提醒、下一步可以问各 ≤35 字")
+                      + "给您的提醒 ≤35 字；下一步可以问固定写 3 个问句，"
+                        "每个单独成行、用「」括起来、以问号结尾，每个 ≤40 字")
         hard_rule = ("篇幅宁全勿缺：按材料把要点写完整，不设全文与每节字数上限、每节要点数不限；"
                      "标题行必须是纯文字，不得出现任何字数说明、表情符号或括号注解。"
                      "（放开只管正文）尾章配额（硬要求）：%s。\n" % tail_quota)
-        tail_rule = "篇幅按材料需要写全，不设全文上限；写到「下一步可以问」就收尾。\n"
+        tail_rule = "篇幅按材料需要写全，不设全文上限；写完 3 个「下一步可以问」就收尾。\n"
     else:
         hard_rule = ("字数配额（硬要求）：%s。每节最多 3 条要点、每条不超过 25 字；"
                      "标题行必须是纯文字，不得出现任何字数说明、表情符号或括号注解；写完一节先数字数，超了就删解释句，只留结论和动作。\n"
@@ -820,6 +830,18 @@ def intent_block(intent):
            intent.get("lead", ""),
            rule_txt, sec_rule, struct_block, hard_rule, tail_rule)
     )
+
+
+def count_next_questions(text):
+    """「下一步可以问」章里的问句条数（ADR-0050：固定 3 个，代码硬卡）。
+
+    只数这一章到文末之间的问号数，正文其它章节的「？」不算。
+    章节标题缺失返回 -1（缺失由 G-12 尾章检查单独报）。
+    """
+    m = re.search(r"(?m)^##\s*下一步可以问\s*$", text or "")
+    if not m:
+        return -1
+    return len(re.findall(r"[？?]", (text or "")[m.end():]))
 
 
 def intent_postcheck(rid, intent, text, mode=None):
@@ -889,6 +911,12 @@ def intent_postcheck(rid, intent, text, mode=None):
         need = (["先做一件事"] if intent.get("action") else []) + ["给您的提醒", "下一步可以问"]
         missing_tail = [nm for nm in need if not any(nm in t for t in titles)]
         verdict = "尾章齐全" if not missing_tail else "尾章缺失（%s）" % "、".join(missing_tail)
+        # ADR-0050：「下一步可以问」固定 3 个。提示词只管写什么，条数在这里硬卡留痕——
+        # 前端只渲染前 3 个，多写的也不会到家长眼前；少于 3 个不补（宁可少不要凑）。
+        nq = count_next_questions(text)
+        if nq >= 0 and nq != 3:
+            verdict += " | 推荐问题 %d/3" % nq
+            LOG.warning("[%s] G-12 推荐问题条数不符：%d（应 3，前端只渲染前 3 个）", rid, nq)
         (LOG.info if not missing_tail else LOG.warning)(
             "[%s] G-12 后验（strategy）| 章节 %d | 字数 %d | 最长节 %s | %s",
             rid, heads, n, longest, verdict)
