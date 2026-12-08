@@ -136,6 +136,59 @@ def main():
     check("引用错配的更正块指出对不上", "对不上" in fix, fix[:120])
 
     print("")
+    print("ADR-0061 省份槽位与挂链过滤（问题问河北时绝不挂北京的文件）")
+    print("")
+
+    from core.child import explicit_province  # noqa: E402
+    from server import _province_gap, append_official_links  # noqa: E402
+
+    # ⑯省份槽位：全称/裸词/双省/无省份
+    check("省份槽位：河北省题抽出河北", explicit_province("河北省采用哪一种选科模式") == ["河北"])
+    check("省份槽位：北京和河北对比两省都算点名",
+          explicit_province("北京和河北哪个是3+3") == ["北京", "河北"])
+    check("省份槽位：无省份返回空", explicit_province("孩子选科怎么选") == [])
+    check("省份槽位：上海市裸词命中", explicit_province("上海的高考政策") == ["上海"])
+
+    # ⑰省份缺口：证据标题归属判定（名单提及不算覆盖，标题才算）
+    ev_prov = [{"title": "1.1 北京的制度定性", "file_name": "04-029.md"},
+               {"title": "模式总览", "file_name": "02-012.md"}]
+    check("省份缺口：证据无河北标题判缺口", _province_gap("河北省采用哪一种选科模式", ev_prov) == ["河北"])
+    ev_prov_hb = ev_prov + [{"title": "河北省选考要求解读", "file_name": "hebei.md"}]
+    check("省份缺口：标题有河北不算缺口", _province_gap("河北省采用哪一种选科模式", ev_prov_hb) == [])
+
+    # ⑱挂链省份过滤（2026-12-08 河北省题实测：模型对比北京引用 [12]，
+    #   兜底挂链把北京 88414 文件列进了「政策原文」清单）
+    ev_links = [
+        {"id": 12, "title": "1.1 北京的制度定性", "links": [
+            {"url": "https://www.bjeea.cn/html/gkgz/tzgg/2026/0505/88114.html",
+             "no": "北京市 2026 年招生规定（88414/88114 号文）"}]},
+        {"id": 4, "title": "政策源头", "links": [
+            {"url": "http://www.gov.cn/gongbao/content/2014/content_2750413.htm",
+             "no": "国发〔2014〕35号"}]},
+        {"id": 9, "title": "河北官方", "web": True, "tier": "official", "links": [
+            {"url": "http://jw.hebei.gov.cn/x/2026.html", "no": "河北省教育厅 2026"}]},
+    ]
+    links_body = "河北省实行3+1+2 [4] [9]。北京对比是3+3 [12]。"
+    out_hb = append_official_links(links_body, ev_links, "河北省采用哪一种选科模式")
+    check("挂链过滤：河北题不挂北京文件", "bjeea.cn" not in out_hb, out_hb)
+    check("挂链过滤：国家文件放行", "content_2750413" in out_hb, out_hb)
+    check("挂链过滤：河北官方文件放行", "hebei.gov.cn" in out_hb, out_hb)
+    check("挂链过滤：双省点名北京文件放行",
+          "bjeea.cn" in append_official_links(links_body, ev_links, "北京和河北哪个是3+3"))
+    check("挂链过滤：无省份问题不过滤",
+          "bjeea.cn" in append_official_links(links_body, ev_links, "孩子选科怎么选"))
+
+    # ⑲G-14 链接豁免：挂链清单（URL 与标题文号）不算政策数字；正文自造数字照报
+    linky = ("河北省实行3+1+2，共12种组合[4]。\n\n---\n\n**政策原文**\n"
+             "- [国发〔2014〕35号](http://www.gov.cn/gongbao/content/2014/content_2750413.htm)\n"
+             "- [北京市 2026 年招生规定（88414/88114 号文）](https://www.bjeea.cn/x/2026/0505/88114.html)")
+    ev_num = [{"id": 4, "title": "模式总览", "content": "3+1+2 12种组合", "src": ""}]
+    r = refcheck.number_check(linky, ev_num)
+    check("G-14：挂链清单的 URL 与文号不再误报", not r["untraceable"], r)
+    r2 = refcheck.number_check("2027年将实施新的25种组合[4]。\n- [国发〔2014〕35号](http://gov.cn/x/2750413.htm)", ev_num)
+    check("G-14：正文自造数字仍然照报", "2027" in r2["untraceable"] and "25" in r2["untraceable"], r2)
+
+    print("")
     if FAIL:
         print("未通过 %d 项：%s" % (len(FAIL), "、".join(FAIL)))
         return 1

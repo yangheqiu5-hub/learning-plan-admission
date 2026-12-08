@@ -93,6 +93,9 @@ def main():
     _ws["on_answer_no"] = False
     # 实体缺口触发（2026-11-25）：问题点名校/专业而证据里没有才联网，模板恒关
     _ws["on_entity_gap"] = False
+    # 省份缺口触发（ADR-0061）：问题点名省份而库里无该省政策文件才联网搜官方，
+    # 与 on_entity_gap 同口径，模板恒关
+    _ws["on_province_gap"] = False
     # 直答版报告重检索（ADR-0045）：报告生成前按主题多调一轮桥接，
     # 与 pick/category_recall 同属实验开关，模板恒关；补问条数/轮数上限
     # 是纪律参数（非开关），照原值进模板

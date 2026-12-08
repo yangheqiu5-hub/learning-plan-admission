@@ -29,7 +29,8 @@ from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 import qclog
 
 from core.child import (child_brief, current_grade, detect_updates, explicit_grade,
-                        loc_of, norm_grade, norm_region, plan_target, question_span,
+                        explicit_province as child_explicit_province, loc_of, norm_grade,
+                        norm_region, plan_target, question_span,
                         stamp_grade_anchor, with_current_grade)
 from core.config import (CONFIG_PATH, DATA, FAST, MIME, PROFILE_PATH, ROOT,
                          SESSION_PATH, ensure_config, load_config)
@@ -70,17 +71,24 @@ _STATIC_FILES = {
 }
 
 
-def append_official_links(text, evidence):
+def append_official_links(text, evidence, question=""):
     """正文没自带官方链接时，在末尾补一份「政策原文」清单。
 
     只列正文真正引用到的编号，不把检索结果全倒出来；模型已经写出链接的不重复列。
     提示词里要求过模型自己附链，但实测不稳（同一份资料有时写有时不写），
     所以这条由代码兜底，保证政策类回答一定能点到原文。
+
+    ADR-0061：问题点名了省份时，地方性文件只挂点名的省——他省链接一律不挂。
+    实测起因：问「河北省采用哪一种选科模式」，模型为对比档案省份引用了
+    「北京市 2026 年招生规定」，兜底挂链把北京文件列进了「政策原文」清单，
+    家长点开发现答非所问。判定口径：链接标题里抽得到省名 = 地方性文件，
+    抽不到（「国发〔2014〕35号」这类部委文号）= 国家层面，放行。
     """
     body = text or ""
     cited = {int(m) for m in _LINK_CITE_RE.findall(body)}
     if not cited:
         return ""
+    provs = child_explicit_province(question)
     rows, seen = [], set()
     for e in evidence or []:
         try:
@@ -98,8 +106,14 @@ def append_official_links(text, evidence):
             url = str(link.get("url") or "")
             if not url.startswith("http") or url in seen or url in body:
                 continue
-            seen.add(url)
             label = link.get("no") or link.get("title") or e.get("org") or "官方原文"
+            if provs:
+                lp = child_explicit_province(label)
+                # 链接标题属于另一省的地方文件：不挂。「北京和河北哪个 3+3」
+                # 两省都点名时取并集，两省的都放行。
+                if lp and not (set(lp) & set(provs)):
+                    continue
+            seen.add(url)
             rows.append("- [%s](%s)" % (label, url))
     if not rows:
         return ""
@@ -186,6 +200,22 @@ def _entity_gap(question, evidence):
     hay = "\n".join((e.get("file_name") or "") + "\n" + (e.get("content") or "")
                     for e in evidence or [])
     return sorted(x for x in ents if x not in hay)
+
+
+def _province_gap(question, evidence):
+    """返回问题点名、但证据里没有本地政策文件的省份（ADR-0061，可能为空）。
+
+    「证据里没有」按证据标题/文件名判定：库里语料以北京为主，问河北时命中的
+    12 段证据全是全国对比或北京文件，标题里一个「河北」都没有——这正是要
+    联网补的缺口。正文里出现过省名不算覆盖（对比表、五批名单里都列了河北，
+    但名单提及不等于有河北省的政策文件），只认标题归属。
+    """
+    provs = child_explicit_province(question)
+    if not provs:
+        return []
+    hay = "\n".join("%s\n%s" % (e.get("title") or "", e.get("file_name") or "")
+                   for e in evidence or [])
+    return [p for p in provs if p not in hay]
 
 
 class ConsultFallback(Exception):
@@ -604,7 +634,7 @@ class Handler(BaseHTTPRequestHandler):
                     LOG.info("[%s] G-14 数字溯源 | %d 个数字全部能在资料里对上",
                              rid, _nc["numbers"])
             closed = consult.is_closed(text)
-            tail = append_official_links(text, evidence)
+            tail = append_official_links(text, evidence, question)
             if tail:
                 out.append(tail)
                 self._sse_send({"t": tail})
@@ -1054,8 +1084,29 @@ class Handler(BaseHTTPRequestHandler):
                 if miss:
                     web_trig = "entity-gap"
                     web_query = "%s 选考科目要求 北京" % " ".join(miss[:2])
+            # ⑤省份缺口（ADR-0061）：问题点名了省份、但证据里没有该省的本地
+            #   政策文件（标题归属判定，见 _province_gap）——语料以北京为主，
+            #   外省政策题本地必然空手。独立判定而不是挂在上面 elif 链尾：
+            #   on_entity_gap 开着时即使 miss 为空也会消耗掉那个分支，链尾的
+            #   省份判定永远轮不到。原问题已含省名，直接作为查询；
+            #   official_first 强制打开（用户口径：一定要官方网站，搜不到官方
+            #   就不挂链接，W-02 兜底明说）。不挂他省链接由 append_official_links
+            #   的省份过滤负责，两层各管各的。
+            if not web_trig and (cfg.get("web_search") or {}).get("on_province_gap"):
+                pmiss = _province_gap(question, evidence)
+                if pmiss:
+                    web_trig = "province-gap"
+                    web_query = question
             if web_trig and websearch.enabled(cfg):
-                web_res = websearch.search(web_query, cfg, rid)
+                _wcfg = cfg
+                if web_trig == "province-gap":
+                    # ADR-0061 用户口径：省份缺口一定要官方网站。official_first
+                    # 先限定官方域搜一轮（6 秒超时），空手再放开全网——搜到的
+                    # 非官方条目照常进池但不会挂链接（tier 门在 1084 行）。
+                    _wcfg = dict(cfg)
+                    _wcfg["web_search"] = dict(cfg.get("web_search") or {})
+                    _wcfg["web_search"]["official_first"] = True
+                web_res = websearch.search(web_query, _wcfg, rid)
                 if web_res:
                     base = len(evidence or [])
                     # 三档来源（2026-11-24）：官方 / 已知非官方平台 / 未标注。
@@ -1081,8 +1132,9 @@ class Handler(BaseHTTPRequestHandler):
                         # 编号的触发条件（见 append_official_links / 统一要求 5）——
                         # 学习计划、经验贴、文库资料不是政策，不该带可点链接与角标。
                         if tier == "official":
-                            _ev["links"] = [{"url": r["url"], "no": r["domain"],
-                                             "title": r["title"]}]
+                            # ADR-0061：不传 no（域名）——挂链 label 取 title（文件标题），
+                            # 家长看到「“3+1+2”模式 多省区发布…」比看到 dxs.moe.gov.cn 友好。
+                            _ev["links"] = [{"url": r["url"], "title": r["title"]}]
                         evidence.append(_ev)
                     coverage = dict(coverage or {})
                     coverage["web"] = {
@@ -1909,7 +1961,7 @@ class Handler(BaseHTTPRequestHandler):
                     for i in range(0, len(text), 8):
                         self._sse_send({"t": text[i:i + 8]})
                         time.sleep(0 if FAST else 0.014)
-                tail = append_official_links("".join(out_text), evidence)
+                tail = append_official_links("".join(out_text), evidence, question)
                 if tail:
                     out_chars[0] += len(tail)
                     out_text.append(tail)
