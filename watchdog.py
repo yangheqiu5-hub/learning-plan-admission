@@ -24,6 +24,7 @@
 import ctypes
 import json
 import os
+import subprocess
 import sys
 import threading
 import time
@@ -42,6 +43,20 @@ SOUND_EVERY = 3         # 告警活跃期间提示音间隔（秒）
 WARMUP_ROUNDS = 3       # 启动宽限轮数：应用要几秒拉起、桥接加载要 20-80 秒，前几轮只记日志不弹窗
 ALERT_TITLE = "启程看门狗"   # 弹窗固定标题，消警时靠它 FindWindowW
 WM_CLOSE = 0x0010
+
+# ---- 桥接自动重启（ADR-0070，取代 SPEC 决策 8 的「只提醒不自愈」）----------
+# 为什么改：2026-12-08 桥接挂掉后，本地检索静默降级成 mock 示例资料，答案表面
+# 完全正常（8 段证据、有引用、有链接），实际全是在示例/联网内容上作答——
+# 人不在电脑前看到弹窗也恢复不了，而这一整天排查的大量「角标错乱」根因都是它。
+# 安全边界（宁可少重启，不要乱重启）：
+#   · 只重启**桥接**，绝不动应用（重启应用会掐断正在进行的对话）；
+#   · 连续 FAILS_TO_RESTART 轮都不通才重启（默认 2 轮 ≈ 1 分钟），躲开抖动与加载期；
+#   · 每次重启后冷却 RESTART_COOLDOWN 秒不重复动作（桥接加载本身要 20-80 秒）；
+#   · RESTART_MAX_PER_HOUR 次/小时封顶，超了退回「只告警」，不无限重启；
+#   · RCAUTO_RESTART=0 或 config.watchdog.auto_restart=false 可整条关掉。
+FAILS_TO_RESTART = 2
+RESTART_COOLDOWN = 180
+RESTART_MAX_PER_HOUR = 3
 
 APP_DOWN_TEXT = "启程服务掉了：同事打不开页面。双击 restart_all.bat 恢复"
 BRIDGE_DOWN_TEXT = "检索桥接掉了：回答已降级为通用建议，建议暂停同事测试。双击 restart_all.bat 恢复"
@@ -125,6 +140,85 @@ def alert_text(app_down, bridge_down):
     if bridge_down:
         return BRIDGE_DOWN_TEXT
     return ""
+
+
+# ---- 桥接自动重启（ADR-0070）-------------------------------------------------
+# 找桥接目录：本仓库在 rag/kotaemon（与 qicheng-consult 同级），但部署机可能不同，
+# 所以按候选路径逐个试，认「rag_bridge.py + .venv」都在的那个。配置可覆盖。
+_BRIDGE_CANDIDATES = (
+    os.path.join(os.path.dirname(_ROOT), "rag", "kotaemon"),
+    os.path.join(_ROOT, "..", "rag", "kotaemon"),
+    r"D:\项目\261106\rag\kotaemon",
+)
+
+
+def bridge_dir(cfg=None):
+    """返回可用的桥接目录；找不到返回空串（此时不重启，只告警）。"""
+    wd = ((cfg or {}).get("watchdog") or {})
+    custom = str(wd.get("bridge_dir") or "").strip()
+    for d in ([custom] if custom else []) + list(_BRIDGE_CANDIDATES):
+        if not d:
+            continue
+        d = os.path.abspath(d)
+        if os.path.isfile(os.path.join(d, "rag_bridge.py")):
+            return d
+    return ""
+
+
+def auto_restart_enabled(cfg, state):
+    """自动重启总闸：环境变量优先，其次 config.watchdog.auto_restart（默认开）。"""
+    env = os.environ.get("RCAUTO_RESTART")
+    if env is not None:
+        return str(env).strip() not in ("0", "false", "False", "no")
+    wd = ((cfg or {}).get("watchdog") or {})
+    return bool(wd.get("auto_restart", True))
+
+
+def restart_bridge(cfg, state, now=None):
+    """重启桥接进程；返回 (是否动作, 说明)。失败只记日志，不抛。
+
+    用 start_rag.bat 同口径的环境变量拉起（THEFLOW_TEMP_PATH 不设会撞
+    diskcache 旧锁；QC_LOG_DIR 指本仓库 logs）。新进程 detach 出去，
+    看门狗自己不受影响；后续探活按正常节奏确认是否恢复。
+    """
+    now = time.time() if now is None else now
+    if now < state.get("cooldown_until", 0):
+        return False, "冷却中（%ds 后允许）" % int(state["cooldown_until"] - now)
+    hits = [t for t in state.get("restarts") or [] if now - t < 3600]
+    state["restarts"] = hits
+    if len(hits) >= RESTART_MAX_PER_HOUR:
+        return False, "近 1 小时已重启 %d 次，达上限，改为只告警" % len(hits)
+
+    d = bridge_dir(cfg)
+    if not d:
+        return False, "找不到桥接目录（rag_bridge.py），跳过自动重启"
+    py = os.path.join(d, ".venv", "Scripts", "python.exe")
+    if not os.path.isfile(py):
+        py = os.path.join(d, ".venv", "bin", "python")   # 非 Windows 兜底
+    if not os.path.isfile(py):
+        return False, "桥接目录没有 .venv 解释器，跳过自动重启"
+
+    env = dict(os.environ)
+    env["PYTHONUTF8"] = "1"
+    env.setdefault("THEFLOW_TEMP_PATH", os.path.join(d, "ktem_app_data", "theflow-temp"))
+    env.setdefault("QC_LOG_DIR", os.path.join(_ROOT, "logs"))
+    log_path = os.path.join(_ROOT, "logs", "watchdog-bridge-restart.log")
+    try:
+        os.makedirs(os.path.dirname(log_path), exist_ok=True)
+        log = open(log_path, "ab")
+        flags = 0
+        if os.name == "nt":
+            # DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP：与看门狗脱钩，
+            # 看门狗退出或按 Ctrl+C 也不带走桥接
+            flags = 0x00000008 | 0x00000200
+        subprocess.Popen([py, "rag_bridge.py"], cwd=d, env=env,
+                         stdout=log, stderr=subprocess.STDOUT,
+                         creationflags=flags, close_fds=True)
+        state["restarts"] = hits + [now]
+        state["cooldown_until"] = now + RESTART_COOLDOWN
+        return True, "已拉起桥接（%s），约 20-80 秒加载完成" % d
+    except Exception as exc:
+        return False, "拉起失败：%r" % (exc,)
 
 
 def fmt_status(app_st, br_st):
@@ -211,10 +305,13 @@ def main():
     print("  启程看门狗：每 %d 秒探一次应用与桥接" % INTERVAL)
     print("  应用：/api/health（HTTP 200 即活）")
     print("  桥接：rag.url 推导 /health（含 vector_ok）")
-    print("  告警=弹窗+提示音，恢复自动消警；不做自动重启")
+    print("  告警=弹窗+提示音；桥接连续 %d 轮不通会自动重启（冷却 %ds、上限 %d 次/小时，"
+          "RCAUTO_RESTART=0 关闭）" % (FAILS_TO_RESTART, RESTART_COOLDOWN, RESTART_MAX_PER_HOUR))
+    print("  应用不做自动重启（重启会掐断正在进行的对话），仍靠 restart_all.bat")
     print("  前 %d 轮为启动宽限（应用拉起、桥接加载 20-80 秒），只记不报" % WARMUP_ROUNDS)
     print("=" * 52)
     rounds = 0
+    state = {"fail_streak": 0, "restarts": [], "cooldown_until": 0}
     while True:
         try:
             cfg = load_config()  # 每轮热读：改配置不用重启看门狗
@@ -228,6 +325,23 @@ def main():
         msg = alert_text(app_st["alive"] is False, br_st["alive"] is False)
         print("[%s] %s" % (time.strftime("%H:%M:%S"), fmt_status(app_st, br_st)))
         rounds += 1
+
+        # ── 桥接自动重启（ADR-0070）────────────────────────────────────
+        # 只处理「桥接挂了」；应用挂了不动（会掐断对话）。恢复后清零计数。
+        bridge_dead = br_st["alive"] is False
+        if not bridge_dead:
+            state["fail_streak"] = 0
+        elif rounds > WARMUP_ROUNDS and auto_restart_enabled(cfg, state):
+            state["fail_streak"] += 1
+            if state["fail_streak"] >= FAILS_TO_RESTART:
+                did, note = restart_bridge(cfg, state)
+                print("[%s] %s 桥接自动重启：%s" % (
+                    time.strftime("%H:%M:%S"), "已执行" if did else "未执行", note))
+                if did:
+                    state["fail_streak"] = 0   # 给新进程加载窗口，别再连环重启
+                    msg = (msg + "\n（看门狗已尝试自动重启桥接，约 1 分钟加载）") if msg else \
+                          "看门狗已尝试自动重启桥接，约 1 分钟加载完成"
+
         if rounds <= WARMUP_ROUNDS:
             # 启动宽限：看门狗随 start_all 先于应用拉起、桥接加载要 20-80 秒，
             # 前几轮只记日志不弹窗，避免每次正常启动都必误报。

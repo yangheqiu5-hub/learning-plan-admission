@@ -1479,5 +1479,9 @@
     "on_answer_no": false,
     "on_entity_gap": false,
     "on_province_gap": false
+  },
+  "watchdog": {
+    "auto_restart": true,
+    "bridge_dir": ""
   }
 }
