@@ -52,8 +52,10 @@ from core import websearch
 from layers.intake.slots import (_apply_conflict, ask_conflict, clean_conflict_value,
                                  judge_slots, plan_clarify, session_grade)
 from layers import occupation
-from layers.rag import (DISCLAIMER_TEXT, answer_hint, cached_evidence, disclaimer_for,
-                        open_bridge, put_evidence, rag_search, rerank, validity_gate)
+# ADR-0064：answer_hint / cached_evidence / rerank 随「追问轮复用首轮证据」一并退役——
+# 每轮都按当前（还原后的）问题独立完整检索，不再跨问题复用缓存与规则重排。
+from layers.rag import (DISCLAIMER_TEXT, disclaimer_for, open_bridge, put_evidence,
+                        rag_search, validity_gate)
 
 LOG = qclog.get("app")
 refcheck.LOG = LOG  # 后验模块只订阅同一个 logger，不自己建
@@ -885,6 +887,20 @@ class Handler(BaseHTTPRequestHandler):
             dp_on = bool(dp_cfg.get("enabled", True)) and bool(dp_ref)
             if dp_on:
                 question = dp_ref
+            # ── ADR-0064：短追问还原成完整问句（上下文理解，与检索口径无关）──
+            # 家长说「河北呢」，人理解成「河北采用哪一种选科模式」——检索就该拿这句
+            # 完整意思去查。2026-12-08 实测：不还原时「河北呢」三个字直接进检索，
+            # 8 段证据里 5 段是「北京的制度定性」，角标 [1][5] 全挂在北京文件上。
+            # 还原只改「检索用什么词」，不改答案口径（question 原样保留给提示词/日志）。
+            _prev_q = str(data.get("prev_question") or "").strip()
+            search_query = question
+            if _prev_q and not dp_on:
+                _resolved, _changed = websearch.resolve_query(question, _prev_q)
+                if _changed:
+                    search_query = _resolved
+                    LOG.info("[%s] W-04 追问还原 | 「%s」+上文「%s」→ 检索词「%s」",
+                             qclog.bind(data.get("qid"), question),
+                             question[:20], _prev_q[:24], search_query[:40])
             rid = qclog.bind(data.get("qid"), question)
             profile = data.get("profile") or read_json(PROFILE_PATH, {})
             child = with_current_grade(active_child(profile))
@@ -954,49 +970,19 @@ class Handler(BaseHTTPRequestHandler):
             per_doc_cap = max(1, int(rag_cfg.get("per_doc_cap") or 3))
             final_per_doc_cap = max(1, int(rag_cfg.get("final_per_doc_cap") or 2))
             pool_top_k = int(rag_cfg.get("candidates") or 20) if use_pool else None
-            if ask_round > 0:
-                evidence, ev_src, coverage, pool = cached_evidence(qid)
-                if evidence is None:
-                    LOG.warning("[%s] E-04 按 qid 复用检索结果未命中（服务重启或多实例），重新检索", rid)
-                    # 追问轮不跑挑证（v9 §5）：缓存丢了也只按原路径补检索，
-                    # 首轮挑证结果丢了就丢了，不再花一次挑证调用
-                    evidence, ev_src, coverage, pool = rag_search(
-                        question, cfg, rid, top_k=pool_top_k, per_doc_cap=per_doc_cap,
-                        agent=agent["id"], pick=False)
-                    put_evidence(qid, evidence, ev_src, coverage, pool)
-                else:
-                    LOG.info("[%s] E-04 检索结果按 qid 复用（第 %d 轮）| 候选池=%d 段",
-                             rid, ask_round + 1, len(pool))
-                    hint = answer_hint(extra, sess_ctx) if (use_pool and ev_src == "rag") else ""
-                    if hint:
-                        # 追问轮不跑挑证（v9 §5）：补条件重查后走 rerank() 规则重排，
-                        # 首轮挑证结果在 qid 证据缓存里，这里不再花挑证调用
-                        ranked, _, _, _ = rag_search(
-                            question, cfg, rid, hint=hint, skip_coverage=True,
-                            top_k=pool_top_k, per_doc_cap=per_doc_cap, agent=agent["id"],
-                            pick=False)
-                        merge_pool = pool
-                        if coverage.get("status") in ("partial", "none"):
-                            # 第一轮判过跑题的段，追问后也不能靠补位混进来
-                            merge_pool = [it for it in pool if it.get("subject_match") is not False]
-                        evidence = rerank(merge_pool, ranked, final_k=final_k,
-                                          per_doc_cap=final_per_doc_cap)
-                        if evidence and coverage.get("status") == "none":
-                            coverage = dict(coverage)
-                            coverage["status"] = "skipped"
-                            LOG.info("[%s] E-04 追问后带条件重查命中 %d 段，撤销「无资料」判定", rid, len(evidence))
-                        if not evidence:
-                            evidence = list(merge_pool[:final_k])
-                            LOG.warning("[%s] E-04 追问后重排无可合并证据，回退原候选池 %d 段",
-                                        rid, len(evidence))
-                        LOG.info("[%s] E-04 追问后重排 | 条件=%s | 新命中=%d 段 | 原池=%d 段 | 合并=%d 段",
-                                 rid, hint, len(ranked), len(pool), len(evidence))
-            else:
-                evidence, ev_src, coverage, pool = rag_search(
-                    question, cfg, rid, top_k=pool_top_k, per_doc_cap=per_doc_cap,
-                    agent=agent["id"])
-                put_evidence(qid, evidence, ev_src, coverage, pool)
-                LOG.info("[%s] E-04 候选池 %d 段（单文档≤%d 段）", rid, len(pool), per_doc_cap)
+            # ── ADR-0064：每轮都按当前问题独立完整检索 ──────────────────────
+            # 原实现（v9 §5）在追问轮走「复用 qid 缓存 + pick=False 裸检索」，
+            # 前提是「追问沿用首轮的挑证结果」。但前端每次追问是**新消息 → 新 qid**，
+            # 缓存从不命中，于是两头落空：既没复用首轮挑证，也没跑挑证，退化成
+            # 质量最差的裸检索——2026-12-08 实测「河北呢」召回 8 段里 5 段是
+            # 「北京的制度定性」，角标 [1][5] 全挂在北京文件上。
+            # 用户口径：不管是否追问，当前问题的检索都重新开始，上下文只用于
+            # 理解前文（已由上面的 resolve_query 还原成完整问句）。
+            evidence, ev_src, coverage, pool = rag_search(
+                search_query, cfg, rid, top_k=pool_top_k, per_doc_cap=per_doc_cap,
+                agent=agent["id"])
+            put_evidence(qid, evidence, ev_src, coverage, pool)
+            LOG.info("[%s] E-04 候选池 %d 段（单文档≤%d 段）", rid, len(pool), per_doc_cap)
             # 职业字典：确定性查询，不走向量。命中就把大典原文顶到 [1]，
             # 并把「无资料/降级」的覆盖状态抬成 full —— 手里握着权威定义时不允许答「没资料」。
             # 追问轮复用缓存，这里靠 chunk_id 去重，不会重复注入。
@@ -1183,7 +1169,7 @@ class Handler(BaseHTTPRequestHandler):
             # 不给模型「觉得资料不准就联网」的自由裁量——本地人工口径的
             # 权威性优先（Q10 档位漂移的教训：网页数字没经过人工校准）。
             web_trig = None
-            web_query = question
+            web_query = search_query
             # 「本地未覆盖」的机器可判信号（票07 + 2026-11-25 答案级扩展）：
             # ①E-05 none：短名单空回落全量检索后的覆盖判定 / 非 files 路径挑空；
             # ②文件挑选 LLM 明确挑 0 份（llm_mode=fallback 且 reason 以
@@ -1215,7 +1201,7 @@ class Handler(BaseHTTPRequestHandler):
                 #   没有该名称——本地库不覆盖这个对象。这不是「整题没料」，
                 #   但对家长就是「问到了却没有答案」，所以定向搜官方域补证
                 #    （查询带上实体名+选考科目要求），搜不到才按 W-02 明说。
-                miss = _entity_gap(question, evidence)
+                miss = _entity_gap(search_query, evidence)
                 if miss:
                     web_trig = "entity-gap"
                     web_query = "%s 选考科目要求 北京" % " ".join(miss[:2])
@@ -1228,7 +1214,7 @@ class Handler(BaseHTTPRequestHandler):
             #   就不挂链接，W-02 兜底明说）。不挂他省链接由 append_official_links
             #   的省份过滤负责，两层各管各的。
             if not web_trig and (cfg.get("web_search") or {}).get("on_province_gap"):
-                pmiss = _province_gap(question, evidence)
+                pmiss = _province_gap(search_query, evidence)
                 if pmiss:
                     web_trig = "province-gap"
                     web_query = question

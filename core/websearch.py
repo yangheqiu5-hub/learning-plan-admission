@@ -170,6 +170,57 @@ def is_short_followup(question):
     return True
 
 
+def resolve_query(question, prev_question):
+    """把短追问还原成一个完整可检索的问句（ADR-0064）。
+
+    这是**上下文理解**，不是检索技巧：家长说「河北呢」，人理解成「河北采用哪种
+    选科模式」——检索就该拿这句完整意思去查，和是否首轮无关。
+
+    还原规则（按优先级）：
+      ① 当前追问含省份、上文也含省份 → 用当前省份替换上文里的省份
+         「河北呢」+「北京采用哪一种选科模式」→「河北采用哪一种选科模式」
+         （实测：只补「选科」两字，本地检索仍召回「北京的制度定性」，因为
+          查询里没有足够信号把北京资料压下去）
+      ② 当前追问不含省份 → 抽上文主题词拼上（旧 followup_query 口径）
+      ③ 还原不出来 → 原样返回
+
+    返回 (查询, 是否改动)。
+    """
+    q = str(question or "").strip()
+    prev = str(prev_question or "").strip()
+    if not prev or not is_short_followup(q):
+        return q, False
+
+    cur_provs = _provinces_in(q)
+    prev_provs = _provinces_in(prev)
+    if cur_provs and len(prev_provs) == 1:
+        # ① 省份替换：把上文里那**一个**省名换成当前省的。
+        # 只在上文单省时用替换——上文是「北京和上海哪个是3+3」这种双省对比时，
+        # 替换会把两个省都变成当前省（「广东和广东哪个是3+3」），语义全错，
+        # 那种情况退回主题词拼接。
+        out = prev.replace(prev_provs[0], cur_provs[0])
+        # 追问本身的语气尾巴（「那」「呢」）不掺进查询——替换后的上文已是完整问句。
+        return out[:60], out != prev
+
+    # ② 没有省份可换：抽上文主题词补上
+    rewritten = followup_query(q, prev)
+    return rewritten, rewritten != q
+
+
+# 省级区划名（与 core.child.PROVINCE_SEQ 同源）。这里本地再列一份是为了
+# websearch 不反向依赖 child 模块（child 已被 server 导入，反向 import 会成环）。
+_PROVINCE_NAMES = ("北京", "上海", "天津", "重庆", "河北", "山西", "辽宁", "吉林",
+                   "黑龙江", "江苏", "浙江", "安徽", "福建", "江西", "山东", "河南",
+                   "湖北", "湖南", "广东", "海南", "四川", "贵州", "云南", "陕西",
+                   "甘肃", "青海", "内蒙古", "广西", "西藏", "宁夏", "新疆",
+                   "台湾", "香港", "澳门")
+
+
+def _provinces_in(text):
+    t = str(text or "")
+    return [p for p in _PROVINCE_NAMES if p in t]
+
+
 def followup_query(question, prev_question):
     """短追问补上文主语，拼成可检索的查询（ADR-0063）。
 

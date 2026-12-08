@@ -260,6 +260,42 @@ def main():
     check("相关性：查询无主题词时放行（不误杀）", _relevance_ok(_bad, "河北呢"))
 
     print("")
+    print("ADR-0064 追问还原成完整问句（检索每轮重新开始）")
+    print("")
+
+    from core.websearch import resolve_query  # noqa: E402
+
+    # 2026-12-08 实测：不还原时「河北呢」三字直接进检索，8 段证据里 5 段是
+    # 「北京的制度定性」，角标 [1][5] 全挂在北京文件上。
+    _r, _c = resolve_query("河北呢", "北京采用哪一种选科模式")
+    check("还原：河北呢 + 北京选科上文 → 完整问句",
+          _r == "河北采用哪一种选科模式" and _c, _r)
+    _r, _ = resolve_query("那浙江呢", "北京采用哪一种选科模式")
+    check("还原：那浙江呢 → 浙江…", _r == "浙江采用哪一种选科模式", _r)
+    _r, _ = resolve_query("河北呢", "北京高考赋分怎么算")
+    check("还原：不同上文同样生效", _r == "河北高考赋分怎么算", _r)
+    # 上文双省时不做替换（否则「广东和广东哪个是3+3」语义全错）
+    _r, _ = resolve_query("广东呢", "北京和上海哪个是3+3")
+    check("还原：上文双省不替换（避免语义错乱）", "广东和广东" not in _r, _r)
+    # 自带主题的完整问句不动
+    check("还原：完整问句不动",
+          resolve_query("河北选科怎么选", "北京采用哪一种选科模式") == ("河北选科怎么选", False))
+    check("还原：无上文不动", resolve_query("河北呢", "") == ("河北呢", False))
+
+    # 追问轮不再走 pick=False 裸检索（v9 §5 分支已退役）。
+    # 只查 prepare 段：报告重检索（_report_evidence）仍用 pick=False，那是另一条链路。
+    import server as _svrsrc
+    _src = __import__("inspect").getsource(_svrsrc.Handler.do_POST)
+    _prepare_seg = _src[_src.index('path == "/api/prepare"'):]
+    _prepare_seg = _prepare_seg[:_prepare_seg.index('path == "/api/report/prepare"')]         if 'path == "/api/report/prepare"' in _prepare_seg else _prepare_seg
+    # 只看非注释代码行：本次改动的说明注释里会提到 pick=False 这个历史写法
+    _code_only = "\n".join(ln for ln in _prepare_seg.splitlines()
+                           if not ln.strip().startswith("#"))
+    check("prepare 不再有追问轮 pick=False 裸检索", "pick=False" not in _code_only)
+    check("prepare 每轮都走完整 rag_search（含挑证）",
+          "rag_search(" in _prepare_seg and "cached_evidence(" not in _prepare_seg)
+
+    print("")
     if FAIL:
         print("未通过 %d 项：%s" % (len(FAIL), "、".join(FAIL)))
         return 1
