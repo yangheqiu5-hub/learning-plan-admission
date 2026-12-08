@@ -98,6 +98,49 @@ def cue_hit(t, question):
     return None
 
 
+# ADR-0071：资源推荐变体的触发词必须和「资源对象」共现，否则只是同形子串。
+# 起因（2026-12-08 实测）：「广东呢，采用什么模式」里的「用什么」逐字命中
+# rec_cues（采**用什么**模式），L4 被换成资源推荐骨架——答案变成「上哪查、
+# 花多少钱」，正文不引政策条文，联网检到的 4 条官方证据一条没被引用，
+# 末尾只剩一条通用链接。「采用什么」「适用什么」都不是在要资源。
+REC_OBJECTS = ("书", "书单", "资料", "教材", "教辅", "练习册", "绘本", "读物",
+               "课程", "网课", "视频", "讲座", "辅导班", "机构", "网站", "平台",
+               "公众号", "APP", "app", "软件", "工具", "题库", "资源", "清单",
+               "产品", "服务")
+
+# 这些短语本身就是「要资源」，不需要再靠对象名词兜住语义。
+_UNAMBIGUOUS_REC = ("推荐什么", "有什么推荐", "有没推荐", "什么资源", "推荐些")
+
+
+def _rec_objects(cfg):
+    """资源对象词表：config.intent.rec_objects 优先，缺省用代码内置表。"""
+    got = ((cfg or {}).get("intent") or {}).get("rec_objects")
+    return tuple(got) if isinstance(got, list) and got else REC_OBJECTS
+
+
+def variant_hit(t, question, cfg=None):
+    """返回可以触发变体骨架的 rec 词根（没有则 None）——ADR-0071。
+
+    与 cue_hit 分开：cue_hit 决定「属于哪一类」（rec_cues 仍参与，否则
+    「推荐什么」没有主词根会落错类），variant_hit 只决定「换不换骨架」。
+    """
+    ic = (cfg or {}).get("intent") or {}
+    if not bool(ic.get("variant_gate", True)):
+        return cue_hit(t, question)
+    q = str(question or "")
+    objs = _rec_objects(cfg)
+    for c in (t.get("rec_cues") or []):
+        if not c or c not in q:
+            continue
+        if c in _UNAMBIGUOUS_REC:
+            return c
+        if any(o in q for o in objs):
+            return c
+        LOG.info("[T-01] 变体拦截：命中「%s」，问题里没有资源对象 → 用主骨架", c)
+        return None
+    return None
+
+
 INTENT_CACHE = {}
 
 
@@ -546,14 +589,14 @@ def intent_from_rules(question, cfg):
             continue
         hit = cue_hit(t, question)
         if hit:
-            return pick_variant(t, hit), "词根命中「%s」" % hit
+            return pick_variant(t, variant_hit(t, question, cfg)), "词根命中「%s」" % hit
     # 方案类词根要先于「句尾吗」规则：「有好的建议吗」含"建议"，不是在求证。
     # 这类词不参与上面的循环（方案类是默认类型），单独查一次。
     d0 = types.get(default_id)
     if d0:
         hit5 = cue_hit(d0, question)
         if hit5:
-            return pick_variant(d0, hit5), "词根命中「%s」" % hit5
+            return pick_variant(d0, variant_hit(d0, question, cfg)), "词根命中「%s」" % hit5
     if re.search(r"[吗么]\s*[？?!！]?\s*$", question) and not any(w in question for w in WH_WORDS):
         l1 = types.get("L1")
         if l1:
@@ -696,7 +739,7 @@ def detect_intent(question, cfg, child=None, agent=None, evidence=None, got_out=
                 why += "；置信偏低，已并入词根结论"
                 t = types.get(rule_id) or t
                 tid = rule_id
-            cue = cue_hit(t, question)
+            cue = variant_hit(t, question, cfg)
             _remember_intent(key, tid, why, cue, got["secondary"] if tid == got["primary"] else [],
                              [] if evidence is not None else got["ask"],
                              "" if evidence is not None else got.get("ack"),

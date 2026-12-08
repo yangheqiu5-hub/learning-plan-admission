@@ -13,12 +13,14 @@ blocked 时才调用），不作为模型的自由工具——触发条件是机
 联网是补充层，绝不阻塞主链路。纯标准库。
 """
 import json
+import os
 import re
 import time
 import urllib.parse
 import urllib.request
 
 import qclog
+from core.config import DATA
 
 LOG = qclog.get("app")
 
@@ -147,17 +149,42 @@ _GRADE_WORDS = ("幼儿", "小学", "初中", "高中", "一年级", "二年级"
                 "五年级", "六年级", "初一", "初二", "初三", "高一", "高二", "高三",
                 "七年级", "八年级", "九年级")
 _FOLLOWUP_MAX_LEN = 8           # 「河北呢」「那浙江呢」「这个怎么算」都 ≤6；再长就有主语了
+# 承接词（ADR-0071）：「广东呢，采用什么模式」9 字，超过字数阈值，但语义上仍然
+# 只给了省名 + 一个指向他的承接词，主题留在上文里。带省名 + 承接词 + 零主题
+# 就是换省追问，不能因为句子长了两个字就当成新问题。
+_BRIDGE_WORDS = ("呢", "那", "那么", "这个", "同样", "也是", "换成", "换")
 
 
-def is_short_followup(question):
-    """是不是「只有指代、没有主题」的短追问（ADR-0063）。
+def _followup_bridge_on(cfg):
+    """换省追问识别开关（web_search.followup_bridge，缺省开）——ADR-0071 回退用。"""
+    if not cfg:
+        return True
+    return bool(((cfg.get("web_search") or {}).get("followup_bridge", True)))
 
-    判据：去标点后 ≤8 字，且不含主题词（政策/选科类）、学科名、年级。
+
+def is_short_followup(question, cfg=None):
+    """是不是「只有指代、没有主题」的追问（ADR-0063 / ADR-0071）。
+
+    判据一（换省/指代追问）：含省名 + 承接词 + 不含主题词/学科/年级。
+    「广东呢，采用什么模式」算——主题「选科」在上文，这句只换了省。
+    判据二（原口径）：去标点后 ≤8 字，且不含主题词、学科名、年级。
     「河北呢」「那浙江呢」「这个怎么算」算；
     「河北选科怎么选」「小学三四年级语文怎么规划」不算（自带主题，原样检索）。
     """
     q = re.sub(r"[\s，。？！?!、,.]+", "", str(question or ""))
-    if not q or len(q) > _FOLLOWUP_MAX_LEN:
+    if not q:
+        return False
+    if (_followup_bridge_on(cfg) and _provinces_in(q)
+            and any(w in q for w in _BRIDGE_WORDS)):
+        # 2026-12-08 实测：不还原时「广东呢，采用什么模式」以残缺问句进检索，
+        # 判型换错骨架、政策分级落到 GENERAL、时效校验被跳过，联网检到的
+        # 官方条目一条没被引用，末尾只剩一条通用链接。
+        if not any(t in q for t in _POLICY_TOPICS) \
+                and not any(w in q for w in _SUBJECT_WORDS) \
+                and not any(w in q for w in _GRADE_WORDS) \
+                and not _aspect_of(q):
+            return True
+    if len(q) > _FOLLOWUP_MAX_LEN:
         return False
     if any(t in q for t in _POLICY_TOPICS):
         return False
@@ -212,7 +239,7 @@ def resolve_query(question, prev_question):
     return rewritten, rewritten != q
 
 
-def resolve_context(question, prev_questions):
+def resolve_context(question, prev_questions, cfg=None):
     """从最近若干条用户发言里挑一条带主题的，做追问还原（ADR-0065）。
 
     prev_questions 是**从新到旧**排列的用户发言列表（前端 `prevQuestionChain`）。
@@ -222,11 +249,11 @@ def resolve_context(question, prev_questions):
     返回 (查询, 用到的上文, 是否改动)。
     """
     q = str(question or "").strip()
-    if not is_short_followup(q):
+    if not is_short_followup(q, cfg):
         return q, "", False
     for prev in (prev_questions or []):
         prev = str(prev or "").strip()
-        if not prev or prev == q or is_short_followup(prev):
+        if not prev or prev == q or is_short_followup(prev, cfg):
             continue
         resolved, changed = resolve_query(q, prev)
         if changed:
@@ -243,9 +270,92 @@ PROVINCE_SEQ = ("北京", "上海", "天津", "重庆", "河北", "山西", "辽
                    "台湾", "香港", "澳门")
 
 
+# 两字以上口语简称（与 core.child.PROVINCE_ALIAS 同源；本模块不反向依赖 child，
+# PROVINCE_SEQ 同理）。单字简称不收：「苏教版/鲁教版/沪教版」会误伤。
+PROVINCE_ALIAS = {"内蒙": "内蒙古"}
+
+
 def _provinces_in(text):
     t = str(text or "")
+    for alias, full in PROVINCE_ALIAS.items():
+        if alias in t:
+            t = t + " " + full
     return [p for p in PROVINCE_SEQ if p in t]
+
+
+# 省级官方域表（data/province_official.json，人工核过，随项目提交）。
+# 2026-12-08 实测：问「上海呢」时官方域只配了 gov.cn/bjeea/moe/edu.cn，结果
+# 4 条「官方」全是武汉学院、西南大学研究中心、郑州大学、中国教育在线——
+# edu.cn 整域算官方把院校站和媒体站都放进来了；而上海考试院 shmeea.edu.cn
+# 不在表里，定向查询也落不到。所以问某省时只在该省域里搜，挂链也只认该省域
+# 或国家层面。港澳台不在表内：没有内地这套选科，按「无官方源」处理。
+_PROV_OFFICIAL_FILE = os.path.join(DATA, "province_official.json")
+_PROV_CACHE = {"mtime": None, "map": {}}
+
+# 国家层面：国务院门户与教育部（含子域）。省级 xx.gov.cn 不算 —— 「京教计」
+# 这种发在 beijing.gov.cn 的地方文件，问上海时必须被挂链闸门挡住。
+NATIONAL_HOSTS = ("gov.cn", "www.gov.cn", "moe.gov.cn")
+
+
+def is_national_domain(host):
+    """只认国务院门户与教育部；省级 gov.cn（beijing.gov.cn 等）不算国家层面。"""
+    host = str(host or "").strip().lower().rstrip(".")
+    if not host:
+        return False
+    if host in NATIONAL_HOSTS:
+        return True
+    return host.endswith(".moe.gov.cn")
+
+
+def province_official_map():
+    """省 → {"domains": [...], "aliases": [...]}；文件缺失/损坏返回空表。"""
+    try:
+        st = os.stat(_PROV_OFFICIAL_FILE)
+    except OSError:
+        return {}
+    if _PROV_CACHE["mtime"] == st.st_mtime:
+        return _PROV_CACHE["map"]
+    try:
+        with open(_PROV_OFFICIAL_FILE, encoding="utf-8") as f:
+            data = json.load(f)
+        got = data if isinstance(data, dict) else {}
+    except Exception as exc:
+        LOG.warning("[W-06] 省级官方域表读取失败：%s: %s", type(exc).__name__, str(exc)[:120])
+        got = {}
+    _PROV_CACHE["mtime"] = st.st_mtime
+    _PROV_CACHE["map"] = got
+    return got
+
+
+def official_domains_for(provinces):
+    """点名省份的官方域（去重、保序）；没有配置返回空。"""
+    table = province_official_map()
+    out = []
+    for p in provinces or []:
+        row = table.get(p)
+        for d in (row or {}).get("domains") or []:
+            d = _norm_rule(d)
+            if d and d not in out:
+                out.append(d)
+    return out
+
+
+def domain_in_province(host, provinces):
+    """这个域名能不能归到点名的省：命中该省官方域，或主机里带该省拼音。"""
+    host = str(host or "").strip().lower().rstrip(".")
+    if not host:
+        return False
+    table = province_official_map()
+    for p in provinces or []:
+        row = table.get(p) or {}
+        for d in row.get("domains") or []:
+            if _match(host, d):
+                return True
+        for a in row.get("aliases") or []:
+            a = str(a or "").strip().lower()
+            if a and a in host:
+                return True
+    return False
 
 
 def followup_query(question, prev_question):
@@ -586,23 +696,44 @@ def search(question, cfg, rid="-"):
     unofficial = _rules(w, "content_farm_domains", DEFAULT_UNOFFICIAL)
     timeout = max(1, _int(w, "timeout", 10))
     limit = max(1, _int(w, "max_results", 4))
+    provs = _provinces_in(q)
+    pdom = official_domains_for(provs)
+    if pdom:
+        LOG.info("[%s] W-01 省级官方域 | 省=%s | 域=%s",
+                 rid, "、".join(provs), "、".join(pdom))
     t_all = time.time()
 
     results = None
-    if w.get("official_first") and official:
-        results = _fetch(q, w, rid, official, min(timeout, 6))
-        if results and not _relevance_ok(results, q):
+    if w.get("official_first") and (official or pdom):
+        # 点名了省份：先只在该省官方域里搜（此前用通用域，edu.cn 把院校站也放进来了）
+        primary = pdom or official
+        results = _fetch(q, w, rid, primary, min(timeout, 6))
+        # 省域限定检索本身就是相关性保证，不再用主题词卡它。实测：上海考试院
+        # 的「上海招考热线」首页标题里没有「选科」二字，被 _relevance_ok 判成
+        # 不相关 → W-05 回落通用官方域 → 检回中国大学生在线、北京教育考试院。
+        if results and not pdom and not _relevance_ok(results, q):
             # 官方域有结果但文不对题：不能拿它当政策依据（家长点开是农业普查）。
             # 回落全网再搜一轮，官方条目仍会优先排（其 tier 更高）。
             LOG.warning("[%s] W-05 官方域结果与查询主题不相关，回落全网 | 查询=%s | 官方页标题=%s",
                         rid, q[:40], str((results[0] or {}).get("title") or "")[:40])
             results = None
-        elif results:
-            LOG.info("[%s] W-03 官方域优先命中 %d 条", rid, len(results))
+        if not results and pdom:
+            # 本省域空手：退一步用通用官方域（国务院/教育部），仍空则回落全网。
+            results = _fetch(q, w, rid, official, min(timeout, 6))
+            if results and not _relevance_ok(results, q):
+                results = None
+        if results:
+            LOG.info("[%s] W-03 官方域优先命中 %d 条 | 域=%s",
+                     rid, len(results), ("本省·" + "、".join(provs)) if pdom else "通用")
     if not results:
         results = _fetch(q, w, rid, None, timeout)
     if results is None:
         return []
+
+    tier_rules = list(official)
+    for d in pdom:
+        if d not in tier_rules:
+            tier_rules.append(d)
 
     out, seen = [], set()
     for res in results:
@@ -619,7 +750,7 @@ def search(question, cfg, rid="-"):
             continue
         seen.add(url)
         domain = _host(url)
-        tier = _tier(domain, official, unofficial)
+        tier = _tier(domain, tier_rules, unofficial)
         out.append({
             "title": str(res.get("title") or url)[:120],
             "url": url,

@@ -1744,3 +1744,41 @@ doc/企微问答知识库.xlsx  394 条阿留/e生涯实测问答（字数基准
   仍需人工看 logs/rag-*.log。
 【验收】qc_ops 全过、qc_refs 全过、qc_llm_conf 11/11、qc_deep_plan 91；排序单测：北京北京国务院教育部
   → 国务院教育部北京北京。
+
+═══ 2026-12-08 ADR-0071 同义措辞同链路（变体闸门 + 换省追问 + 省籍闸门）═══
+【病】同一小时问两句广东，答案形态与挂链完全不同：三句带「采用什么」全落资源推荐骨架，
+  两句带「采用哪一种」全走主骨架；一次联网一次被 W-06 挡住。检索两次都成功——差异在判型，
+  不在检索。两个断点串起来：①cue_hit 子串命中（「采用什么」含「用什么」）换错骨架；
+  ②追问只认 ≤8 字（9 字被判新问题）→ 政策分级 GENERAL、时效 skip、联网证据没人引用。
+【治①变体闸门】layers/intake/intent.py 新增 variant_hit：只扫 rec_cues，且必须与资源对象词
+  共现（REC_OBJECTS，config.intent.rec_objects 可覆盖）；无歧义短语（推荐什么/有什么推荐/
+  什么资源…）例外。cue_hit 保持原样（还管「无主词根时靠 rec_cues 落类型」），两个
+  pick_variant 调用点改吃 variant_hit。拦截时记 T-01 变体拦截。回退 intent.variant_gate=false。
+【治②换省追问】core/websearch.py is_short_followup 增加前置判据：含省名+承接词（呢/那/那么/
+  这个/同样/也是/换成/换）+无主题无学科无年级 → 算追问；原 ≤8 字口径保留。resolve_query
+  的省份替换不动（「广东呢，采用什么模式」+上文 →「广东采用哪一种选科模式」）。
+  回退 web_search.followup_bridge=false。
+【治③口径统一】server.py validity_gate 改用 search_query（此前 disclaimer_for 用还原词、
+  时效用原句，同一句两处结论不一致）。
+【治④省籍闸门】server.py:province_gap_needs_web——只有 province_ok=true 且 answerable=full
+  才不联网；partial/no/无信号一律 province-gap 联网。仍由挑证模型判省籍（ADR-0069 不推翻）。
+  回退 web_search.province_gap_full_only=false。
+【不做】挂链兜底（append_official_links 仍只列正文引用到的编号）；不改 detect_intent 输入
+  （chat/stream 拿不到 search_query，改了会让缓存命中退化成每轮多一次 8—17s 调用）。
+【验收】qc_refs 新增 12 条（换省识别/还原、变体拦截与保留、省籍闸门三态）全过；
+  qc_route 10 条、qc_deep_plan 91 条回归全过。
+【补·两字简称】core/child.py 与 core/websearch.py 各加 PROVINCE_ALIAS（{"内蒙":"内蒙古"}）：
+  匹配前先拼成全称再判，返回一律标准名。单字简称仍不收（苏教版/鲁教版/沪教版会误伤）。
+  实测「内蒙呢，采用什么模式」→ W-04 还原「内蒙古采用哪一种选科模式」、POLICY、
+  联网 4 条官方。qc_refs 加 4 条（归一/单字不误判/简称追问识别/简称还原）。
+【补·省级官方域】data/province_official.json（31 省，人工核过；港澳台不收录）+
+  websearch.official_domains_for/domain_in_province/is_national_domain。问某省时
+  include_domains 只给该省域，且跳过 _relevance_ok（省域限定即相关性；否则上海考试院
+  首页不含「选科」会被判不相关→回落通用域→检回北京文件）。挂链闸门：只挂该省域
+  （含拼音 alias，如 beijing.gov.cn 算北京）或国务院/教育部；省级 gov.cn 不算国家层面。
+  实测「上海呢」：联网 4 条全是上海招考热线/上海市教育考试院，末尾 4 条 = 国发35号 +
+  教学厅函27号 + 2 条考试院页，北京文件与院校站不再出现。
+【补·角标重排】app.js：后端角标是证据 id（挑证剔除留空洞），前端 md2html 按正文首次
+  出现重排为 1..k，同一 id 同号；无链接角标不显示也不占号；政策原文 markdown 链接
+  不参与重排；复制回答用重排后的文本。映射只依赖「首次出现」，流式重渲染不跳号。
+  日志与 /admin 保留原始 id。qc_cite_check.js 6 条断言（退出码 1）。

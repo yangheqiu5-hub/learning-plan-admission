@@ -374,6 +374,82 @@ def main():
           "只有全国通用讲解" in _pp and "不算" in _pp)
 
     print("")
+    print("ADR-0071 同义措辞同链路（变体闸门 + 换省追问 + 省籍闸门）")
+    print("")
+
+    from core.websearch import is_short_followup as _isf, resolve_query as _rq
+    from layers.intake.intent import variant_hit as _vh, pick_variant as _pv
+
+    _l4 = next(t for t in _cfg["intent"]["types"] if t["id"] == "L4")
+    # 2026-12-08 实测：「广东呢，采用什么模式」9 字被判成新问题，上下文全丢。
+    check("换省追问：「广东呢，采用什么模式」判为需还原",
+          _isf("广东呢，采用什么模式", _cfg))
+    check("不误判：自带主题的「广东高考呢」", not _isf("广东高考呢", _cfg))
+    check("不误判：完整问句「广东采用哪一种选科模式」",
+          not _isf("广东采用哪一种选科模式", _cfg))
+    _r71, _c71 = _rq("广东呢，采用什么模式", "河北采用哪一种选科模式")
+    check("换省还原：产出「广东采用哪一种选科模式」",
+          _r71 == "广东采用哪一种选科模式" and _c71, _r71)
+    # 变体：「采用什么」里藏着「用什么」，以前直接换资源推荐骨架。
+    check("变体拦截：「采用什么模式」不换资源推荐骨架",
+          _vh(_l4, "广东呢，采用什么模式", _cfg) is None)
+    check("变体拦截：pick_variant 仍用主骨架",
+          "资源推荐" not in str(_pv(_l4, _vh(_l4, "广东呢，采用什么模式", _cfg))["name"]))
+    check("变体保留：「用什么教材」仍触发", _vh(_l4, "用什么教材", _cfg) == "用什么")
+    check("变体保留：「推荐什么资料」仍触发",
+          _vh(_l4, "推荐什么资料", _cfg) is not None)
+    check("变体保留：无歧义短语「有什么推荐」仍触发",
+          _vh(_l4, "有什么推荐", _cfg) == "有什么推荐")
+    # 两字简称归一（ADR-0071 补）：只归一全称，单字继续不收。
+    from core.child import explicit_province as _ep
+    check("简称：「内蒙」归一成内蒙古", _ep("内蒙采用什么模式") == ["内蒙古"])
+    check("简称：单字仍不收（苏教版教材不误判）", _ep("苏教版数学怎么学") == [])
+    check("简称追问：「内蒙呢，采用什么模式」判为需还原",
+          _isf("内蒙呢，采用什么模式", _cfg))
+    _r72, _c72 = _rq("内蒙呢，采用什么模式", "山东采用哪一种选科模式")
+    check("简称还原：产出「内蒙古采用哪一种选科模式」",
+          _r72 == "内蒙古采用哪一种选科模式" and _c72, _r72)
+    # ADR-0071：省级官方域表 + 挂链归属闸门（2026-12-08 上海题挂出北京文件）
+    from core import websearch as _ws
+    check("省域表：上海 → shmeea.edu.cn",
+          _ws.official_domains_for(["上海"]) == ["shmeea.edu.cn"])
+    check("省域表：港澳台不在表内（无内地选科）",
+          _ws.official_domains_for(["香港", "澳门", "台湾"]) == [])
+    check("归属：beijing.gov.cn 不算上海",
+          not _ws.domain_in_province("www.beijing.gov.cn", ["上海"]))
+    check("归属：beijing.gov.cn 算北京",
+          _ws.domain_in_province("www.beijing.gov.cn", ["北京"]))
+    check("国家层面：www.gov.cn 是、beijing.gov.cn 不是",
+          _ws.is_national_domain("www.gov.cn")
+          and not _ws.is_national_domain("www.beijing.gov.cn"))
+    check("挂链闸门：上海题不挂北京文件（京教计标题无省名也不放行）",
+          _srv67.append_official_links(
+              "看[1]", [{"id": 1, "links": [
+                  {"url": "https://www.beijing.gov.cn/a.html", "no": "京教计〔2018〕21号"}]}],
+              "上海呢") == "")
+    check("挂链闸门：国家层面照挂",
+          "国发〔2014〕35号" in _srv67.append_official_links(
+              "看[1]", [{"id": 1, "links": [
+                  {"url": "http://www.gov.cn/gongbao/x.htm", "no": "国发〔2014〕35号"}]}],
+              "上海呢"))
+    check("挂链闸门：本省官方域照挂",
+          "沪教委基〔2020〕1号" in _srv67.append_official_links(
+              "看[1]", [{"id": 1, "links": [
+                  {"url": "https://www.shmeea.edu.cn/x.html", "no": "沪教委基〔2020〕1号"}]}],
+              "上海呢"))
+
+    # 省籍闸门：province_ok 单项不够，必须「可答=full」才允许不联网。
+    check("省籍闸门：省籍=是且可答=full 才不联网",
+          _srv67.province_gap_needs_web(
+              {"province_ok": True, "answerable": "full"}, _cfg) is False)
+    check("省籍闸门：通用讲解（partial）仍联网",
+          _srv67.province_gap_needs_web(
+              {"province_ok": True, "answerable": "partial"}, _cfg) is True)
+    check("省籍闸门：省籍不匹配/无信号一律联网",
+          _srv67.province_gap_needs_web({"province_ok": False}, _cfg)
+          and _srv67.province_gap_needs_web({}, _cfg))
+
+    print("")
     if FAIL:
         print("未通过 %d 项：%s" % (len(FAIL), "、".join(FAIL)))
         return 1

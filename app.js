@@ -862,7 +862,33 @@ function refLinks(m) {
   return map;
 }
 
-function inline(s, refs) {
+// 角标重排（2026-12-08）：后端角标是**证据 id**，检索挑证后还会剔掉他省资料，
+// 编号留空洞，家长看到 [14][3][11] 会以为漏了资料。这里按正文首次出现顺序
+// 重排成 1..k；没有官方链接的角标本来就不上屏，不占号。
+// 映射只依赖「首次出现」，流式反复渲染同一段文本时，先出现的号永远是 1，
+// 后出现的依次递增，不会来回跳。
+function citeMapOf(src, refs) {
+  const map = {};
+  const re = /\[(\d+)\]/g;
+  const text = String(src || '');
+  let n = 0;
+  let m;
+  while ((m = re.exec(text))) {
+    const id = m[1];
+    if (refs && refs[id] && !map[id]) map[id] = ++n;
+  }
+  return map;
+}
+
+function renumberText(src, refs) {
+  const map = citeMapOf(src, refs);
+  return String(src || '').replace(/[ \t]?\[(\d+)\][ \t]?/g, (_m0, id) => {
+    if (!refs || !refs[id]) return '';
+    return '[' + (map[id] || id) + ']';
+  });
+}
+
+function inline(s, refs, citeMap) {
   let t = esc(s);
   // 末尾「政策原文」清单是 markdown 链接，先转，别被角标规则吃掉
   t = t.replace(/\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)/g, (_m0, label, url) =>
@@ -873,7 +899,8 @@ function inline(s, refs) {
     // 正则两侧顺带吞掉紧邻的空格：删掉 [n] 后别在「。」「，」前留下一个空格。
     const url = refs && refs[n];
     if (!url) return '';
-    return '<a class="ref" href="' + esc(url) + '" target="_blank" rel="noopener" title="点开官方原文">[' + n + ']</a>';
+    const shown = (citeMap && citeMap[n]) || n;
+    return '<a class="ref" href="' + esc(url) + '" target="_blank" rel="noopener" title="点开官方原文">[' + shown + ']</a>';
   });
   // 强调只留语义不留符号：粗斜体 → 粗体 → 斜体，从长到短依次吃掉
   t = t.replace(/\*\*\*([^*]+)\*\*\*/g, '<strong><em>$1</em></strong>');
@@ -891,6 +918,7 @@ function md2html(src, refs, streaming) {
   // 流式时收尾经常只有半截标记（**加 到这里断了），先把悬空的尾巴剪掉再渲染，
   // 否则用户全程看着星星在文字前后闪
   if (streaming) text = text.replace(/[*`~]{1,3}\s*$/, '');
+  const citeMap = citeMapOf(text, refs);
   const lines = text.split('\n');
   const out = [];
   let i = 0;
@@ -901,7 +929,7 @@ function md2html(src, refs, streaming) {
     // 标题按 Markdown 级别落标签（2026-12-01 字号统一）：以前不管几级都出 <h3>，报告里
     // 九板块标题全成小号次级标题、.doc h2 成了死规则。现在 # / ## → h2（板块），### 及更深 → h3（小节）。
     const h = line.match(/^\s*(#{1,6})\s+(.*)$/);
-    if (h) { const lv = h[1].length <= 2 ? 'h2' : 'h3'; out.push('<' + lv + '>' + inline(h[2], refs) + '</' + lv + '>'); i++; continue; }
+    if (h) { const lv = h[1].length <= 2 ? 'h2' : 'h3'; out.push('<' + lv + '>' + inline(h[2], refs, citeMap) + '</' + lv + '>'); i++; continue; }
     // 表格
     if (/^\s*\|/.test(line) && i + 1 < lines.length && /^\s*\|[\s:|-]+\|?\s*$/.test(lines[i + 1])) {
       const rows = [];
@@ -911,15 +939,15 @@ function md2html(src, refs, streaming) {
         rows.push(lines[i].replace(/^\s*\|/, '').replace(/\|\s*$/, '').split('|').map(s => s.trim()));
         i++;
       }
-      out.push('<table><thead><tr>' + header.map(c => '<th>' + inline(c, refs) + '</th>').join('') + '</tr></thead><tbody>' +
-        rows.map(r => '<tr>' + r.map(c => '<td>' + inline(c, refs) + '</td>').join('') + '</tr>').join('') + '</tbody></table>');
+      out.push('<table><thead><tr>' + header.map(c => '<th>' + inline(c, refs, citeMap) + '</th>').join('') + '</tr></thead><tbody>' +
+        rows.map(r => '<tr>' + r.map(c => '<td>' + inline(c, refs, citeMap) + '</td>').join('') + '</tr>').join('') + '</tbody></table>');
       continue;
     }
     // 列表
     if (/^\s*[-*]\s+/.test(line)) {
       const items = [];
       while (i < lines.length && /^\s*[-*]\s+/.test(lines[i])) {
-        items.push('<li>' + inline(lines[i].replace(/^\s*[-*]\s+/, ''), refs) + '</li>');
+        items.push('<li>' + inline(lines[i].replace(/^\s*[-*]\s+/, ''), refs, citeMap) + '</li>');
         i++;
       }
       out.push('<ul>' + items.join('') + '</ul>');
@@ -928,14 +956,14 @@ function md2html(src, refs, streaming) {
     if (/^\s*\d+\.\s+/.test(line)) {
       const items = [];
       while (i < lines.length && /^\s*\d+\.\s+/.test(lines[i])) {
-        items.push('<li>' + inline(lines[i].replace(/^\s*\d+\.\s+/, ''), refs) + '</li>');
+        items.push('<li>' + inline(lines[i].replace(/^\s*\d+\.\s+/, ''), refs, citeMap) + '</li>');
         i++;
       }
       out.push('<ol>' + items.join('') + '</ol>');
       continue;
     }
     if (/^\s*>\s?/.test(line)) {
-      out.push('<blockquote>' + inline(line.replace(/^\s*>\s?/, ''), refs) + '</blockquote>');
+      out.push('<blockquote>' + inline(line.replace(/^\s*>\s?/, ''), refs, citeMap) + '</blockquote>');
       i++; continue;
     }
     const buf = [line];
@@ -943,7 +971,7 @@ function md2html(src, refs, streaming) {
     while (i < lines.length && !/^\s*$/.test(lines[i]) && !/^\s*(#{1,6}\s|\||[-*]\s|\d+\.\s|>|---)/.test(lines[i])) {
       buf.push(lines[i]); i++;
     }
-    out.push('<p>' + inline(buf.join(' '), refs) + '</p>');
+    out.push('<p>' + inline(buf.join(' '), refs, citeMap) + '</p>');
   }
   return out.join('');
 }
@@ -1141,7 +1169,7 @@ function aiEl(m) {
   $$('button[data-act]', d).forEach(b => b.onclick = () => {
     if (b.dataset.act === 'report') makeReport(m);
     if (b.dataset.act === 'reportSkip') skipReportAsks();
-    if (b.dataset.act === 'copy') { navigator.clipboard.writeText(m.text || '').then(() => toast('已复制')); }
+    if (b.dataset.act === 'copy') { navigator.clipboard.writeText(renumberText(m.text || '', refs)).then(() => toast('已复制')); }
     if (b.dataset.act === 'form' && m.form) openSheet(m);
     if (b.dataset.act === 'retry') { runTurn(m, m.question, m.extra || {}, false, false, null, true); }
   });

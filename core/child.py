@@ -40,16 +40,27 @@ PROVINCE_SEQ = ["北京", "上海", "天津", "重庆",
                 "台湾", "香港", "澳门"]
 
 
+# 两字以上的口语简称（ADR-0071 补）：只归一，不单独返回。单字简称继续不收——
+# 「苏教版」「鲁教版」「沪教版」这类教材版本会把单字误判成省份，误报比漏报代价高。
+PROVINCE_ALIAS = {"内蒙": "内蒙古"}
+
+
 def explicit_province(text):
     """问题里点名了哪些省份（ADR-0061）？返回按 PROVINCE_SEQ 顺序去重的列表。
 
     只做「点名了谁」，不做任何取舍——「北京和河北哪个 3+3」两省都算点名，
     挂链白名单取并集（两省的文件都可挂）；联网与覆盖判定由调用方拿这份
     清单自己组合。没点名返回空列表（调用方回落档案省份，不触发过滤）。
+
+    ADR-0071：先把两字简称归一成全称（「内蒙」→「内蒙古」）再匹配，返回的
+    一律是标准名；单字简称仍不收。
     """
     t = str(text or "")
     if not t:
         return []
+    for alias, full in PROVINCE_ALIAS.items():
+        if alias in t:
+            t = t + " " + full
     return [p for p in PROVINCE_SEQ if p in t]
 
 

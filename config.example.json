@@ -579,6 +579,35 @@
       "L5"
     ],
     "default": "L5",
+    "variant_gate": true,
+    "rec_objects": [
+      "书",
+      "书单",
+      "资料",
+      "教材",
+      "教辅",
+      "练习册",
+      "绘本",
+      "读物",
+      "课程",
+      "网课",
+      "视频",
+      "讲座",
+      "辅导班",
+      "机构",
+      "网站",
+      "平台",
+      "公众号",
+      "APP",
+      "app",
+      "软件",
+      "工具",
+      "题库",
+      "资源",
+      "清单",
+      "产品",
+      "服务"
+    ],
     "types": [
       {
         "id": "L1",
@@ -1478,7 +1507,9 @@
     "_note": "联网检索兜底层（lan-share 票07，2026-11-23 拍板；2026-11-24 修订）：只在 E-05 none（本地未覆盖）或 V-03 blocked（年份超出）触发——机器可判定缺口，不给模型自由裁量。结果并入证据列表继续编号，来源分三档标注：官方（official_domains，相等或真子域，*.gov.cn 与 gov.cn 等价）/ 非官方平台（content_farm_domains，只作线索，不作政策依据）/ 未标注（公开资料，仅参考）；official_domains 显式写 [] 表示没有官方域，不再回落默认。official_first=true 时先限定官方域搜一次（该段超时压到 6 秒），空手再放开全网；模板恒关。失败/空按原无资料路径（W-02）不阻塞主链路。回退：enabled=false 全关 / official_first=false 回到单次全网检索。API key 与 llm 同级敏感，永不进模板。",
     "on_answer_no": false,
     "on_entity_gap": false,
-    "on_province_gap": false
+    "on_province_gap": false,
+    "followup_bridge": true,
+    "province_gap_full_only": true
   },
   "watchdog": {
     "auto_restart": true,

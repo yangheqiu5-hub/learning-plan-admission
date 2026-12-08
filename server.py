@@ -23,6 +23,7 @@ import threading
 import webbrowser
 import urllib.error
 import urllib.request
+from urllib.parse import urlparse
 import uuid
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 
@@ -202,6 +203,14 @@ _STATIC_FILES = {
 }
 
 
+def _link_host(url):
+    """链接主机名（小写）；解析失败返回空串。"""
+    try:
+        return (urlparse(str(url or "")).hostname or "").lower()
+    except Exception:
+        return ""
+
+
 def append_official_links(text, evidence, question=""):
     """正文没自带官方链接时，在末尾补一份「政策原文」清单。
 
@@ -243,6 +252,16 @@ def append_official_links(text, evidence, question=""):
                 # 链接标题属于另一省的地方文件：不挂。「北京和河北哪个 3+3」
                 # 两省都点名时取并集，两省的都放行。
                 if lp and not (set(lp) & set(provs)):
+                    continue
+                # ADR-0071：问某省时，链接必须能归到该省官方域或国家层面。
+                # 旧规则「标题抽不到省名 = 国家层面」会把「京教计〔2018〕21号」
+                # 放进上海回答（标题里没有"北京"）；院校站/媒体站又因 edu.cn
+                # 整域算官方混进来。这里按域名归属兜底，判不出的宁可不挂。
+                _host = _link_host(url)
+                if not (websearch.is_national_domain(_host)
+                        or websearch.domain_in_province(_host, provs)):
+                    LOG.info("[L-02] 政策原文不挂 | %s 不属于 %s 官方域 | %s",
+                             _host or url[:60], "、".join(provs), str(label)[:40])
                     continue
             seen.add(url)
             rows.append("- [%s](%s)" % (label, url))
@@ -390,6 +409,25 @@ def _province_gap(question, evidence):
     hay = "\n".join("%s\n%s" % (e.get("title") or "", e.get("file_name") or "")
                    for e in evidence or [])
     return [p for p in provs if p not in hay]
+
+
+def province_gap_needs_web(pick, cfg=None):
+    """省份缺口是否该联网补官方源（ADR-0071）。
+
+    ADR-0069 让挑证模型判 province_ok，但它的定义是「全国通用规则也算 true」——
+    问广东、候选全是全国模式总览时它判 true，于是「本地无广东文件」反而被
+    判成「本地够用」，不联网、零官方链接（2026-12-08 实测两轮同题一次联网
+    一次不联网）。这里改看同一次挑证的 answerable：只有「省籍匹配且能直接
+    答完整」才不联网，partial/no 一律补本省官方源。
+
+    web_search.province_gap_full_only=false 回到只看 province_ok 的旧口径。
+    """
+    if not bool(((cfg or {}).get("web_search") or {}).get("province_gap_full_only", True)):
+        return (pick or {}).get("province_ok") is not True
+    p = pick or {}
+    if p.get("province_ok") is not True:
+        return True
+    return str(p.get("answerable") or "") != "full"
 
 
 class ConsultFallback(Exception):
@@ -949,7 +987,7 @@ class Handler(BaseHTTPRequestHandler):
                 _prev_chain = [_legacy_prev] if _legacy_prev else []
             search_query = question
             if _prev_chain and not dp_on:
-                _resolved, _used_prev, _changed = websearch.resolve_context(question, _prev_chain)
+                _resolved, _used_prev, _changed = websearch.resolve_context(question, _prev_chain, cfg)
                 if _changed:
                     search_query = _resolved
                     LOG.info("[%s] W-04 追问还原 | 「%s」+上文「%s」→ 检索/路由词「%s」",
@@ -1219,7 +1257,10 @@ class Handler(BaseHTTPRequestHandler):
                      ("注入 %d 段真实检索资料" % len(evidence_for_ask)) if evidence_for_ask
                      else "开关关闭 / 检索降级 / 无资料，追问按原提示词收手")
 
-            gate = validity_gate(question, evidence)
+            # ADR-0071：时效校验也吃还原后的词。此前 disclaimer_for 用 search_query、
+            # 这里用 question 原句，两处口径不一致——「广东呢，采用什么模式」被判
+            # 非政策题，时效校验整条跳过（V-03 skip）。
+            gate = validity_gate(search_query, evidence)
             gate_text = {
                 "blocked": "目标年份 %s 晚于资料最新年份 %s → 触发降级" % (gate.get("target"), gate.get("newest")),
                 "partial": "目标 %s 年，资料最新 %s 年 → 部分覆盖" % (gate.get("target"), gate.get("newest")),
@@ -1295,9 +1336,12 @@ class Handler(BaseHTTPRequestHandler):
                     # 北京制度文件（出处还挂着北京市招生规定）时它会判 false。
                     _pk = coverage.get("pick") or {}
                     _prov_ok = _pk.get("province_ok")
+                    _prov_ans = str(_pk.get("answerable") or "") or "-"
                     _prov_note = _pk.get("province_note") or ""
-                    if _prov_ok is True:
-                        LOG.info("[%s] W-06 模型判定本地资料可用（省籍匹配），不联网 | 省=%s | %s",
+                    # ADR-0071：只看 province_ok 会让「全国通用资料」判成本地够用
+                    # （缺本省专条反而不联网）。联合 answerable：partial/no 一律补官方源。
+                    if not province_gap_needs_web(_pk, cfg):
+                        LOG.info("[%s] W-06 本地资料够用（省籍=是，可答=full），不联网 | 省=%s | %s",
                                  rid, "、".join(pmiss), _prov_note or "-")
                         trace.append({"code": "W-06",
                                       "text": "模型判定本地资料可用，未联网补充（本地无%s官方文件）"
@@ -1305,9 +1349,10 @@ class Handler(BaseHTTPRequestHandler):
                     else:
                         web_trig = "province-gap"
                         web_query = search_query
-                        LOG.info("[%s] W-01 省份缺口联网 | 省=%s | 模型省籍判定=%s | %s",
+                        LOG.info("[%s] W-01 省份缺口联网 | 省=%s | 省籍判定=%s | 可答性=%s | %s",
                                  rid, "、".join(pmiss),
-                                 "否" if _prov_ok is False else "无信号", _prov_note or "-")
+                                 "是" if _prov_ok is True else ("否" if _prov_ok is False else "无信号"),
+                                 _prov_ans, _prov_note or "-")
             # 注：ADR-0063 的「追问补主语」段已退役——还原统一在上面的 resolve_context
             # 做（search_query 已是完整问句），这里再拼一次会把主语拼重复。
             if web_trig and websearch.enabled(cfg):
