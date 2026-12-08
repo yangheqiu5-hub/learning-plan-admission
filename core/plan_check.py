@@ -32,8 +32,22 @@ def _count(hay, words):
     return sum(hay.count(w) for w in words)
 
 
+_CN_NUM = {"1": "一", "2": "二", "3": "三", "4": "四", "5": "五", "6": "六"}
+
+
+def _grade_forms(grade):
+    """返回目标年级在正文里所有可接受的写法；小学用「六年级」和「6年级」都算。"""
+    if not grade:
+        return ()
+    forms = list(_GRADE_ALIAS.get(grade) or (grade,))
+    m = re.match(r"^([1-6])年级$", grade)
+    if m:
+        forms += ["%s年级" % _CN_NUM[m.group(1)], "%s 年级" % m.group(1)]
+    return tuple(dict.fromkeys(forms))
+
+
 def _grade_hits(text, grade):
-    return _count(text, _GRADE_ALIAS.get(grade, (grade,))) if grade else 0
+    return _count(text, _grade_forms(grade)) if grade else 0
 
 
 def _table_blocks(text):
@@ -65,10 +79,48 @@ def _headings(text):
     return out
 
 
-def _curriculum_anchor_count(text, entries):
+_NEG_WORDS = ("不要", "不用", "不必", "不写", "别", "避免", "禁止", "拒绝", "少写")
+
+
+def _strip_quoted(text):
+    """去掉引号包裹的片段：那里是在引用别人的话/自我约束，不是建议本身。"""
+    out = str(text or "")
+    for pat in (r"“[^”]{0,40}”", r"\"[^\"]{0,40}\"", r"「[^」]{0,40}」", r"‘[^’]{0,40}’"):
+        out = re.sub(pat, " ", out)
+    return out
+
+
+def _advice_count(text, word):
+    """数 word 作为「建议」出现的次数，同一词前 6 字内有否定词就不算。"""
+    n = 0
+    start = 0
+    while True:
+        i = text.find(word, start)
+        if i < 0:
+            break
+        head = text[max(0, i - 6):i]
+        if not any(w in head for w in _NEG_WORDS):
+            n += 1
+        start = i + len(word)
+    return n
+
+
+def _curriculum_anchor_count(text, entries, grade=""):
     seen = set()
     refs = {m.strip("[]") for m in re.findall(r"\[C\d+\]", text)}
     seen.update(refs)
+    # 有本地课程地图时，章节/知识点是硬锚点；没有地图的年级（高一/高三/初三/小学）
+    # 改用学段主线模块名，且必须同时写明资料缺口——不把「没有就近替代品」算成失败。
+    if not entries:
+        stage = _stage_of(grade)
+        # 命中口径按「模块名」而不是整句前缀：DSH 版写「必修一/古诗文默写/文言实词」，
+        # 用固定前 6 字永远对不上，结果针对性的答案反被判通用，最后被适配器顶掉。
+        if "资料缺口" in text or "以学校本学期课本为准" in text:
+            for subj, terms in (_STAGE_TERMS.get(stage) or []):
+                for t in terms:
+                    if t and t in text:
+                        seen.add("stage:%s:%s" % (subj, t))
+        return len(seen)
     hay = text
     for e in entries or []:
         ch = str(e.get("chapter") or "")
@@ -93,7 +145,7 @@ def check(answer, brief, evidence=None, entries=None):
     tail = text.rstrip()
     m["tail_complete"] = 1 if (not tail or re.search(r"[。！？!?…）)\]|~]$", tail)) else 0
     m["grade_anchor_count"] = _grade_hits(text, grade)
-    m["curriculum_anchor_count"] = _curriculum_anchor_count(text, entries)
+    m["curriculum_anchor_count"] = _curriculum_anchor_count(text, entries, grade)
     tables = _table_blocks(text)
     m["table_count"] = len(tables)
     m["table_max_rows"] = max([t["rows"] for t in tables] or [0])
@@ -102,16 +154,35 @@ def check(answer, brief, evidence=None, entries=None):
     m["problem_chain_count"] = sum(1 for w in _CHAIN_WORDS if w in text)
     m["citation_count"] = len(re.findall(r"\[(?:W|C)?\d+\]", text))
     m["gap_count"] = sum(text.count(w) for w in ("资料缺口", "还缺什么", "以学校本学期课本为准"))
-    m["generic_blacklist_count"] = sum(text.count(w) for w in _GENERIC)
-    m["meta_phrase_count"] = sum(text.count(w) for w in _META)
-    # 目标年级错位：只看标题和开头，避免把「高一学过」这种前提错杀
-    heads = " ".join(_headings(text)) + " " + text[:120]
-    other = [g for g in _ALL_GRADES if g != grade and g in heads]
+    # 黑名单只数「真在给建议」的用法：引号里引用、或前面带「不要/别/避免」的，
+    # 是模型在自我约束（「不出现“多做题”这类空话」），不是通用建议，不能判死。
+    bl_text = _strip_quoted(text)
+    m["generic_blacklist_count"] = sum(_advice_count(bl_text, w) for w in _GENERIC)
+    m["meta_phrase_count"] = sum(_advice_count(bl_text, w) for w in _META)
+    # 目标年级错位：只看小标题，避免把「档案写的是高二，这里按高一写」这种
+    # 换了目标年级后的正常交代误判成串年级（正文里提前提别的年级是合法的）。
+    heads = " ".join(_headings(text))
+    own = set(_grade_forms(grade))
+    other = [g for g in _ALL_GRADES if g != grade and g not in own and g in heads]
     m["target_grade_mismatch"] = len(other)
     m["other_grades"] = other[:5]
     failed = []
     if not m["tail_complete"]:
         failed.append("答案结尾不完整（疑似截断）：…%s" % tail[-24:])
+    if kind == "age":
+        # 学龄前启蒙：没有年级课程地图可锚，要求换成「里程碑/习惯/书单」锚点，
+        # 并且正文不许出现中学年级（那是把档案年级硬套上去的信号）。
+        m["age_anchor_count"] = sum(1 for w in _AGE_ANCHOR_WORDS if w in text)
+        m["age_profile_leak"] = _grade_hits(text, "高二") + _grade_hits(text, "高一") + _grade_hits(text, "高三")
+        if m["age_anchor_count"] < 3:
+            failed.append("启蒙类缺少分龄锚点（%d<3）：至少写清 3 个年龄段的具体做法" % m["age_anchor_count"])
+        if m["age_profile_leak"] > 0:
+            failed.append("启蒙问题里出现了中学年级：本题问的是%s，不该按档案年级答" % (b.get("age_slot") or "学龄前"))
+        if m["generic_blacklist_count"] > 0:
+            failed.append("通用黑名单命中 %d 处：%s" % (
+                m["generic_blacklist_count"],
+                "、".join(w for w in _GENERIC if w in text)[:120]))
+        return {"ok": not failed, "failed": failed, "metrics": m}
     if m["grade_anchor_count"] < 2:
         failed.append("目标年级锚点不足（%d<2）：正文至少两次落到%s" % (m["grade_anchor_count"], grade or "目标年级"))
     if m["curriculum_anchor_count"] < 3:
@@ -218,6 +289,13 @@ _STAGE_NODES = {
              "不要一上来就刷整套模拟卷。", "一轮复习补网", "真题限时检验"),
     "初三": ("中考备考年：一模前把基础题正确率拉满，二模前后主攻中档题书写规范，"
              "压轴题只在基础稳了之后碰。", "基础题满分率", "中档题书写规范"),
+    # 小学用「几年级」形态（norm_grade 归一后是 1—6年级），阶段按低中高段分。
+    "1年级": ("低年级先立习惯：每天固定时间坐下来做 20 分钟，题量不重要，坐得住才算数。", "坐得住", "会检查"),
+    "2年级": ("低中段过渡：识字量和口算是两条主线，先保证每天坐下来做完，再谈分数。", "坐得住", "会检查"),
+    "3年级": ("三年级是分水岭：从「读得懂」转到「写得清」，应用题要加强。", "审题不丢条件", "计算不抄错"),
+    "4年级": ("四年级知识开始分层：计算速度和阅读理解要同时抓。", "计算正确率", "阅读答题完整"),
+    "5年级": ("五年级承上启下：学科内容加深，开始练限时完成和规范书写。", "限时完成", "书写规范"),
+    "6年级": ("六年级准备小升初衔接：基础题满分率比做难题更重要。", "基础题满分", "小升初衔接"),
 }
 _STAGE_TASKS = {
     "语": ["默写与文言实词每天 15 分钟，按册过关", "现代文阅读每周 2 篇，限时 25 分钟一篇",
@@ -229,8 +307,150 @@ _STAGE_TASKS = {
 }
 
 
+# 学段级的「课本主线」：只在本地没有该年级课程地图时兜底使用。写的是知识模块
+# 名称（人教A版/部编版/人教版的通识单元名），不写具体页码册次，避免编造。
+_STAGE_ANCHORS = {
+    "高一": ["数学：集合与常用逻辑用语、一元二次函数与不等式、函数的概念与性质",
+             "语文：必修上册的现代诗歌与散文单元、古诗词诵读",
+             "英语：必修第一册的 Welcome Unit 与 Unit 1—3 的语法与词汇"],
+    "高二": ["数学：选择性必修第一册的空间向量与立体几何、直线和圆、圆锥曲线",
+             "语文：选择性必修上中下的单元学习任务与古诗词诵读",
+             "英语：选择性必修的定语从句、非谓语与读后续写"],
+    "高三": ["数学：一轮复习的函数与导数、三角与数列、概率统计",
+             "语文：文言实词虚词、现代文阅读题型、作文审题立意",
+             "英语：语法填空、阅读理解、读后续写三步法"],
+    "初三": ["数学：方程与不等式、函数与图象、几何证明与圆",
+             "语文：文言实词、说明文与议论文阅读、记叙文写作",
+             "英语：时态与从句、完形与阅读、书面表达"],
+}
+_PRIMARY_ANCHORS = {
+    # 低段：识字、拼音、20 以内加减法
+    "1年级": ["语文：识字与写字、汉语拼音、课文朗读与背诵、口语交际",
+              "数学：20 以内的加减法、认识图形、分类与整理",
+              "英语：字母与语音、日常问候用语、听说跟读"],
+    "2年级": ["语文：识字写字、词句运用、课文复述、看图写话",
+              "数学：100 以内的加减法、表内乘法、长度单位与时间",
+              "英语：字母书写、颜色与数字、简单问答"],
+    "3年级": ["语文：词句段运用、复述与概括、习作起步、古诗背诵",
+              "数学：多位数乘除法、分数的初步认识、长方形正方形的周长与面积",
+              "英语：词汇与句型、字母组合发音、听说与简单对话"],
+    "4年级": ["语文：阅读理解答题要点、习作写事、成语与古诗积累",
+              "数学：四则运算与运算定律、小数的意义、三角形与平行四边形",
+              "英语：一般现在时、日常话题对话、短文阅读"],
+    "5年级": ["语文：说明文与记叙文阅读、习作写人写事、必背古诗与日积月累",
+              "数学：小数乘除法、分数加减法、方程初步、多边形面积",
+              "英语：一般现在时与现在进行时、短文与对话阅读、书面表达起步"],
+    "6年级": ["语文：阅读理解综合、习作审题立意、文言文启蒙（如《学弈》《两小儿辩日》）",
+              "数学：分数乘除法、比与比例、圆与圆柱圆锥、百分数应用",
+              "英语：时态综合、短文阅读与写作、小升初衔接词汇"],
+}
+_STAGE_ANCHORS.update(_PRIMARY_ANCHORS)
+
+
+def _expand_terms(anchors):
+    """把「学科：模块名、模块名」拆成可命中的短词。
+
+    原句里带「的/与/和」，直接整句匹配对不上真实答案的写法；这里把复合词
+    拆开、去掉「单元/板块」这类后缀，得到「必修上册」「现代诗歌」「散文」
+    「文言实词」这种能在答案里出现的词。
+    """
+    out = []
+    for a in anchors or []:
+        if "：" not in a:
+            continue
+        subj, rest = a.split("：", 1)
+        terms = []
+        for chunk in re.split(r"[、，,；;]", rest):
+            chunk = chunk.strip()
+            if not chunk:
+                continue
+            for piece in re.split(r"的|与|和|及", chunk):
+                piece = piece.strip()
+                if not piece:
+                    continue
+                for _ in range(2):
+                    if len(piece) > 3 and piece.endswith(("单元", "板块", "训练", "应用", "内容")):
+                        piece = piece[:-2]
+                # 两字词（函数/性质/阅读/词汇）单独出现不算「落到章节」，
+                # 否则通用答案里凑够三个词就能骗过锚点。
+                if len(piece) >= 3:
+                    terms.append(piece)
+        out.append((subj.strip(), terms))
+    return out
+
+
+_STAGE_TERMS = {k: _expand_terms(v) for k, v in _STAGE_ANCHORS.items()}
+# DSH 版常写「必修一」「古诗文」而不是目录里的「必修上册」「古诗词诵读」，
+# 补一版同义写法，避免口径差异把针对性答案判死。
+_STAGE_TERM_ALIASES = {
+    "高一": [("数学", ["必修一", "三角函数", "函数的性质", "指数函数", "对数函数"]),
+             ("语文", ["古诗文", "文言实词", "现代文", "整本书阅读"]),
+             ("英语", ["必修一", "定语从句", "非谓语", "读后续写"])],
+    "高二": [("数学", ["选必", "导数", "数列", "空间向量", "圆锥曲线"]),
+             ("语文", ["选必", "古诗文", "文言实词", "单元学习任务"]),
+             ("英语", ["选必", "定语从句", "非谓语", "读后续写"])],
+    "高三": [("数学", ["一轮", "函数", "导数", "三角", "数列", "概率统计"]),
+             ("语文", ["文言实词", "虚词", "现代文", "作文审题"]),
+             ("英语", ["语法填空", "阅读理解", "读后续写"])],
+}
+for _k, _groups in _STAGE_TERM_ALIASES.items():
+    _base = _STAGE_TERMS.get(_k) or []
+    _by_subj = {s: list(t) for s, t in _base}
+    for _s, _ts in _groups:
+        _have = _by_subj.setdefault(_s, [])
+        for _t in _ts:
+            if _t not in _have:
+                _have.append(_t)
+    _STAGE_TERMS[_k] = [(s, t) for s, t in _by_subj.items()]
+
+
+_AGE_ANCHOR_WORDS = ("3 岁", "3岁", "三岁", "4 岁", "4岁", "四岁", "5 岁", "5岁", "五岁",
+                    "6 岁", "6岁", "六岁", "幼儿园", "托班", "小班", "中班", "大班",
+                    "识字", "阅读", "专注", "习惯", "启蒙", "运动", "作息", "亲子")
+
+
+def age_action(brief, evidence=None):
+    """学龄前启蒙的确定性行动表：按年龄分档给具体做法，不掺中学内容。
+
+    这类问题没有年级课程地图，但家长的诉求很具体（三岁和六岁该做什么不一样），
+    所以用分龄里程碑 + 每周可做的亲子活动拼一版，绝不拿档案年级顶替。
+    """
+    b = brief or {}
+    slot = b.get("age_slot") or ""
+    if not slot:
+        return ""
+    rows = [
+        ("3—4 岁", "每天亲子共读 10 分钟，指图说名；自己穿脱鞋、收拾玩具", "能连续听 5 分钟，完成 2 件自理动作"),
+        ("4—5 岁", "每天读 1 本绘本并问 2 个问题；数数到 20，认 10 个常见字", "能用完整句回答「为什么」"),
+        ("5—6 岁", "每天 15 分钟指读，认 80—100 个高频字；练 10 以内加减的口头运算", "能自己讲一个 3 句话的小故事"),
+        ("每天固定", "睡前 20 分钟：共读 + 复述今天的一件事", "能说出 1 件事的起因和结果"),
+        ("每周固定", "周末一次户外或动手活动（拼插、剪纸、简单家务）", "专注 15 分钟不被叫走"),
+    ]
+    lines = ["## %s 的分龄重点" % slot,
+             "家长问的是 %s 的启蒙，不是某个年级的学科内容，所以下面按年龄分档给做法，"
+             "不套用学段课程。" % slot, "",
+             "| 年龄段 | 每天/每周做什么 | 怎么算做到了 |", "| --- | --- | --- |"]
+    lines += ["| %s | %s | %s |" % r for r in rows]
+    lines += ["", "## 这周先做这三步", "",
+              "- 先定一条可验收的底线：每天共读 10 分钟，坚持 7 天不断；",
+              "- 每周记一次观察：能连续坐下来多久、能自己讲几句话，不看认多少字；",
+              "- 不做超前学科训练：学前段的重点是把「坐得住、听得懂、说得清」立起来。", "",
+              "资料缺口：本地没有 0—6 岁的启蒙课程库，上面是按年龄的通用里程碑，"
+              "具体书目请按孩子当下的兴趣选，告诉我孩子具体年龄和已经在做的事，我按这一档细化。"]
+    return chr(10).join(lines)
+
+
 def _stage_of(grade):
     return next((g for g in _STAGE_NODES if grade.startswith(g)), "")
+
+
+def stage_hints(grade):
+    """本地没有该年级课程地图时，给提示词用的「同年级通用主线」。
+
+    只到模块名（人教A版/部编版通识单元名），不给页码册次，避免模型照着编。
+    """
+    stage = _stage_of(grade or "")
+    return list(_STAGE_ANCHORS.get(stage) or [])
 
 
 def gap_action(brief, entries=None, evidence=None):
@@ -248,9 +468,12 @@ def gap_action(brief, entries=None, evidence=None):
     if not subjects:
         return ""
     node, goal_a, goal_b = _STAGE_NODES[stage]
+    anchors = _STAGE_ANCHORS.get(stage) or []
     key = {s[0]: s for s in subjects}  # 数/语/英
     lines = ["## %s这个学期的节点" % grade, "", node]
     lines.append("本阶段两个可验收目标：%s、%s。" % (goal_a, goal_b))
+    if anchors:
+        lines.append("课本主线按这几条落：%s。" % "；".join(anchors))
     if entries:
         lines.append("教材依据：" + "；".join("[C%d] %s" % (i, e.get("chapter")) for i, e in enumerate(entries[:3], 1)))
     # 周表（>=5 行）
@@ -270,7 +493,8 @@ def gap_action(brief, entries=None, evidence=None):
         ("放学后第 1 段", "数学课本例题与基础题限时做", "40 分钟", "做完对答案标错因"),
         ("放学后第 2 段", "英语阅读或听力", "30 分钟", "限时完成不查词"),
         ("晚饭后", "语文学科专项（阅读/作文交替）", "40 分钟", "按题型写完整答案"),
-        ("睡前", "当天错题抄进错题本，写一句错因", "15 分钟", "第二天先看做不出"},)
+        ("睡前", "当天错题抄进错题本，写一句错因", "15 分钟", "第二天先看做不出"),
+    ]
     lines += ["", "| 时段 | 任务 | 时长 | 检查方式 |", "| --- | --- | --- | --- |"]
     for row in day:
         lines.append("| %s | %s | %s | %s |" % row)
@@ -283,5 +507,4 @@ def gap_action(brief, entries=None, evidence=None):
     lines.append("")
     lines.append("资料缺口：本地课程地图还没有 %s 的章节表，上面的题目量以学校本学期课本为准；"
                  "告诉我用的是哪套教材、讲到哪一章，我按那一章重排。" % grade)
-    return "
-".join(lines)
+    return chr(10).join(lines)

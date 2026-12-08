@@ -10,6 +10,7 @@ import os
 from core.child import child_brief, loc_of
 from core import curriculum as curriculum_mod
 from core import plan_brief as plan_brief_mod
+from core import plan_check as plan_check_mod
 from layers.intake.intent import intent_block, length_enforce
 
 _DETAIL_PROMPT_PATH = os.path.join(
@@ -216,6 +217,25 @@ def _detail_edition_note(brief, entries):
     return "版本按%s写；学校版本不同告诉我" % ed
 
 
+def _detail_curriculum_block(brief, entries):
+    """课程地图块：有本地章节就照抄；没有就退到同年级通用主线。
+
+    DSH/本地模型在没有地图时会自己发挥，写出来的模块名和验收口径对不上，
+    结果「内容其实具体」的答案反被判通用。这里把同年级主线直接放进提示词，
+    让生成和校验用同一份学段数据（都来自 ADR-0055 D11 的确定性兜底表）。
+    """
+    block = curriculum_mod.prompt_block(entries)
+    if entries:
+        return block
+    grade = (brief or {}).get("grade") or ""
+    hints = plan_check_mod.stage_hints(grade) if grade else []
+    if not hints:
+        return block
+    head = "本地没有%s的章节表；只能按同年级通用主线写（写模块名，不许编页码/册次）：" % grade
+    body = "\n".join("- " + h for h in hints)
+    return ((block + "\n") if block else "") + head + "\n" + body
+
+
 def _detail_plan_messages(question, agent, child, slot_lines, ev_block, brief, entries, note):
     """ADR-0055 D12：详细规划专用提示词，不套 plugins/learning/prompt.md 的通用骨架。"""
     b = brief or {}
@@ -248,7 +268,7 @@ def _detail_plan_messages(question, agent, child, slot_lines, ev_block, brief, e
         name=agent.get("name") or "学习规划师",
         persona=agent.get("persona") or "学业规划",
         brief_block=plan_brief_mod.prompt_block(b),
-        curriculum_block=curriculum_mod.prompt_block(entries),
+        curriculum_block=_detail_curriculum_block(b, entries),
         evidence_block=ev_block,
         profile_block=profile_facts(child),
         slots_block=slot_lines,

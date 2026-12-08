@@ -334,7 +334,7 @@ _CN_SEQ = "一二三四五六"
 # 「三到六岁」「三到六个月」是岁数/月龄，不是年级（ADR-0053 边界）：范围命中后
 # 紧跟这些量词一律不认。实测把「三到六岁的孩子怎么启蒙」判成小学三、六年级，
 # answer_note 会写「本题问的是小学」——学段、检索目标、作答口径全跟着错。
-_RANGE_UNIT = re.compile(r"^(?:个?月|岁|天|周|星期|年|小时|分钟|课时|单元|篇|公里)")
+_RANGE_UNIT = re.compile(r"^(?:个月|月|岁|天|周|星期|年|小时|分钟|课时|单元|篇|公里)")
 # 「老二/老大」是多孩子指代（ADR-0042），不是同一档年级的列举。
 _MULTI_KID = re.compile(r"老[一二三四五]|老大")
 
@@ -344,8 +344,12 @@ def _multi_kid(text, start):
 
     切片必须带上触发字符本身（m.start()）——「老二、五年级」的匹配从「二」开始，
     只切 [start-2:start] 拿到的是「老」，永远匹配不到「老二」（ADR-0053 边界实测）。
+
+    窗口要给足 6 个字：「老大、五年级」「老二今年上五年级」里称谓与年级隔着
+    「大」「今年上」，窗口只有 2 个字时守卫失效，会把「二、五年级」当成列举，
+    得出「二～五年级」的错误口径（2026-12-07 golden 实测）。
     """
-    return bool(_MULTI_KID.search((text or "")[max(0, start - 2):start + 1]))
+    return bool(_MULTI_KID.search((text or "")[max(0, start - 6):start + 1]))
 
 
 def _grade_tok(tok):
@@ -489,7 +493,10 @@ def question_span(text, child=None):
         _, src, span = runs[0]
         span = _span_key(span)
         mine_span = _span_key(_grade_span((child or {}).get("grade") or ""))
-        if span and mine_span and span != mine_span:
+        # 多孩子场景（「老二、五年级」「老大、五年级」）例外：列举守卫已经把这段
+        # 拆掉了，说明这里的年级是家长在给某个孩子单独说明，跨学段也算——
+        # 否则答案会对着一问就问「五年级」的家长讲高二（2026-12-07 golden 实测）。
+        if span and mine_span and span != mine_span and not _multi_kid(text, text.find(src)):
             return empty          # 跨学段单提：留给 ADR-0042 裁决
         return {"span": span, "grades": [src], "text": src}
     # ④ 只提了学段词（「小学语文怎么规划」）

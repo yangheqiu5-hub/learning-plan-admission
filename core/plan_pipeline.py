@@ -58,12 +58,26 @@ def generate(cfg, rid, messages, brief, evidence=None, entries=None):
         return None
 
     # 1) DSH 只作为可选上游：有用就用，失败不阻塞，必须回退本地。
+    #    没过验收先让 DSH 自己按 failed_items 重写一次——同引擎重写比换本地模型
+    #    更容易保住「章节/知识点」密度，本地只作为最后的兜底。
     if dsh_planner.available(cfg):
+        base_prompt = _dsh_prompt(messages)
         try:
-            text = dsh_planner.generate(_dsh_prompt(messages), cfg, rid=rid)
+            text = dsh_planner.generate(base_prompt, cfg, rid=rid)
             got = accepted(text, "dsh")
             if got:
                 return got
+            res_dsh = _check(text, brief, evidence, entries)
+            if not res_dsh.get("ok"):
+                dsh_planner.LOG.info("[%s] DP-14 DSH 版未过校验 | %s", rid,
+                                     "；".join(res_dsh.get("failed") or []))
+            for _attempt in range(max_retry):
+                retry_prompt = base_prompt + chr(10) + chr(10) + plan_check.retry_note(res_dsh)
+                text2 = dsh_planner.generate(retry_prompt, cfg, rid=rid)
+                got = accepted(text2, "dsh-retry")
+                if got:
+                    return got
+                res_dsh = _check(text2, brief, evidence, entries)
         except Exception as exc:
             dsh_planner.LOG.warning("[%s] DP-11 DSH 失败，回退本地：%s", rid, exc)
     elif ((dp.get("dsh") or {}).get("enabled")):
@@ -100,7 +114,9 @@ def generate(cfg, rid, messages, brief, evidence=None, entries=None):
     #    适配器不生成正文，只产出确定性动作表；仍不过才出缺口版，不把通用答案冒充针对性答案。
     try:
         gat = plan_check.gap_action(brief, entries, evidence)
-        if gat and "## 本周行动表" in gat:
+        if not gat and (brief or {}).get("kind") == "age":
+            gat = plan_check.age_action(brief, evidence)
+        if gat:
             res2 = _check(gat, brief, evidence, entries)
             if res2.get("ok"):
                 return {"text": gat, "ok": True, "gap": False,

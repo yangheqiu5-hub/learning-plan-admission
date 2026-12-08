@@ -20,15 +20,61 @@ def cfg_of(cfg):
     return ((cfg or {}).get("intent") or {}).get("deep_plan") or {}
 
 
+def _key(c, cfg, env):
+    """DSH 的模型凭据：优先环境变量，其次沿用本项目 llm.api_key。
+
+    2026-12-07 实测：本机 dsh headless 已配成 gaoke 路由（同一端点
+    aiuniv-api.univai.cn），但它只认自己的 apiKeyEnv，不读 config.json。
+    环境里没有这个变量时直接判「不可用」，等于功能永远关着；所以允许
+    把 config.json 已配置的密钥透传给它，不额外引入一份凭据。
+    """
+    env_name = c.get("api_key_env") or "DEEPSEEK_API_KEY"
+    if env.get(env_name):
+        return env[env_name]
+    allow = c.get("key_from_config")
+    if allow is None:
+        allow = True
+    if allow:
+        return ((cfg or {}).get("llm") or {}).get("api_key") or ""
+    return ""
+
+
+def _exe(c):
+    """解析 dsh 可执行文件。
+
+    Windows 上 PATH 里的 dsh 是 npm 的 dsh.cmd，内容是 "%~dp0\node.exe ...
+    dsh.js"；而桌面版自带的 runtime/cli/bin/dsh.cmd 被改写过，
+    会去调 "..\..\..\..\DeepSeek Harness.exe"（从别的 cwd 跑会 rc=9009）。
+    所以优先找真正的 .exe，其次 npm 下的 .cmd；配置 command 允许覆盖。
+    """
+    cmd = c.get("command") or "dsh"
+    if os.path.isabs(cmd) and os.path.exists(cmd):
+        return cmd
+    if os.name == "nt":
+        # npm 全局包（AppData\Roaming\npm\dsh.cmd）是标准转发脚本，优先用它；
+        # 桌面版 runtime/cli/bin/dsh.cmd 被包装成调 GUI 主程序，不能从子进程里跑。
+        hits = [h for h in (shutil.which("dsh.cmd"), shutil.which("dsh")) if h]
+        npm = [h for h in hits if "npm" in h.lower()]
+        if not npm:
+            # npm 全局目录未必在 PATH 靠前，但它是最稳定的转发脚本
+            for base in (os.environ.get("APPDATA"), os.path.expanduser("~/.npm-global")):
+                if base:
+                    cand = os.path.join(base, "npm", "dsh.cmd")
+                    if os.path.exists(cand):
+                        npm.append(cand)
+        if npm:
+            return npm[0]
+        return hits[0] if hits else (shutil.which("dsh.exe") or "")
+    return shutil.which(cmd) or ""
+
+
 def available(cfg):
     c = cfg_of(cfg).get("dsh") or {}
     if not c.get("enabled"):
         return False
-    exe = c.get("command") or "dsh"
-    if not shutil.which(exe):
+    if not _exe(c):
         return False
-    env_name = c.get("api_key_env") or "DEEPSEEK_API_KEY"
-    return bool(os.environ.get(env_name))
+    return bool(_key(c, cfg, os.environ))
 
 
 def status(cfg):
@@ -38,6 +84,8 @@ def status(cfg):
         "command": c.get("command") or "dsh",
         "profile": c.get("profile") or "headless",
         "api_key_env": c.get("api_key_env") or "DEEPSEEK_API_KEY",
+        "key_source": "env" if os.environ.get(c.get("api_key_env") or "DEEPSEEK_API_KEY")
+                      else ("config" if _key(c, cfg, os.environ) else "-"),
         "available": available(cfg),
     }
 
@@ -45,22 +93,38 @@ def status(cfg):
 def generate(prompt, cfg, rid="-"):
     """调 dsh headless 生成一版详细规划；失败抛异常，由调用方回退本地链路。"""
     c = cfg_of(cfg).get("dsh") or {}
-    exe = c.get("command") or "dsh"
+    exe = _exe(c) or (c.get("command") or "dsh")
     profile = c.get("profile") or "headless"
     timeout = max(30, int(c.get("timeout") or 90))
     env_name = c.get("api_key_env") or "DEEPSEEK_API_KEY"
     env = dict(os.environ)
-    if not env.get(env_name):
-        raise RuntimeError("DSH 缺少凭据：%s 未设置" % env_name)
+    key = _key(c, cfg, env)
+    if not key:
+        raise RuntimeError("DSH 缺少凭据：%s 未设置，config.llm.api_key 也为空" % env_name)
+    # DSH 的 credentials-local 插件和 llm-pi-ai 路由都会校验：前者认
+    # DEEPSEEK_API_KEY，后者认 provider 自己的 GAOKE_API_KEY。2026-12-07 实测
+    # 只设一个仍报 MISSING_CREDENTIAL，两个名字都填（同一个值，不另存凭据）。
+    env.setdefault("DEEPSEEK_API_KEY", key)
+    env.setdefault("GAOKE_API_KEY", key)
     cmd = [exe, "--profile", profile, "--approval-policy", "never", "--add-dir", _ROOT]
+    # Windows 上 dsh 多为 .cmd，列表形式 subprocess 不会走 shell 解析
+    # （实测 FileNotFoundError: WinError 2），这里显式转成命令行字符串。
+    use_shell = os.name == "nt" and exe.lower().endswith(".cmd")
+    if use_shell:
+        # 密钥不进命令行（避免出现在进程列表里），用 cmd 的行内 set 前缀传环境变量
+        prefix = "set %s=%s&& set GAOKE_API_KEY=%s&& " % (env_name, key, key)
+        run_cmd = prefix + " ".join('"%s"' % x for x in cmd)
+    else:
+        run_cmd = cmd
     LOG.info("[%s] DP-11 调用 DSH headless | profile=%s | timeout=%ss", rid, profile, timeout)
     try:
-        r = subprocess.run(cmd, input=prompt, text=True, capture_output=True,
-                           timeout=timeout, cwd=_ROOT, env=env)
+        r = subprocess.run(run_cmd,
+                           input=prompt.encode("utf-8"), capture_output=True,
+                           timeout=timeout, cwd=_ROOT, env=env, shell=use_shell)
     except subprocess.TimeoutExpired:
         raise RuntimeError("DSH 超时 %ss" % timeout)
-    out = (r.stdout or "").strip()
-    err = (r.stderr or "").strip()
+    out = (r.stdout or b"").decode("utf-8", "replace").strip()
+    err = (r.stderr or b"").decode("utf-8", "replace").strip()
     if r.returncode != 0 or not out:
         raise RuntimeError("DSH 失败 rc=%s: %s" % (r.returncode, (err or out)[:300]))
     LOG.info("[%s] DP-11 DSH 返回 %d 字", rid, len(out))

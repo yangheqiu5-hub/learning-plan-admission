@@ -110,6 +110,20 @@ def _mark_fail(name, exc, count=True):
                     LLM_STATE["main_fail"], LLM_COOLDOWN)
 
 
+def _opener():
+    """模型接口一律直连，不吃系统代理。
+
+    2026-12-07 实测：服务进程里 urlopen 走了系统代理设置，同一台机器上
+    探针进程却能连通，表现为 [WinError 10061] 目标计算机积极拒绝，
+    熔断器连发 8 次后整条链路判「模型不可用」。websearch/opsview 早就
+    显式关掉代理，这里对齐。"""
+    opener = getattr(_opener, "_cached", None)
+    if opener is None:
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        _opener._cached = opener
+    return opener
+
+
 def _post_chat(llm, messages, stream=False, max_tokens=None, temperature=None, timeout=None):
     url = llm["base_url"].rstrip("/") + "/chat/completions"
     body = {
@@ -134,7 +148,7 @@ def _post_chat(llm, messages, stream=False, max_tokens=None, temperature=None, t
         },
         method="POST",
     )
-    return urllib.request.urlopen(req, timeout=timeout or _timeout_of(llm))
+    return _opener().open(req, timeout=timeout or _timeout_of(llm))
 
 
 def _set_read_timeout(resp, seconds):

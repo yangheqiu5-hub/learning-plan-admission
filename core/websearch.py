@@ -13,6 +13,7 @@ blocked 时才调用），不作为模型的自由工具——触发条件是机
 联网是补充层，绝不阻塞主链路。纯标准库。
 """
 import json
+import re
 import time
 import urllib.parse
 import urllib.request
@@ -80,6 +81,12 @@ def filter_by_span(items, span, rid="-"):
     out = []
     for it in items:
         hay = "%s %s" % (str(it.get("title") or ""), str(it.get("content") or ""))
+        # 「3 个月」「六个月」讲的是月龄/时长，不是三年级：不问清楚就按三年级搜，
+        # 检回的必然是错龄内容，只能退回通用话术。这类查询直接不放行。
+        if re.search(r"[0-9一二三四五六七八九十两几]\s*个月", hay):
+            LOG.warning("[%s] W-03 学段不符丢弃 | %s | 目标=%s | 命中词=月龄",
+                        rid, it.get("domain"), span)
+            continue
         hit = next((w for w in alien if w in hay), None)
         if hit:
             LOG.warning("[%s] W-03 学段不符丢弃 | %s | 目标=%s | 命中词=%s",

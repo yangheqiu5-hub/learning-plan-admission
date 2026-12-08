@@ -13,6 +13,25 @@ from core import curriculum
 
 _SCENES = ("寒假", "暑假", "周末", "期中", "期末", "开学", "国庆", "五一")
 
+# 纯粹问年龄/启蒙/入园的问题不是「高二规划」：「三到六岁的孩子怎么启蒙」原样
+# 掉进档案高二，答案通篇高二（2026-12-07 golden 实测）。这类问题没有可检索的
+# 学段课程地图，主题是启蒙/习惯，不是某个年级的学科内容。
+_AGE_Q = re.compile(
+    r"(?:[0-9一二三四五六七八九十两]+\s*(?:到|至|~|～|-)\s*[0-9一二三四五六七八九十两]+\s*(?:岁|个月))"
+    r"|(?:[0-9一二三四五六七八九十两]+\s*(?:岁|个月)的?孩子)"
+    r"|(?:(?:幼儿园|托班|早教|入园|幼小衔接))")
+_AGE_THEMES = ("启蒙", "习惯", "识字", "阅读", "专注力", "语言", "运动", "自理", "作息", "幼小衔接")
+
+
+def detect_age_question(question):
+    """问的是学龄前孩子（年龄/幼儿园/启蒙）返回原文片段，否则空。
+
+    这类问题按档案年级作答就是答非所问：家长问的是三岁和六岁的启蒙，
+    答案不该出现「高二第一章」。
+    """
+    m = _AGE_Q.search(question or "")
+    return m.group(0) if m else ""
+
 _SUBJECT_WORDS = (
     ("数学", ("数学", "函数", "导数", "三角", "数列", "几何", "圆锥", "椭圆",
              "双曲线", "抛物线", "概率", "统计", "向量", "不等式", "复数",
@@ -126,10 +145,14 @@ def build_brief(question, child=None, target=None):
     """返回可 JSON 序列化的 PlanBrief；不调用模型，不联网。"""
     q = _clean(question)
     child = child or {}
+    age_slot = detect_age_question(q)
     target = target or plan_target(q, child) or {}
     grades = [norm_grade(g) for g in (target.get("grades") or []) if str(g).strip()]
     span = str(target.get("span") or "").strip()
     grade = grades[0] if grades else ""
+    if age_slot and str(target.get("src") or "") == "profile":
+        # 只提到年龄、问题是学龄前启蒙：不许拿档案年级顶替。
+        grades, span, grade = [], "", ""
     subs = _detect_subject(q)
     topic_info = _detect_topic(q)
     topic = str(topic_info.get("topic") or "")
@@ -185,7 +208,8 @@ def build_brief(question, child=None, target=None):
         "knowledge_points": list(topic_info.get("knowledge_points") or []),
         "problem_type": str(topic_info.get("problem_type") or ""),
         "scene": scene,
-        "kind": kind,
+        "kind": "age" if age_slot and not grade else kind,
+        "age_slot": age_slot,
         "bridge": bridge,
         "textbook": textbook,
         "edition_assumed": bool(not edition and textbook),

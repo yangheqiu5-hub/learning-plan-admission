@@ -178,6 +178,84 @@ def main():
 
     gap = plan_check.gap_version(b_diff, b_diff["curriculum"], ev, r_gen)
     check("缺口版：三段齐全", all(x in gap for x in ("目前能确定", "还缺什么", "下一步怎么确认")))
+    check("缺口版：先给这周能做的动作，不只列缺什么",
+          "这周先做这三步" in gap and "限时" in gap)
+
+    # ── 学段适配器（无课程地图的高一/高三/初三/小学）────────────────
+    for q, g_want in [("高一寒假学习规划", "高一"), ("高三数学怎么冲刺", "高三"),
+                      ("初三寒假怎么安排复习", "初三"), ("小学六年级语文怎么规划", "6年级")]:
+        b_s = plan_brief.build_brief(q, CHILD)
+        e_s = curriculum.for_brief(b_s)
+        t_s = plan_check.gap_action(b_s, e_s, [])
+        r_s = plan_check.check(t_s, b_s, [], e_s)
+        check("学段适配器：%s 得到可验收的周表+日表" % g_want,
+              b_s.get("grade") == g_want and r_s["ok"], json.dumps(r_s["failed"], ensure_ascii=False))
+    b_k = plan_brief.build_brief("幼儿园中班启蒙怎么做", {"grade": "幼儿园中班"})
+    check("学段适配器：没有对应节点时不硬编", plan_check.gap_action(b_k, [], []) == "")
+
+    # ── 学龄前启蒙（不许拿档案高二顶替）──────────────────────────
+    b_age = plan_brief.build_brief("三到六岁的孩子怎么启蒙", CHILD)
+    check("启蒙类：不按档案年级作答",
+          b_age["kind"] == "age" and not b_age["grade"] and b_age["age_slot"] == "三到六岁",
+          json.dumps({k: b_age[k] for k in ("kind", "grade", "age_slot")}, ensure_ascii=False))
+    t_age = plan_check.age_action(b_age)
+    r_age = plan_check.check(t_age, b_age, [], [])
+    check("启蒙类：分龄动作表过校验", r_age["ok"], json.dumps(r_age["failed"], ensure_ascii=False))
+    leak = plan_check.check("高二数学先按人教A版第一章推进，查漏补缺，制定计划。", b_age, [], [])
+    check("启蒙类：出现高二就判失败", not leak["ok"] and
+          any("中学年级" in x for x in leak["failed"]))
+    b_keep = plan_brief.build_brief("高二数学导数怎么学", CHILD)
+    check("启蒙判定不误伤正常年级问题", b_keep["kind"] == "problem" and b_keep["grade"] == "高二")
+
+    # ── 无课程地图年级：DSH 式具体答案能过，通用答案仍要拦 ────────
+    b_g1c = plan_brief.build_brief("高一寒假学习规划", CHILD)
+    dsh_like = chr(10).join([
+        "## 高一这个寒假怎么排",
+        "",
+        "高一上学期的函数与集合是底子，寒假先补必修一的三角函数与一元二次函数。",
+        "语文抓必修上册的古诗词诵读和文言实词，英语过必修第一册的词汇与语法。",
+        "",
+        "| 周次 | 重点 | 完成量 |",
+        "| --- | --- | --- |",
+        "| 第 1 周 | 必修一函数 | 3 讲 |",
+        "| 第 2 周 | 三角函数 | 2 讲 |",
+        "| 第 3 周 | 古诗文 | 每天 15 分钟 |",
+        "| 第 4 周 | 词汇 | 每天 30 词 |",
+        "| 第 5 周 | 复盘 | 一套卷 |",
+        "",
+        "| 时段 | 任务 |",
+        "| --- | --- |",
+        "| 早读 | 古诗文默写 |",
+        "| 上午 | 数学函数 |",
+        "| 下午 | 英语词汇 |",
+        "| 晚上 | 错题 |",
+        "| 睡前 | 复盘 |",
+        "",
+        "资料缺口：本地没有高一的章节表，上面的顺序以学校本学期课本为准。",
+        "档案写的是高二，这里按高一写。",
+    ])
+    r_dsh_like = plan_check.check(dsh_like, b_g1c, [], [])
+    check("无地图年级：DSH 式具体答案能过校验（不再被旧口径判死）",
+          r_dsh_like["ok"] and r_dsh_like["metrics"]["curriculum_anchor_count"] >= 3 and
+          r_dsh_like["metrics"]["target_grade_mismatch"] == 0,
+          json.dumps(r_dsh_like["failed"], ensure_ascii=False))
+    r_neg = plan_check.check(dsh_like + chr(10) + "当日复盘：写清楚，不出现“多做题”这类空话。",
+                             b_g1c, [], [])
+    check("黑名单：引号里的自我约束不算通用建议",
+          r_neg["ok"] and r_neg["metrics"]["generic_blacklist_count"] == 0,
+          json.dumps(r_neg["failed"], ensure_ascii=False))
+    # 提示词与校验共用同一份学段主线：没有地图时把主线写进提示词，别让模型自由发挥
+    msgs_h1 = build_messages("高一寒假学习规划", {"id": "learning"}, CHILD, {}, [], {},
+                             "answer", {}, {}, mode="detail_plan", brief=b_g1c, curriculum=[])
+    sys_h1 = msgs_h1[0]["content"]
+    check("无地图年级：提示词带上同年级主线（与校验同源）",
+          "同年级通用主线" in sys_h1 and "集合与常用逻辑用语" in sys_h1 and
+          "必修第一册" in sys_h1, sys_h1[:200])
+
+    generic_g1 = "高一寒假要抓函数、阅读、词汇三件事。资料缺口：本地没有课程地图，以学校本学期课本为准。"
+    r_gen = plan_check.check(generic_g1, b_g1c, [], [])
+    check("无地图年级：通用答案仍然被拦（锚点/表/年级次数）", not r_gen["ok"],
+          json.dumps(r_gen["failed"], ensure_ascii=False)[:200])
 
     # ── 流水线开关 ────────────────────────────────────────────
     cfg = {"intent": {"deep_plan": {"max_tokens": 1200, "timeout": 30,
@@ -198,6 +276,15 @@ def main():
         check("流水线：check.enabled=true、max_retry=0 失败走缺口版",
               r_gap["gap"] is True and r_gap["engine"] == "gap" and
               "目前能确定" in r_gap["text"])
+        # 本地没有课程地图的年级：模型给通用答案时必须由适配器接住，而不是掉进缺口版。
+        b_g1 = plan_brief.build_brief("高一寒假学习规划", CHILD)
+        e_g1 = curriculum.for_brief(b_g1)
+        r_ad = plan_pipeline.generate(cfg, "t-ad", [{"role": "user", "content": "x"}],
+                                      b_g1, [], e_g1)
+        check("流水线：高一无课程地图时由适配器接住（周表+日表+课本主线）",
+              r_ad["ok"] is True and r_ad["engine"] == "adapter" and
+              "| 周次" in r_ad["text"] and "| 时段" in r_ad["text"],
+              json.dumps(r_ad["result"]["failed"], ensure_ascii=False)[:300])
     finally:
         plan_pipeline._local = orig_local
 

@@ -298,7 +298,25 @@ B 组纯规则序（漏检 7 比现状还差）。挑证开启后 admission/care
 （`prefer_target_grade`：对症→通用→错年级，只排序不丢，`DP-05`）→ 按 `web_max_results` 截断。
 每条 web 证据带 `web_kind`（安排/教材），提示词挂「本篇属安排类」标签，任务指令按标签分工并把
 「不挪用别的年级、不用换个年级也成立的通用框架凑字数」写成硬约束。`intent.deep_plan.enabled=false`
-整链下线；`answerable=no` 自动联网兜底与 DEEP 问诊不受影响。验收 `qc_deep_plan_check.py`（66 断言）。
+整链下线；`answerable=no` 自动联网兜底与 DEEP 问诊不受影响。验收 `qc_deep_plan_check.py`（83 断言）。
+
+**详细版的针对性（ADR-0054 + ADR-0055）**：年级写进检索词只解决「问的是哪个年级」，不解决
+「答的是不是这个年级的内容」。0054 修学段边界（三到六岁不判成三年级、老二、五年级不丢年级、
+初一初二、七八年级、小学三年级）、0055 换骨架：`core/plan_brief.py` 把原话拆成 PlanBrief
+（年级/学科/主题/知识点/题型/场景/教材版本）→ `core/curriculum.py` 查本地课程地图
+（`data/curriculum/high2.json`，高二语数英，章节+知识点+来源）→ `core/plan_queries.py` 分级检索
+（年级规划/教材章节/知识点/解法/衔接，每条一个意图，`DP-09`）→ `plugins/learning/prompt_detail_plan.md`
+专用骨架（规划类周表+日表，问题类问题链+一个例题，不再走 `plugins/learning/prompt.md` 的通用四段）→
+`core/plan_check.py` 验收（年级锚点≥2、章节/知识点≥3、表/问题链、引用或缺口、通用黑名单、结尾完整），
+不过带失败项重写一次，仍不过由 `gap_action` 出确定性「本周行动表」，绝不用通用答案凑。本地没有课程地图的
+年级（高一/高三/初三/小学）由学段节点表+学科主线兜底，并写明「资料缺口」。`intent.deep_plan.specificity`
+控制验收与专用骨架；`dsh.enabled` 打开后详细版由 DSH headless 生成，校验不过先让 DSH 按失败项重写、
+再由本地模型兜底，全不过才出确定性行动表。DSH 复用 `llm.api_key`（`dsh.key_from_config`）注入
+`GAOKE_API_KEY`+`DEEPSEEK_API_KEY`，profile 见 `~/.dsh/profiles/headless/cordis.patch.yml`。
+验收 `qc_detail_plan_check.py`（44 条）与 `qc_detail_plan_golden.py`（20 题真实链路：2026-12-07 18:06 全 20 题过
+针对性校验，plan_check_rate 1.0、年级锚点 0.95、教材锚点 0.95、引用 0.85、通用黑名单 0、中位 21.6s、p95 43.5s；小学/初三/高一
+等没有本地课程地图的年级改由提示词注入同年级主线，DSH 版不会被误判成通用答案）。模型接口一律直连
+（`core/llm.py` 的 `_opener()` 关掉系统代理），否则会误判「模型不可用」而整条链路降级。
 
 **制度语汇抢占（2026-11-16，仅 `routing.mode="rule"` 口径）**：问句里出现 `POLICY_WORDS`（选科/高考/赋分/必选/科目要求…，与时效闸门同一张表，见 `layers/rag.py`）时，先于普通词根最长匹配直接归升学政策官。否则「体育类目标专业必选哪些科目」会被「体育」2 字抢给特长发展专家——而特长/学科规划库是蓝皮书拆分版教研语料，没有官方溯源，角标链接和末尾清单全会落空（表现为「追问之后角标和链接就没了」，实际是路由错库）。
 
