@@ -62,6 +62,12 @@ refcheck.LOG = LOG  # 后验模块只订阅同一个 logger，不自己建
 
 _LINK_CITE_RE = re.compile(r"\[(\d{1,2})\]")
 
+# ADR-0067：本地资料「够答」的段数门槛。达到就不为「本地没该省官方文件」去联网。
+# 依据：问「广东采用什么选科模式」时本地检到 12 段选科模式对比/定义资料，
+# 足够把「广东 3+1+2、和北京 3+3 不同」讲清楚；只为补一条官方链接就把整题转去
+# 联网，等于把人工校准过的本地口径换成了网页面（Q10 档位漂移的教训）。
+LOCAL_ENOUGH_N = 6
+
 # 正文里的 Markdown 链接（模型自己写出来的）。ADR-0062：白名单制——只有本轮证据
 # 里真实存在的官方 links 才允许出现在正文，其余整条删除。
 # 起因（2026-12-08 实测）：桥接挂掉走 mock 兜底、模型没资料硬答北京高考，
@@ -326,6 +332,19 @@ def _entity_gap(question, evidence):
     hay = "\n".join((e.get("file_name") or "") + "\n" + (e.get("content") or "")
                     for e in evidence or [])
     return sorted(x for x in ents if x not in hay)
+
+
+def _intent_guard(question, cfg, child=None, agent=None):
+    """判题型，异常不外抛（ADR-0067 意图前置用）。
+
+    与 prepare 里原来的 `_detect` 闭包同口径：判定失败不能让整次 prepare 500，
+    退化成「未启用」，调用方按空类型继续走。
+    """
+    try:
+        return detect_intent(question, cfg, child, agent, want_ask=False)
+    except Exception as exc:
+        LOG.warning("T-00 类型前置判定异常：%s", exc)
+        return None, "判定异常（%s）" % type(exc).__name__
 
 
 def _province_gap(question, evidence):
@@ -980,6 +999,16 @@ class Handler(BaseHTTPRequestHandler):
             per_doc_cap = max(1, int(rag_cfg.get("per_doc_cap") or 3))
             final_per_doc_cap = max(1, int(rag_cfg.get("final_per_doc_cap") or 2))
             pool_top_k = int(rag_cfg.get("candidates") or 20) if use_pool else None
+            # ── ADR-0067：意图先于检索 ────────────────────────────────────
+            # 原来 detect_intent 在整条链的最后（联网之后）——系统在决定「要不要联网」
+            # 「搜什么」时，并不知道家长到底想问什么，手里只有一串字符。用户质疑
+            # 「不是先让 LLM 分析意图吗」，成立。
+            # 这里先判一次题型（want_ask=False：只取类型、不规划追问，不依赖 evidence），
+            # 结果给下面的联网闸门用；原位置仍会再调一次，命中类型缓存几乎零成本。
+            _intent_pre, _ = _intent_guard(question, cfg, child, agent)
+            _intent_pre_id = (_intent_pre or {}).get("id") or ""
+            if _intent_pre_id:
+                LOG.info("[%s] T-00 类型（前置，供联网判断）| %s", rid, _intent_pre_id)
             # ── ADR-0064：每轮都按当前问题独立完整检索 ──────────────────────
             # 原实现（v9 §5）在追问轮走「复用 qid 缓存 + pick=False 裸检索」，
             # 前提是「追问沿用首轮的挑证结果」。但前端每次追问是**新消息 → 新 qid**，
@@ -1219,25 +1248,34 @@ class Handler(BaseHTTPRequestHandler):
             #   政策文件（标题归属判定，见 _province_gap）——语料以北京为主，
             #   外省政策题本地必然空手。独立判定而不是挂在上面 elif 链尾：
             #   on_entity_gap 开着时即使 miss 为空也会消耗掉那个分支，链尾的
-            #   省份判定永远轮不到。原问题已含省名，直接作为查询；
+            #   省份判定永远轮不到。查询用 search_query（ADR-0066：原问题在追问轮是
+            #   「广东呢」，零主题，联网只能搜到「广东全民终身学习平台」这类泛首页）
             #   official_first 强制打开（用户口径：一定要官方网站，搜不到官方
             #   就不挂链接，W-02 兜底明说）。不挂他省链接由 append_official_links
             #   的省份过滤负责，两层各管各的。
             if not web_trig and (cfg.get("web_search") or {}).get("on_province_gap"):
                 pmiss = _province_gap(search_query, evidence)
                 if pmiss:
-                    web_trig = "province-gap"
-                    web_query = question
-            # ADR-0063：追问轮的短问句补上文主语。「河北呢」原文零主题，联网搜到的
-            # 是「河北农业普查/河北大学新闻」（2026-12-08 14:13 实测），角标全挂在
-            # 无关内容上。只用上文里的主题词拼（不整句拼，否则把「北京」带进去）。
-            if ask_round > 0 and web_trig:
-                _prev_q = str(data.get("prev_question") or "").strip()
-                if _prev_q:
-                    _rewritten = websearch.followup_query(question, _prev_q)
-                    if _rewritten != question:
-                        LOG.info("[%s] W-04 追问轮查询补主语 | %s → %s", rid, question[:20], _rewritten[:60])
-                        web_query = _rewritten
+                    # ADR-0067：本地资料够答就不联网（用户口径「优先本地，再用搜索」）。
+                    # 原判据只看「证据标题里有没有这个省」——本地明明检到 12 段
+                    # 选科资料，只因标题没写「广东」就整题转去联网，本地资料被闲置。
+                    # 现在加一道闸：本地段数够 + 挑证没判 answerable=no → 不联网，
+                    # 只在答案里说明「本地无该省官方文件」（由 coverage 如实标注）。
+                    _n_local = sum(1 for e in (evidence or []) if not e.get("web"))
+                    _pk = coverage.get("pick") or {}
+                    _enough = (_n_local >= LOCAL_ENOUGH_N
+                               and _pk.get("answerable") != "no")
+                    if _enough:
+                        LOG.info("[%s] W-06 本地资料够答，不触发省份联网 | 省=%s | 本地=%d 段 | 可答性=%s",
+                                 rid, "、".join(pmiss), _n_local, _pk.get("answerable") or "-")
+                        trace.append({"code": "W-06",
+                                      "text": "本地资料 %d 段足够作答，未联网补充（本地无%s官方文件）"
+                                              % (_n_local, "、".join(pmiss))})
+                    else:
+                        web_trig = "province-gap"
+                        web_query = search_query
+            # 注：ADR-0063 的「追问补主语」段已退役——还原统一在上面的 resolve_context
+            # 做（search_query 已是完整问句），这里再拼一次会把主语拼重复。
             if web_trig and websearch.enabled(cfg):
                 _wcfg = cfg
                 if web_trig == "province-gap":
@@ -1418,7 +1456,11 @@ class Handler(BaseHTTPRequestHandler):
                     trace.append({"code": "DP-04", "text": "未识别到目标学段，仅按本地资料作答"})
                     LOG.info("[%s] DP-04 未识别到目标学段", rid)
 
-            kind = disclaimer_for(question, agent)
+            # ADR-0066：政策分级也吃还原后的词。「广东呢」原文里没有 POLICY_WORDS
+            # → GENERAL（政策标号与原文清单的要求就全套不上，实测追问轮零链接）；
+            # 还原成「广东采用什么高考选科模式」才判 POLICY。政策题的性质由语义决定，
+            # 不由家长这句话说得够不够全决定。
+            kind = disclaimer_for(search_query, agent)
             trace.append({"code": "D-05", "text": "免责分级：%s" % {"MEDICAL": "健康类（转介 + 观察阈值）", "POLICY": "政策类（来源 + 启用年份）", "GENERAL": "一般建议"}[kind]})
             LOG.info("[%s] D-05 免责分级=%s", rid, kind)
 

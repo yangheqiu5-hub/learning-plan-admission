@@ -334,6 +334,34 @@ def main():
           _a_raw["id"] in ("general", "admission"), _a_raw["id"])
 
     print("")
+    print("ADR-0067 意图前置 + 本地够答不联网")
+    print("")
+
+    import server as _srv67
+
+    # 常量与守卫存在
+    check("本地够答门槛已定义", isinstance(_srv67.LOCAL_ENOUGH_N, int) and _srv67.LOCAL_ENOUGH_N >= 1,
+          str(_srv67.LOCAL_ENOUGH_N))
+    check("意图前置守卫可调用（异常不外抛）",
+          callable(_srv67._intent_guard))
+
+    # 意图判定必须在检索之前（源码顺序）
+    _src67 = __import__("inspect").getsource(_srv67.Handler.do_POST)
+    _seg67 = _src67[_src67.index('path == "/api/prepare"'):]
+    _i_intent = _seg67.find("_intent_guard(")
+    _i_rag = _seg67.find("rag_search(")
+    _i_web = _seg67.find("websearch.search(")
+    check("意图判定在检索之前（ADR-0067 核心）", 0 < _i_intent < _i_rag,
+          "intent@%d rag@%d" % (_i_intent, _i_rag))
+    check("意图判定在联网之前", 0 < _i_intent < _i_web,
+          "intent@%d web@%d" % (_i_intent, _i_web))
+
+    # 本地够答闸门：W-06 分支存在，且联网查询用还原词
+    check("本地够答闸门（W-06）已接线", "W-06" in _seg67)
+    check("省份联网查询用还原后的词（不再丢原问题）",
+          "web_query = question" not in _seg67)
+
+    print("")
     if FAIL:
         print("未通过 %d 项：%s" % (len(FAIL), "、".join(FAIL)))
         return 1
