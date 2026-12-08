@@ -1,0 +1,402 @@
+{
+  "version": "2026-12-07",
+  "grade": "高二",
+  "note": "第一版只覆盖高二语数英；每章必须有 source，运行时只读本地。",
+  "subjects": {
+    "数学": {
+      "edition": "人教A版",
+      "books": [
+        {
+          "book": "选择性必修第一册",
+          "source": "http://www.dzkbw.com/books/rjb/shuxue/gzaxzxbx1/",
+          "chapters": [
+            {
+              "chapter": "第一章 空间向量与立体几何",
+              "knowledge_points": [
+                "空间向量及其线性运算",
+                "空间向量的数量积",
+                "空间向量基本定理",
+                "空间直角坐标系",
+                "用空间向量研究直线、平面的位置关系",
+                "用空间向量研究距离、夹角问题"
+              ]
+            },
+            {
+              "chapter": "第二章 直线和圆的方程",
+              "knowledge_points": [
+                "倾斜角与斜率",
+                "直线方程的五种形式",
+                "两条直线的位置关系",
+                "点到直线的距离",
+                "圆的标准方程与一般方程",
+                "直线与圆、圆与圆的位置关系"
+              ]
+            },
+            {
+              "chapter": "第三章 圆锥曲线的方程",
+              "knowledge_points": [
+                "椭圆及其标准方程",
+                "椭圆的简单几何性质",
+                "双曲线及其标准方程",
+                "双曲线的渐近线",
+                "抛物线及其标准方程",
+                "直线与圆锥曲线的位置关系",
+                "弦长与中点弦"
+              ]
+            }
+          ]
+        },
+        {
+          "book": "选择性必修第二册",
+          "source": "http://www.dzkbw.com/books/rjb/shuxue/gzaxzxbx2/",
+          "chapters": [
+            {
+              "chapter": "第四章 数列",
+              "knowledge_points": [
+                "数列的概念",
+                "等差数列",
+                "等差数列的前n项和",
+                "等比数列",
+                "等比数列的前n项和",
+                "数学归纳法"
+              ]
+            },
+            {
+              "chapter": "第五章 一元函数的导数及其应用",
+              "knowledge_points": [
+                "变化率问题",
+                "导数的概念及其几何意义",
+                "基本初等函数的导数",
+                "导数的四则运算法则",
+                "简单复合函数的导数",
+                "函数的单调性",
+                "函数的极值与最大（小）值",
+                "含参讨论",
+                "零点问题"
+              ]
+            }
+          ]
+        },
+        {
+          "book": "选择性必修第三册",
+          "source": "http://www.dzkbw.com/books/rjb/shuxue/gzaxzxbx3/",
+          "optional": true,
+          "term": "高二下～高三",
+          "chapters": [
+            {
+              "chapter": "第六章 计数原理",
+              "knowledge_points": [
+                "分类加法计数原理",
+                "分步乘法计数原理",
+                "排列与组合",
+                "二项式定理",
+                "二项式系数的性质"
+              ]
+            },
+            {
+              "chapter": "第七章 随机变量及其分布",
+              "knowledge_points": [
+                "条件概率",
+                "全概率公式",
+                "离散型随机变量及其分布列",
+                "均值与方差",
+                "二项分布",
+                "超几何分布",
+                "正态分布"
+              ]
+            },
+            {
+              "chapter": "第八章 成对数据的统计分析",
+              "knowledge_points": [
+                "变量的相关关系",
+                "样本相关系数",
+                "一元线性回归模型",
+                "列联表与独立性检验"
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "语文": {
+      "edition": "部编版",
+      "books": [
+        {
+          "book": "选择性必修上册",
+          "source": "https://www.51jiaoxi.com/yw/tb_b3000391/?tag_id=42",
+          "chapters": [
+            {
+              "chapter": "第一单元 中国革命传统作品研习",
+              "knowledge_points": [
+                "《中国人民站起来了》",
+                "《长征胜利万岁》",
+                "《大战中的插曲》",
+                "《别了，“不列颠尼亚”》",
+                "《县委书记的榜样——焦裕禄》"
+              ]
+            },
+            {
+              "chapter": "第二单元 中华传统文化经典研习",
+              "knowledge_points": [
+                "《〈论语〉十二章》",
+                "《大学之道》",
+                "《人皆有不忍人之心》",
+                "《〈老子〉四章》",
+                "《五石之瓠》",
+                "《兼爱》",
+                "之、其、而、以、于等虚词",
+                "词类活用",
+                "特殊句式"
+              ]
+            },
+            {
+              "chapter": "第三单元 外国作家作品研习",
+              "knowledge_points": [
+                "《大卫·科波菲尔（节选）》",
+                "《复活（节选）》",
+                "《老人与海（节选）》",
+                "《百年孤独（节选）》"
+              ]
+            },
+            {
+              "chapter": "第四单元 逻辑的力量",
+              "knowledge_points": [
+                "概念与判断",
+                "推理与论证",
+                "逻辑谬误"
+              ]
+            },
+            {
+              "chapter": "古诗词诵读",
+              "knowledge_points": [
+                "《无衣》",
+                "《春江花月夜》",
+                "《将进酒》",
+                "《江城子·乙卯正月二十日夜记梦》"
+              ]
+            }
+          ]
+        },
+        {
+          "book": "选择性必修中册",
+          "source": "https://51jiaoxue.cn/post/9188.html",
+          "chapters": [
+            {
+              "chapter": "第一单元 理论与经验",
+              "knowledge_points": [
+                "《社会历史的决定性基础》",
+                "《改造我们的学习》",
+                "《人的正确思想是从哪里来的？》",
+                "《实践是检验真理的唯一标准》",
+                "《修辞立其诚》",
+                "《怜悯是人的天性》",
+                "《人应当坚持正义》"
+              ]
+            },
+            {
+              "chapter": "第二单元 中国革命传统作品研习",
+              "knowledge_points": [
+                "《记念刘和珍君》",
+                "《为了忘却的记念》",
+                "《包身工》",
+                "《荷花淀》",
+                "《小二黑结婚（节选）》",
+                "《党费》"
+              ]
+            },
+            {
+              "chapter": "第三单元 中华传统文化经典研习",
+              "knowledge_points": [
+                "《屈原列传》",
+                "《苏武传》",
+                "《过秦论》",
+                "《五代史伶官传序》",
+                "之、其、而、以、于等虚词",
+                "古今异义",
+                "词类活用",
+                "特殊句式",
+                "文言翻译"
+              ]
+            },
+            {
+              "chapter": "第四单元 外国戏剧",
+              "knowledge_points": [
+                "《玩偶之家（节选）》",
+                "《迷娘（之一）》",
+                "《致大海》",
+                "《自己之歌（节选）》",
+                "《树和天空》"
+              ]
+            },
+            {
+              "chapter": "古诗词诵读",
+              "knowledge_points": [
+                "《燕歌行并序》",
+                "《李凭箜篌引》",
+                "《锦瑟》",
+                "《书愤》"
+              ]
+            }
+          ]
+        },
+        {
+          "book": "选择性必修下册",
+          "source": "https://51jiaoxue.cn/post/9187.html",
+          "chapters": [
+            {
+              "chapter": "第一单元 中华优秀传统文化经典研习",
+              "knowledge_points": [
+                "《氓》",
+                "《离骚（节选）》",
+                "《孔雀东南飞并序》",
+                "《蜀道难》",
+                "《蜀相》",
+                "《望海潮》",
+                "《扬州慢》"
+              ]
+            },
+            {
+              "chapter": "第二单元 中国现当代文学",
+              "knowledge_points": [
+                "《阿Q正传（节选）》",
+                "《边城（节选）》",
+                "《大堰河——我的保姆》",
+                "《再别康桥》",
+                "《风景谈》",
+                "《秦腔》",
+                "《茶馆（节选）》"
+              ]
+            },
+            {
+              "chapter": "第三单元 古代散文",
+              "knowledge_points": [
+                "《陈情表》",
+                "《项脊轩志》",
+                "《兰亭集序》",
+                "《归去来兮辞并序》",
+                "《种树郭橐驼传》",
+                "《石钟山记》",
+                "之、其、而、以、于等虚词",
+                "文言翻译"
+              ]
+            },
+            {
+              "chapter": "第四单元 科学文化",
+              "knowledge_points": [
+                "《自然选择的证明》",
+                "《宇宙的边疆》",
+                "《天文学上的旷世之争》"
+              ]
+            },
+            {
+              "chapter": "古诗词诵读",
+              "knowledge_points": [
+                "《拟行路难（其四）》",
+                "《客至》",
+                "《登快阁》",
+                "《临安春雨初霁》"
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "英语": {
+      "edition": "人教版",
+      "books": [
+        {
+          "book": "选择性必修第一册",
+          "source": "http://www.dzkbw.com/books/rjb/yingyu/",
+          "chapters": [
+            {
+              "chapter": "Unit 1 People of Achievement",
+              "knowledge_points": [
+                "人物介绍",
+                "定语从句",
+                "achievement"
+              ]
+            },
+            {
+              "chapter": "Unit 2 Looking into the Future",
+              "knowledge_points": [
+                "未来预测",
+                "将来时态",
+                "科技话题"
+              ]
+            },
+            {
+              "chapter": "Unit 3 Fascinating Parks",
+              "knowledge_points": [
+                "地点描写",
+                "非谓语动词",
+                "旅游话题"
+              ]
+            },
+            {
+              "chapter": "Unit 4 Body Language",
+              "knowledge_points": [
+                "身势语",
+                "动词-ing形式",
+                "跨文化交际"
+              ]
+            },
+            {
+              "chapter": "Unit 5 Working the Land",
+              "knowledge_points": [
+                "农业",
+                "主语从句",
+                "人物传记"
+              ]
+            }
+          ]
+        },
+        {
+          "book": "选择性必修第二册",
+          "source": "http://www.dzkbw.com/books/rjb/yingyu/",
+          "chapters": [
+            {
+              "chapter": "Unit 1 Science and Scientists",
+              "knowledge_points": [
+                "科学家",
+                "表语从句",
+                "科学研究"
+              ]
+            },
+            {
+              "chapter": "Unit 2 Bridging Cultures",
+              "knowledge_points": [
+                "跨文化交流",
+                "宾语从句",
+                "留学"
+              ]
+            },
+            {
+              "chapter": "Unit 3 Food and Culture",
+              "knowledge_points": [
+                "饮食文化",
+                "被动语态",
+                "说明文"
+              ]
+            },
+            {
+              "chapter": "Unit 4 Journey Across a Vast Land",
+              "knowledge_points": [
+                "旅行",
+                "过去分词",
+                "游记"
+              ]
+            },
+            {
+              "chapter": "Unit 5 First Aid",
+              "knowledge_points": [
+                "急救",
+                "情态动词",
+                "说明文"
+              ]
+            }
+          ]
+        }
+      ]
+    }
+  }
+}

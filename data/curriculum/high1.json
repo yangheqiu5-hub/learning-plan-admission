@@ -1,0 +1,92 @@
+{
+  "version": "2026-12-08",
+  "grade": "高一",
+  "note": "按人教版通用大纲编制（部编版语文/人教A版数学/人教版英语）。高一覆盖必修第一、二册（数学）、必修上下册（语文）、必修一、二册（英语）。source 为版本口径，非逐册目录页（ADR-0058）。",
+  "subjects": {
+    "语文": {
+      "edition": "部编版",
+      "books": [
+        {
+          "book": "必修上册",
+          "source": "人教版通用大纲（部编版语文·必修上册）",
+          "chapters": [
+            {"chapter": "第一单元（青春吟唱）", "knowledge_points": ["《沁园春·长沙》背诵", "诗歌意象与青春情怀", "学写新诗"]},
+            {"chapter": "第二单元（劳动光荣）", "knowledge_points": ["《喜看稻菽千重浪》《心有一团火》", "新闻通讯的人物通讯写法", "写人要凸显个性"]},
+            {"chapter": "第三单元（生命的诗意·古诗词）", "knowledge_points": ["《短歌行》《归园田居》《梦游天姥吟留别》《登高》《念奴娇·赤壁怀古》背诵", "鉴赏古诗的意象意境", "文学短评写作"]},
+            {"chapter": "第四单元（家乡文化生活）", "knowledge_points": ["记录家乡的人和物", "家乡文化生活现状调查", "参与家乡文化建设"]},
+            {"chapter": "第五单元（整本书阅读）", "knowledge_points": ["《乡土中国》学术著作阅读方法", "概念界定与章节梳理"]},
+            {"chapter": "第六单元（学习之道）", "knowledge_points": ["《劝学》《师说》文言背诵", "议论文的论证思路", "议论要有理有据"]},
+            {"chapter": "第七单元（自然情怀）", "knowledge_points": ["《故都的秋》《荷塘月色》《我与地坛》", "情景交融的手法", "散文的情与景", "古诗《静女》《涉江采芙蓉》《虞美人》背诵"]}
+          ]
+        },
+        {
+          "book": "必修下册",
+          "source": "人教版通用大纲（部编版语文·必修下册）",
+          "chapters": [
+            {"chapter": "第一单元（中华文明之光·文言）", "knowledge_points": ["《子路曾皙冉有公西华侍坐》《齐桓晋文之事》", "《庖丁解牛》", "文言实词与句式积累"]},
+            {"chapter": "第二单元（戏剧）", "knowledge_points": ["《窦娥冤》《雷雨》《哈姆莱特》", "戏剧冲突与台词", "排演课本剧"]},
+            {"chapter": "第三单元（实用性阅读）", "knowledge_points": ["《中国建筑的特征》《说木叶》", "科普文的说明方法", "如何清晰地说明事理"]},
+            {"chapter": "第五单元（探索与创新）", "knowledge_points": ["《青蒿素：人类征服疾病的一小步》", "文章的修改与润色", "《答司马谏议书》"]},
+            {"chapter": "第六单元（小说）", "knowledge_points": ["《祝福》《林教头风雪山神庙》《促织》", "小说人物与情节环境", "叙事的节奏与视角"]},
+            {"chapter": "第七、八单元（散文与责任担当）", "knowledge_points": ["《在马克思墓前的讲话》", "《谏太宗十思疏》《阿房宫赋》背诵", "论证的针对性"]}
+          ]
+        }
+      ]
+    },
+    "数学": {
+      "edition": "人教A版",
+      "books": [
+        {
+          "book": "必修第一册",
+          "source": "人教版通用大纲（人教A版数学·必修第一册）",
+          "chapters": [
+            {"chapter": "第一章 集合与常用逻辑用语", "knowledge_points": ["集合的概念与表示", "集合间的基本关系与运算", "充分条件与必要条件", "全称量词与存在量词"]},
+            {"chapter": "第二章 一元二次函数、方程和不等式", "knowledge_points": ["不等式的性质", "基本不等式及最值应用", "一元二次不等式的解法", "二次函数图象与三个二次的关系"]},
+            {"chapter": "第三章 函数的概念与性质", "knowledge_points": ["函数的概念与表示", "单调性与奇偶性", "幂函数", "函数的应用（零点）"]},
+            {"chapter": "第四章 指数函数与对数函数", "knowledge_points": ["指数与指数幂运算", "指数函数图象与性质", "对数与对数运算", "对数函数图象与性质", "函数零点与二分法"]},
+            {"chapter": "第五章 三角函数", "knowledge_points": ["任意角与弧度制", "三角函数的定义", "诱导公式", "正弦函数余弦函数图象性质", "y=Asin(ωx+φ) 图象变换"]}
+          ]
+        },
+        {
+          "book": "必修第二册",
+          "source": "人教版通用大纲（人教A版数学·必修第二册）",
+          "chapters": [
+            {"chapter": "第六章 平面向量及其应用", "knowledge_points": ["向量的概念与线性运算", "向量数量积", "解三角形（正弦定理余弦定理）", "向量在几何中的应用"]},
+            {"chapter": "第七章 复数", "knowledge_points": ["复数的概念", "复数的四则运算", "复数的几何意义与三角表示"]},
+            {"chapter": "第八章 立体几何初步", "knowledge_points": ["基本图形与基本事实", "直观图与三视图", "表面积与体积", "空间点线面的位置关系"]},
+            {"chapter": "第九章 统计", "knowledge_points": ["简单随机抽样", "分层抽样", "频率分布直方图", "百分位数"]},
+            {"chapter": "第十章 概率", "knowledge_points": ["有限样本空间与事件", "古典概型", "事件的独立性与条件概率初步"]}
+          ]
+        }
+      ]
+    },
+    "英语": {
+      "edition": "人教版",
+      "books": [
+        {
+          "book": "必修第一册",
+          "source": "人教版通用大纲（人教版英语·必修第一册）",
+          "chapters": [
+            {"chapter": "Welcome Unit", "knowledge_points": ["自我介绍与人缘话题", "新学期词汇与表达"]},
+            {"chapter": "Unit 1 Teenage Life", "knowledge_points": ["prefer/would like 表达", "青少年活动词汇", "建议信写作"]},
+            {"chapter": "Unit 2 Travelling Around", "knowledge_points": ["将来时计划表达", "旅行准备词汇", "现在进行时表将来"]},
+            {"chapter": "Unit 3 Sports and Fitness", "knowledge_points": ["体育精神词汇", "一般过去时叙事", "健康生活方式表达"]},
+            {"chapter": "Unit 4 Natural Disasters", "knowledge_points": ["灾害词汇", "定语从句初步 that/which", "新闻报道结构"]},
+            {"chapter": "Unit 5 Languages Around the World", "knowledge_points": ["语言学习话题", "名词性从句初步", "汉字文化表达"]}
+          ]
+        },
+        {
+          "book": "必修第二册",
+          "source": "人教版通用大纲（人教版英语·必修第二册）",
+          "chapters": [
+            {"chapter": "Unit 1 Cultural Heritage", "knowledge_points": ["文化遗产词汇", "被动语态复习", "保护文化遗产表达"]},
+            {"chapter": "Unit 2 Wildlife Protection", "knowledge_points": ["野生动物词汇", "现在进行时的被动语态", "建议报告写作"]},
+            {"chapter": "Unit 3 The Internet", "knowledge_points": ["网络科技词汇", "现在完成时的被动语态", "网络利弊讨论"]},
+            {"chapter": "Unit 4 History and Traditions", "knowledge_points": ["过去分词做定语状语", "历史文化词汇", "介绍地点写作"]},
+            {"chapter": "Unit 5 Music", "knowledge_points": ["音乐类型词汇", "过去分词做宾补", "个人经历写作"]}
+          ]
+        }
+      ]
+    }
+  }
+}

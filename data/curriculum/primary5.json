@@ -1,0 +1,98 @@
+{
+  "version": "2026-12-08",
+  "grade": "五年级",
+  "note": "按人教版通用大纲编制（部编版语文/人教版数学/人教 PEP 英语）。source 为版本口径，非逐册目录页；地区版本差异以学校本学期课本为准（ADR-0058）。",
+  "subjects": {
+    "语文": {
+      "edition": "部编版",
+      "books": [
+        {
+          "book": "五年级上册",
+          "source": "人教版通用大纲（部编版语文·五年级上）",
+          "chapters": [
+            {"chapter": "第一单元（一花一鸟总关情）", "knowledge_points": ["初步了解课文借助具体事物抒发感情", "习作：我的心爱之物", "古诗三首背诵"]},
+            {"chapter": "第二单元（阅读要有一定的速度）", "knowledge_points": ["学习提高阅读速度的方法", "习作：漫画老师", "词句段运用概括"]},
+            {"chapter": "第三单元（民间故事）", "knowledge_points": ["了解课文内容创造性地复述故事", "缩写故事", "提取主要信息"]},
+            {"chapter": "第四单元（爱国情怀）", "knowledge_points": ["结合资料体会课文思想感情", "习作：二十年后的家乡", "古诗《示儿》《题临安邸》背诵"]},
+            {"chapter": "第五单元（习作单元：说明性文章）", "knowledge_points": ["阅读简单的说明性文章了解基本说明方法", "习作：介绍一种事物", "列数字作比较举例子"]},
+            {"chapter": "第六单元（舐犊之情）", "knowledge_points": ["体会作者描写的场景细节中的感情", "习作：我想对您说", "慈母情深场景描写"]},
+            {"chapter": "第七、八单元（四时景物与读书明智）", "knowledge_points": ["初步体会静态描写和动态描写", "习作：推荐一本书", "古人谈读书文言文初步"]}
+          ]
+        },
+        {
+          "book": "五年级下册",
+          "source": "人教版通用大纲（部编版语文·五年级下）",
+          "chapters": [
+            {"chapter": "第一单元（童年往事）", "knowledge_points": ["体会课文表达的思想感情", "古诗三首背诵", "习作：那一刻我长大了"]},
+            {"chapter": "第二单元（古典名著之旅）", "knowledge_points": ["初步学习阅读古典名著的方法", "习作：写读后感", "《西游记》《三国演义》节选初读"]},
+            {"chapter": "第三单元（综合性学习：遨游汉字王国）", "knowledge_points": ["汉字的起源与演变", "调查报告学写", "欣赏汉字书法"]},
+            {"chapter": "第四单元（家国情怀）", "knowledge_points": ["通过课文中动作语言神态体会人物内心", "习作：他了", "古诗《从军行》《秋夜将晓》背诵"]},
+            {"chapter": "第五单元（习作单元：把一个人的特点写具体）", "knowledge_points": ["学习描写人物的基本方法", "习作：形形色色的人", "侧面描写与正面描写"]},
+            {"chapter": "第六单元（思维的火花）", "knowledge_points": ["了解人物的思维过程", "习作：神奇的探险之旅", "文言文《自相矛盾》《杨氏之子》"]},
+            {"chapter": "第七、八单元（异域风情与风趣幽默）", "knowledge_points": ["体会景物的静态美和动态美", "习作：中国的世界文化遗产", "威尼斯的小艇动态描写"]}
+          ]
+        }
+      ]
+    },
+    "数学": {
+      "edition": "人教版",
+      "books": [
+        {
+          "book": "五年级上册",
+          "source": "人教版通用大纲（人教版数学·五年级上）",
+          "chapters": [
+            {"chapter": "小数乘法", "knowledge_points": ["小数乘整数与小数乘小数", "积的近似值", "运算定律推广到小数", "分段计费问题"]},
+            {"chapter": "位置", "knowledge_points": ["用数对表示位置", "数对与方格图"]},
+            {"chapter": "小数除法", "knowledge_points": ["小数除以整数", "一个数除以小数", "商的近似值与循环小数", "进一法与去尾法"]},
+            {"chapter": "可能性", "knowledge_points": ["事件发生的确定性与可能性", "可能性的大小"]},
+            {"chapter": "简易方程", "knowledge_points": ["用字母表示数", "方程的意义", "解方程（等式性质）", "实际问题与方程"]},
+            {"chapter": "多边形的面积", "knowledge_points": ["平行四边形面积", "三角形面积", "梯形面积", "组合图形面积"]},
+            {"chapter": "数学广角（植树问题）", "knowledge_points": ["两端都栽与一端栽", "封闭图形植树", "间隔数与棵数关系"]}
+          ]
+        },
+        {
+          "book": "五年级下册",
+          "source": "人教版通用大纲（人教版数学·五年级下）",
+          "chapters": [
+            {"chapter": "观察物体（三）", "knowledge_points": ["根据方向距离确定位置", "根据平面图描述路线"]},
+            {"chapter": "因数与倍数", "knowledge_points": ["因数与倍数的意义", "2、5、3 的倍数特征", "质数与合数", "奇数与偶数"]},
+            {"chapter": "长方体和正方体", "knowledge_points": ["长方体正方体的认识", "表面积计算", "体积与容积", "体积单位换算", "不规则物体体积"]},
+            {"chapter": "分数的意义和性质", "knowledge_points": ["分数的意义与分数单位", "真分数假分数与带分数", "分数的基本性质与约分", "通分与分数大小比较", "分数与小数互化"]},
+            {"chapter": "图形的运动（三）", "knowledge_points": ["旋转的特征与性质", "图形旋转的画法"]},
+            {"chapter": "分数的加法和减法", "knowledge_points": ["同分母分数加减", "异分母分数加减", "分数加减混合运算"]},
+            {"chapter": "折线统计图", "knowledge_points": ["单式折线统计图", "复式折线统计图", "数据变化趋势分析"]}
+          ]
+        }
+      ]
+    },
+    "英语": {
+      "edition": "人教版 PEP（三年级起点）",
+      "books": [
+        {
+          "book": "五年级上册",
+          "source": "人教版通用大纲（人教 PEP 英语·五年级上）",
+          "chapters": [
+            {"chapter": "Unit 1 What's he like", "knowledge_points": ["性格形容词 strict/kind", "Who's your 句型问答"]},
+            {"chapter": "Unit 2 My week", "knowledge_points": ["星期词汇与课程词汇", "What do you have on Mondays"]},
+            {"chapter": "Unit 3 What would you like", "knowledge_points": ["食物饮品词汇", "would like 点餐表达"]},
+            {"chapter": "Unit 4 What can you do", "knowledge_points": ["文娱活动词汇", "情态动词 can 表能力"]},
+            {"chapter": "Unit 5 There is a big bed", "knowledge_points": ["房间物品词汇", "There be 句型"]},
+            {"chapter": "Unit 6 In a nature park", "knowledge_points": ["自然景观词汇", "Is there a river 疑问句", "方位介词复习"]}
+          ]
+        },
+        {
+          "book": "五年级下册",
+          "source": "人教版通用大纲（人教 PEP 英语·五年级下）",
+          "chapters": [
+            {"chapter": "Unit 1 My day", "knowledge_points": ["日常作息动词短语", "When do you 问答"]},
+            {"chapter": "Unit 2 My favourite season", "knowledge_points": ["四季活动词汇", "Which season do you like best"]},
+            {"chapter": "Unit 3 My school calendar", "knowledge_points": ["月份词汇与节日", "When is the trip 问答"]},
+            {"chapter": "Unit 4 When is the art show", "knowledge_points": ["日期表达序数词", "特殊疑问句 When"]},
+            {"chapter": "Unit 5 Whose dog is it", "knowledge_points": ["物主代词", "现在进行时初步"]},
+            {"chapter": "Unit 6 Work quietly", "knowledge_points": ["行为规范祈使句", "现在进行时问答"]}
+          ]
+        }
+      ]
+    }
+  }
+}

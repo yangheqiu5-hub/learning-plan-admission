@@ -1,0 +1,94 @@
+{
+  "version": "2026-12-08",
+  "grade": "六年级",
+  "note": "按人教版通用大纲编制（部编版语文/人教版数学/人教 PEP 英语）。source 为版本口径，非逐册目录页；地区版本差异以学校本学期课本为准（ADR-0058）。",
+  "subjects": {
+    "语文": {
+      "edition": "部编版",
+      "books": [
+        {
+          "book": "六年级上册",
+          "source": "人教版通用大纲（部编版语文·六年级上）",
+          "chapters": [
+            {"chapter": "第一单元（触摸自然）", "knowledge_points": ["阅读时能从所读的内容想开去", "习作：变形记", "古诗词三首背诵"]},
+            {"chapter": "第二单元（革命岁月）", "knowledge_points": ["了解文章是怎样点面结合写场面的", "习作：多彩的活动", "《七律·长征》背诵"]},
+            {"chapter": "第三单元（有目的地阅读）", "knowledge_points": ["根据阅读目的选用恰当的阅读方法", "习作：让生活更美好", "写倡议书"]},
+            {"chapter": "第四单元（小说天地）", "knowledge_points": ["读小说关注情节环境感受人物形象", "习作：笔尖流出的故事", "虚构故事的情节设计"]},
+            {"chapter": "第五单元（习作单元：围绕中心意思写）", "knowledge_points": ["体会文章怎样围绕中心意思写", "习作：围绕中心意思写", "详略得当的安排"]},
+            {"chapter": "第六单元（保护环境）", "knowledge_points": ["抓住关键句把握文章观点", "习作：学写倡议书", "古诗词三首背诵"]},
+            {"chapter": "第七、八单元（艺术之美与走近鲁迅）", "knowledge_points": ["借助语言文字展开想象体会艺术之美", "习作：有你真好", "文言文《伯牙鼓琴》《书戴嵩画牛》"]}
+          ]
+        },
+        {
+          "book": "六年级下册",
+          "source": "人教版通用大纲（部编版语文·六年级下）",
+          "chapters": [
+            {"chapter": "第一单元（民风民俗）", "knowledge_points": ["分清内容的主次体会作者详略安排", "习作：家乡的风俗", "古诗词三首背诵"]},
+            {"chapter": "第二单元（外国文学名著）", "knowledge_points": ["了解作品梗概把握主要内容", "习作：写作品梗概", "名著阅读方法"]},
+            {"chapter": "第三单元（习作单元：让真情自然流露）", "knowledge_points": ["选择合适的内容写出真情实感", "习作：让真情自然流露", "情感表达直接与间接"]},
+            {"chapter": "第四单元（理想信念）", "knowledge_points": ["阅读时关注神态言行的描写体会人物品质", "习作：心愿", "古诗《马诗》《石灰吟》《竹石》背诵"]},
+            {"chapter": "第五单元（科学精神）", "knowledge_points": ["用具体事例说明观点", "习作：插上科学的翅膀飞", "科幻故事想象"]},
+            {"chapter": "第六单元（难忘小学生活·综合学习）", "knowledge_points": ["制作成长纪念册", "策划毕业联欢会", "写信与赠言"]}
+          ]
+        }
+      ]
+    },
+    "数学": {
+      "edition": "人教版",
+      "books": [
+        {
+          "book": "六年级上册",
+          "source": "人教版通用大纲（人教版数学·六年级上）",
+          "chapters": [
+            {"chapter": "分数乘法", "knowledge_points": ["分数乘整数与分数乘分数", "分数乘法的意义", "解决求一个数的几分之几问题", "倒数的认识"]},
+            {"chapter": "位置与方向（二）", "knowledge_points": ["用方向和距离确定位置", "描述并绘制路线图"]},
+            {"chapter": "分数除法", "knowledge_points": ["分数除法的意义与计算", "解决已知一个数的几分之几求这个数", "比的意义与化简", "按比分配问题"]},
+            {"chapter": "比（分数除法内）", "knowledge_points": ["比与分数除法的关系", "比的基本性质", "按比分配应用"]},
+            {"chapter": "圆", "knowledge_points": ["圆的认识与画圆", "圆的周长", "圆的面积", "圆环面积"]},
+            {"chapter": "百分数（一）", "knowledge_points": ["百分数的意义与读写", "百分数分数小数互化", "求百分率问题", "求一个数比另一个数多（少）百分之几"]},
+            {"chapter": "扇形统计图", "knowledge_points": ["扇形统计图的认识与分析", "选择合适的统计图"]}
+          ]
+        },
+        {
+          "book": "六年级下册",
+          "source": "人教版通用大纲（人教版数学·六年级下）",
+          "chapters": [
+            {"chapter": "负数", "knowledge_points": ["负数的认识", "用数轴表示正负数", "正负数表示相反意义的量"]},
+            {"chapter": "百分数（二）", "knowledge_points": ["折扣问题", "成数与税率", "利率与利息计算"]},
+            {"chapter": "圆柱与圆锥", "knowledge_points": ["圆柱的表面积", "圆柱的体积", "圆锥的认识与体积", "等底等高圆柱圆锥关系"]},
+            {"chapter": "比例", "knowledge_points": ["比例的意义与基本性质", "解比例", "正比例与反比例", "比例尺与图形放大缩小"]},
+            {"chapter": "数学广角（鸽巢问题）", "knowledge_points": ["抽屉原理初步", "最不利原则"]},
+            {"chapter": "整理与复习（小升初）", "knowledge_points": ["数与代数总复习", "图形与几何总复习", "统计与概率总复习"]}
+          ]
+        }
+      ]
+    },
+    "英语": {
+      "edition": "人教版 PEP（三年级起点）",
+      "books": [
+        {
+          "book": "六年级上册",
+          "source": "人教版通用大纲（人教 PEP 英语·六年级上）",
+          "chapters": [
+            {"chapter": "Unit 1 How can I get there", "knowledge_points": ["地点词汇 museum/hospital", "问路与指路表达"]},
+            {"chapter": "Unit 2 Ways to go to school", "knowledge_points": ["交通方式词汇", "How do you come to school 问答"]},
+            {"chapter": "Unit 3 My weekend plan", "knowledge_points": ["动词将来时初步", "What are you going to do"]},
+            {"chapter": "Unit 4 I have a pen pal", "knowledge_points": ["爱好动词短语", "第三人称单数动词"]},
+            {"chapter": "Unit 5 What does he do", "knowledge_points": ["职业词汇", "What does he do 问答"]},
+            {"chapter": "Unit 6 How do you feel", "knowledge_points": ["情绪形容词", "should 建议句型"]}
+          ]
+        },
+        {
+          "book": "六年级下册",
+          "source": "人教版通用大纲（人教 PEP 英语·六年级下）",
+          "chapters": [
+            {"chapter": "Unit 1 How tall are you", "knowledge_points": ["比较级 tall/taller", "身高体重表达"]},
+            {"chapter": "Unit 2 Last weekend", "knowledge_points": ["动词过去式初步", "What did you do 问答"]},
+            {"chapter": "Unit 3 Where did you go", "knowledge_points": ["过去式问答", "假期活动描述"]},
+            {"chapter": "Unit 4 Then and now", "knowledge_points": ["过去与现在的对比表达", "一般过去时巩固", "小升初词汇归类"]}
+          ]
+        }
+      ]
+    }
+  }
+}

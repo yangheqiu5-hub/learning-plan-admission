@@ -1,0 +1,99 @@
+{
+  "version": "2026-12-08",
+  "grade": "四年级",
+  "note": "按人教版通用大纲编制（部编版语文/人教版数学/人教 PEP 英语）。source 为版本口径，非逐册目录页；地区版本差异以学校本学期课本为准（ADR-0058）。",
+  "subjects": {
+    "语文": {
+      "edition": "部编版",
+      "books": [
+        {
+          "book": "四年级上册",
+          "source": "人教版通用大纲（部编版语文·四年级上）",
+          "chapters": [
+            {"chapter": "第一单元（自然之美）", "knowledge_points": ["边读边想象画面", "古诗三首背诵", "习作：推荐一个好地方"]},
+            {"chapter": "第二单元（提问与思考）", "knowledge_points": ["阅读时尝试从不同角度提问", "习作：小小动物园", "学写批注"]},
+            {"chapter": "第三单元（观察日记）", "knowledge_points": ["进行连续观察", "写观察日记", "古诗与节气积累"]},
+            {"chapter": "第四单元（神话故事）", "knowledge_points": ["了解神话的神奇想象", "习作：我和过一天", "把握文章主要内容"]},
+            {"chapter": "第五单元（习作单元：把一件事写清楚）", "knowledge_points": ["了解作者是怎样把事情写清楚的", "习作：生活万花筒", "按顺序写清起因经过结果"]},
+            {"chapter": "第六单元（童年与成长）", "knowledge_points": ["学习用批注的方法阅读", "习作：记一次游戏", "通过人物动作语言体会心情"]},
+            {"chapter": "第七、八单元（家国情怀与历史人物）", "knowledge_points": ["关注主要人物和事件", "习作：我的心儿怦怦跳", "文言文二则初学"]}
+          ]
+        },
+        {
+          "book": "四年级下册",
+          "source": "人教版通用大纲（部编版语文·四年级下）",
+          "chapters": [
+            {"chapter": "第一单元（淳朴乡情）", "knowledge_points": ["抓住关键词句体会思想感情", "古诗三首背诵", "习作：我的乐园"]},
+            {"chapter": "第二单元（科普与技术）", "knowledge_points": ["阅读时提出问题并尝试解决", "习作：我的奇思妙想", "科普文章信息提取"]},
+            {"chapter": "第三单元（现代诗）", "knowledge_points": ["初步了解现代诗的特点", "合作编小诗集", "习作：轻叩诗歌大门"]},
+            {"chapter": "第四单元（动物朋友）", "knowledge_points": ["体会作家是如何表达对动物的感情的", "习作：我的动物朋友", "明贬实褒的写法"]},
+            {"chapter": "第五单元（习作单元：游记）", "knowledge_points": ["了解课文按一定顺序写景物", "习作：游", "按游览顺序写清景物变化"]},
+            {"chapter": "第六单元（成长故事）", "knowledge_points": ["学习怎样把握长文章的主要内容", "习作：我学会了", "列小标题概括"]},
+            {"chapter": "第七、八单元（人物品质与中外经典）", "knowledge_points": ["从人物的语言动作感受人物品质", "习作：故事新编", "文言文二则《囊萤夜读》"]}
+          ]
+        }
+      ]
+    },
+    "数学": {
+      "edition": "人教版",
+      "books": [
+        {
+          "book": "四年级上册",
+          "source": "人教版通用大纲（人教版数学·四年级上）",
+          "chapters": [
+            {"chapter": "大数的认识", "knowledge_points": ["亿以内数的读写", "数的产生与十进制计数法", "亿以上数的认识", "计算工具与算盘"]},
+            {"chapter": "公顷和平方千米", "knowledge_points": ["公顷的认识", "平方千米与面积单位换算"]},
+            {"chapter": "角的度量", "knowledge_points": ["线段直线射线", "角的度量与分类", "画指定度数的角"]},
+            {"chapter": "三位数乘两位数", "knowledge_points": ["笔算三位数乘两位数", "积的变化规律", "常见数量关系：速度时间路程"]},
+            {"chapter": "平行四边形和梯形", "knowledge_points": ["平行与垂直", "平行四边形和梯形的特征", "画垂线与平行线"]},
+            {"chapter": "除数是两位数的除法", "knowledge_points": ["口算除法", "商是一位数的笔算除法", "商是两位数的笔算除法", "灵活试商"]},
+            {"chapter": "条形统计图", "knowledge_points": ["条形统计图绘制与分析", "数据描述与判断"]}
+          ]
+        },
+        {
+          "book": "四年级下册",
+          "source": "人教版通用大纲（人教版数学·四年级下）",
+          "chapters": [
+            {"chapter": "四则运算", "knowledge_points": ["加减乘除的意义与各部分关系", "含括号的混合运算顺序", "解决租船类优化问题"]},
+            {"chapter": "观察物体（二）", "knowledge_points": ["从不同方向观察立体图形", "根据视图还原摆法"]},
+            {"chapter": "运算定律", "knowledge_points": ["加法交换律结合律", "乘法交换律结合律分配律", "简便计算"]},
+            {"chapter": "小数的意义和性质", "knowledge_points": ["小数的意义与读写", "小数性质与大小比较", "小数点移动规律", "单位换算"]},
+            {"chapter": "三角形", "knowledge_points": ["三角形的特性三边关系", "三角形分类与内角和", "多边形内角和"]},
+            {"chapter": "小数的加法和减法", "knowledge_points": ["小数加减法笔算", "小数加减混合运算", "整数运算定律推广到小数"]},
+            {"chapter": "图形的运动（二）", "knowledge_points": ["轴对称图形性质", "平移的运用"]},
+            {"chapter": "平均数与复式条形统计图", "knowledge_points": ["平均数的意义与计算", "复式条形统计图分析"]}
+          ]
+        }
+      ]
+    },
+    "英语": {
+      "edition": "人教版 PEP（三年级起点）",
+      "books": [
+        {
+          "book": "四年级上册",
+          "source": "人教版通用大纲（人教 PEP 英语·四年级上）",
+          "chapters": [
+            {"chapter": "Unit 1 My classroom", "knowledge_points": ["教室物品词汇", "Where is 问答", "Let's do 指令"]},
+            {"chapter": "Unit 2 My schoolbag", "knowledge_points": ["书本与文具词汇", "How many books 问答"]},
+            {"chapter": "Unit 3 My friends", "knowledge_points": ["外貌与性格形容词", "What's his name 问答"]},
+            {"chapter": "Unit 4 My home", "knowledge_points": ["房间词汇", "Is she in the living room 一般疑问句"]},
+            {"chapter": "Unit 5 Dinner's ready", "knowledge_points": ["餐具与食物词汇", "What would you like for dinner"]},
+            {"chapter": "Unit 6 Meet my family", "knowledge_points": ["职业词汇初步", "How many people are there 问答", "This is my uncle 介绍"]}
+          ]
+        },
+        {
+          "book": "四年级下册",
+          "source": "人教版通用大纲（人教 PEP 英语·四年级下）",
+          "chapters": [
+            {"chapter": "Unit 1 My school", "knowledge_points": ["学校场所词汇", "Where is the teachers' office"]},
+            {"chapter": "Unit 2 What time is it", "knowledge_points": ["整点与半点表达", "It's time for/to 句型"]},
+            {"chapter": "Unit 3 Weather", "knowledge_points": ["天气词汇 warm/cool", "Is it cold 一般疑问句"]},
+            {"chapter": "Unit 4 At the farm", "knowledge_points": ["蔬菜农场动物词汇", "Are these carrots 复数问答"]},
+            {"chapter": "Unit 5 My clothes", "knowledge_points": ["衣物词汇", "Whose dress is it 物主问答"]},
+            {"chapter": "Unit 6 Shopping", "knowledge_points": ["价格表达 How much", "Can I help you 购物对话"]}
+          ]
+        }
+      ]
+    }
+  }
+}

@@ -1,0 +1,91 @@
+{
+  "version": "2026-12-08",
+  "grade": "初一",
+  "note": "按人教版通用大纲编制（部编版语文/人教版数学/人教 Go for it! 英语；2024 年新版七年级教材单元有调整，此处按通用主线，具体以学校课本为准）。source 为版本口径，非逐册目录页（ADR-0058）。",
+  "subjects": {
+    "语文": {
+      "edition": "部编版",
+      "books": [
+        {
+          "book": "七年级上册",
+          "source": "人教版通用大纲（部编版语文·七年级上）",
+          "chapters": [
+            {"chapter": "第一单元（四季美景）", "knowledge_points": ["朗读与重音停连", "比喻拟人修辞体会", "写景散文《春》《济南的冬天》", "古诗四首《观沧海》《闻王昌龄左迁龙标》"]},
+            {"chapter": "第二单元（至爱亲情）", "knowledge_points": ["继续重视朗读把握语气", "《秋天的怀念》《散步》", "写人记事的详略安排", "《世说新语》二则文言初学"]},
+            {"chapter": "第三单元（学习生活）", "knowledge_points": ["默读一气读完全文", "《从百草园到三味书屋》", "概括文章中心", "写人要抓住特点"]},
+            {"chapter": "第四单元（人生之舟）", "knowledge_points": ["默读学会圈点勾画", "《纪念白求恩》《植树的牧羊人》", "思路清晰的结构安排", "《诫子书》文言文"]},
+            {"chapter": "第五单元（动物与人）", "knowledge_points": ["默读边读边思考", "《猫》《动物笑谈》", "如何突出中心", "《狼》文言文"]},
+            {"chapter": "第六单元（想象之翼）", "knowledge_points": ["快速阅读展开想象", "《皇帝的新装》《女娲造人》", "发挥联想和想象写作", "古诗《天净沙·秋思》"]}
+          ]
+        },
+        {
+          "book": "七年级下册",
+          "source": "人教版通用大纲（部编版语文·七年级下）",
+          "chapters": [
+            {"chapter": "第一单元（群星闪耀）", "knowledge_points": ["精读字斟句酌把握人物特征", "《邓稼先》《说和做》", "写出人物的精神", "《孙权劝学》文言文"]},
+            {"chapter": "第二单元（家国情怀）", "knowledge_points": ["涵泳品味批注阅读", "《黄河颂》《老山界》《木兰诗》", "学习抒情", "爱国诗文积累"]},
+            {"chapter": "第三单元（凡人小事）", "knowledge_points": ["熟读精思把握叙述角度", "《阿长与〈山海经〉》《老王》", "抓住细节写人", "《卖油翁》文言文"]},
+            {"chapter": "第四单元（修身正己）", "knowledge_points": ["略读快速捕捉信息", "《叶圣陶先生二三事》《驿路梨花》", "怎样选材", "《陋室铭》《爱莲说》"]},
+            {"chapter": "第五单元（哲理之思）", "knowledge_points": ["托物言志手法的体会", "《紫藤萝瀑布》《一棵小桃树》", "文从字顺地写作", "古诗五首《登幽州台歌》《望岳》"]},
+            {"chapter": "第六单元（科幻探险）", "knowledge_points": ["浏览快速提取信息", "《伟大的悲剧》《带上她的眼睛》", "语言简明", "《河中石兽》文言文"]}
+          ]
+        }
+      ]
+    },
+    "数学": {
+      "edition": "人教版",
+      "books": [
+        {
+          "book": "七年级上册",
+          "source": "人教版通用大纲（人教版数学·七年级上）",
+          "chapters": [
+            {"chapter": "第一章 有理数", "knowledge_points": ["正数和负数", "有理数的分类", "数轴与相反数", "绝对值", "有理数的加减乘除乘方", "科学记数法"]},
+            {"chapter": "第二章 整式的加减", "knowledge_points": ["用字母表示数", "单项式与多项式", "合并同类项", "去括号与添括号"]},
+            {"chapter": "第三章 一元一次方程", "knowledge_points": ["方程的解与等式性质", "移项与去分母解方程", "实际问题：行程工程配套分配"]},
+            {"chapter": "第四章 几何图形初步", "knowledge_points": ["立体图形与平面图形", "直线射线线段", "角的度量与比较", "余角和补角"]}
+          ]
+        },
+        {
+          "book": "七年级下册",
+          "source": "人教版通用大纲（人教版数学·七年级下）",
+          "chapters": [
+            {"chapter": "第五章 相交线与平行线", "knowledge_points": ["对顶角与邻补角", "垂线的性质", "同位角内错角同旁内角", "平行线的判定与性质", "命题定理初步"]},
+            {"chapter": "第六章 实数", "knowledge_points": ["平方根与立方根", "算术平方根", "无理数与实数", "实数的大小比较"]},
+            {"chapter": "第七章 平面直角坐标系", "knowledge_points": ["有序数对与坐标系", "用坐标表示地理位置", "用坐标表示平移"]},
+            {"chapter": "第八章 二元一次方程组", "knowledge_points": ["代入消元法", "加减消元法", "实际问题与方程组", "三元一次方程组"]},
+            {"chapter": "第九章 不等式与不等式组", "knowledge_points": ["不等式的性质", "一元一次不等式的解法", "一元一次不等式组", "方案选择问题"]},
+            {"chapter": "第十章 数据的收集、整理与描述", "knowledge_points": ["统计调查全面与抽样", "直方图绘制", "用样本估计总体"]}
+          ]
+        }
+      ]
+    },
+    "英语": {
+      "edition": "人教版 Go for it!",
+      "books": [
+        {
+          "book": "七年级上册",
+          "source": "人教版通用大纲（人教 Go for it!·七年级上）",
+          "chapters": [
+            {"chapter": "Starter Units 1-3（预备单元）", "knowledge_points": ["字母与音标巩固", "问候与介绍", " classroom objects 词汇"]},
+            {"chapter": "Unit 1 My name's Gina", "knowledge_points": ["be 动词的用法", "自我介绍与询问姓名", "数字 0-9"]},
+            {"chapter": "Unit 2 This is my sister", "knowledge_points": ["指示代词 this/that", "家庭称谓词汇", "一般疑问句初步"]},
+            {"chapter": "Unit 3-4 物品与位置", "knowledge_points": ["冠词 a/an/the 初步", "Where is 句型", "方位介词"]},
+            {"chapter": "Unit 5-6 好恶与食物", "knowledge_points": ["have/has 的用法", "可数与不可数名词", "like 的一般现在时"]},
+            {"chapter": "Unit 7-9 价格、日期与学科", "knowledge_points": ["How much 问价格", "序数词与日期", "What's your favorite subject"]}
+          ]
+        },
+        {
+          "book": "七年级下册",
+          "source": "人教版通用大纲（人教 Go for it!·七年级下）",
+          "chapters": [
+            {"chapter": "Unit 1-3 能力、作息与出行", "knowledge_points": ["情态动词 can", "what time 问作息", "how 问交通方式"]},
+            {"chapter": "Unit 4-5 规则与动物", "knowledge_points": ["祈使句与规章制度", "Why do you like pandas", "because 引导原因"]},
+            {"chapter": "Unit 6-7 进行时与天气", "knowledge_points": ["现在进行时 be doing", "How's the weather", "打电话用语"]},
+            {"chapter": "Unit 8-9 问路与经历", "knowledge_points": ["there be 句型", "方位介词复习", "现在完成时初步接触"]},
+            {"chapter": "Unit 10-12 食物与过去", "knowledge_points": ["would like 点餐", "一般过去时规则与不规则动词", "How was your weekend"]}
+          ]
+        }
+      ]
+    }
+  }
+}

@@ -51,6 +51,48 @@ def main():
     eng = curriculum.lookup("高二", "英语", "")
     check("课程地图：英语有单元知识点", bool(eng) and bool(eng[0]["knowledge_points"]))
 
+    # ── 全学段课程地图（ADR-0058）─────────────────────────────
+    # 12 个年级全有地图 + 结构合法（subjects/books/chapters/source/知识点）。
+    # 结构不合法会在 clone 机上静默退化成空地图，必须在这里拦住。
+    all_grades = ["一年级", "二年级", "三年级", "四年级", "五年级", "六年级",
+                  "初一", "初二", "初三", "高一", "高二", "高三"]
+    struct_bad = []
+    for g in all_grades:
+        d = curriculum.load(g)
+        if not curriculum.has_map(g) or not d.get("subjects"):
+            struct_bad.append("%s 无地图或 subjects 空" % g)
+            continue
+        for subj, pack in d["subjects"].items():
+            if not (pack.get("books") or []):
+                struct_bad.append("%s %s 无 books" % (g, subj))
+            for b in pack.get("books") or []:
+                if not b.get("source"):
+                    struct_bad.append("%s %s %s 缺 source" % (g, subj, b.get("book")))
+                for ch in b.get("chapters") or []:
+                    if not (ch.get("knowledge_points") or []):
+                        struct_bad.append("%s %s %s 章节无知识点" % (g, subj, ch.get("chapter")))
+    check("全学段地图：12 个年级全部有地图且结构合法", not struct_bad,
+          "；".join(struct_bad[:5]))
+    # 双形态年级（explicit_grade 抓「3年级/7年级」、档案存「三年级/初一」）都要命中同一地图
+    check("全学段地图：双形态年级命中（3年级/7年级）",
+          curriculum.has_map("3年级") and curriculum.has_map("7年级") and
+          curriculum._file_key("3年级") == "primary3" and
+          curriculum._file_key("7年级") == "junior1")
+    # 规划类各年级语数英都有教材锚点
+    brief_bad = [g for g in all_grades
+                 if len(curriculum.for_brief({"grade": g, "subjects": ["数学", "语文", "英语"]})) < 3]
+    check("全学段地图：各年级规划类三科都有条目", not brief_bad, "；".join(brief_bad))
+    # 幼儿园/学龄前没有教材地图（学龄前走 age_action 里程碑路径，不套学段课程）
+    check("全学段地图：幼儿园/学龄前不进地图（age 路径保留）",
+          not curriculum.has_map("幼儿园小班") and not curriculum.has_map("幼儿园大班") and
+          not curriculum.has_map("学龄前"))
+    # 能力项：初一听力命中板块、小学无 ability（无板块化题型概念）
+    check("全学段地图：初一听力 ability 命中板块",
+          bool(curriculum.ability("初一", "听力")) and
+          "Section A" in curriculum.ability("初一", "听力").get("chapter", ""))
+    check("全学段地图：小学无 ability（章节锚点够用）",
+          not curriculum.ability("3年级", "听力") and not curriculum.ability("一年级", "写作"))
+
     # ── PlanBrief ─────────────────────────────────────────────
     b_plan = plan_brief.build_brief("孩子寒假学习规划，帮我排一个时间表", CHILD)
     check("PlanBrief：寒假规划拆出高二/寒假/三科",
@@ -181,17 +223,23 @@ def main():
     check("缺口版：先给这周能做的动作，不只列缺什么",
           "这周先做这三步" in gap and "限时" in gap)
 
-    # ── 学段适配器（无课程地图的高一/高三/初三/小学）────────────────
+    # ── 学段适配器（地图缺失时的确定性兜底）────────────────────────
+    # ADR-0058 全学段地图落地后，高一/高三/初三/小学都有真实地图，这段测的是
+    # 「地图文件缺失/损坏」时的兜底链路本身：显式传空 entries 模拟无地图。
     for q, g_want in [("高一寒假学习规划", "高一"), ("高三数学怎么冲刺", "高三"),
-                      ("初三寒假怎么安排复习", "初三"), ("小学六年级语文怎么规划", "6年级")]:
+                      ("初三寒假怎么安排复习", "初三"), ("小学六年级语文怎么规划", "6年级"),
+                      ("初一开学怎么规划", "初一"), ("初二数学跟不上怎么规划", "初二")]:
         b_s = plan_brief.build_brief(q, CHILD)
-        e_s = curriculum.for_brief(b_s)
+        e_s = []
         t_s = plan_check.gap_action(b_s, e_s, [])
         r_s = plan_check.check(t_s, b_s, [], e_s)
-        check("学段适配器：%s 得到可验收的周表+日表" % g_want,
+        check("学段适配器：%s 地图缺失时仍有可验收的周表+日表" % g_want,
               b_s.get("grade") == g_want and r_s["ok"], json.dumps(r_s["failed"], ensure_ascii=False))
     b_k = plan_brief.build_brief("幼儿园中班启蒙怎么做", {"grade": "幼儿园中班"})
     check("学段适配器：没有对应节点时不硬编", plan_check.gap_action(b_k, [], []) == "")
+    check("学段适配器：初一初二兜底不再空转（ADR-0058）",
+          bool(plan_check.stage_hints("初一")) and bool(plan_check.stage_hints("初二")) and
+          "初一" in plan_check._STAGE_NODES and "初二" in plan_check._STAGE_ANCHORS)
 
     # ── 学龄前启蒙（不许拿档案高二顶替）──────────────────────────
     b_age = plan_brief.build_brief("三到六岁的孩子怎么启蒙", CHILD)
@@ -276,12 +324,13 @@ def main():
         check("流水线：check.enabled=true、max_retry=0 失败走缺口版",
               r_gap["gap"] is True and r_gap["engine"] == "gap" and
               "目前能确定" in r_gap["text"])
-        # 本地没有课程地图的年级：模型给通用答案时必须由适配器接住，而不是掉进缺口版。
+        # 地图缺失时（显式空 entries 模拟）：模型给通用答案必须由适配器接住，
+        # 而不是掉进缺口版。全学段地图落地后此路径只在文件缺失/损坏时触发。
         b_g1 = plan_brief.build_brief("高一寒假学习规划", CHILD)
-        e_g1 = curriculum.for_brief(b_g1)
+        e_g1 = []
         r_ad = plan_pipeline.generate(cfg, "t-ad", [{"role": "user", "content": "x"}],
                                       b_g1, [], e_g1)
-        check("流水线：高一无课程地图时由适配器接住（周表+日表+课本主线）",
+        check("流水线：地图缺失时由适配器接住（周表+日表+课本主线）",
               r_ad["ok"] is True and r_ad["engine"] == "adapter" and
               "| 周次" in r_ad["text"] and "| 时段" in r_ad["text"],
               json.dumps(r_ad["result"]["failed"], ensure_ascii=False)[:300])

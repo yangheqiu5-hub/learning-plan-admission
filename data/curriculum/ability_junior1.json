@@ -1,0 +1,63 @@
+{
+  "version": "2026-12-08",
+  "grade": "初一",
+  "note": "能力项地图（ADR-0055 D10）：教材目录不单列听说读写板块，这里按板块描述能力落点，供「听力怎么练」类问题取锚点。人教版通用大纲口径（ADR-0058）。",
+  "items": {
+    "听力": {
+      "subject": "英语",
+      "edition": "人教版 Go for it!",
+      "book": "七年级上、下册",
+      "chapter": "每单元 Section A 1b-2d 听力活动 + Self-assessment",
+      "knowledge_points": ["听辨数字与姓名拼写", "日常问候听力反应", "听选图片与地点", "关键词抓取（when/where/how）"],
+      "source": "人教版初中英语七年级 每单元 Section A 听力板块"
+    },
+    "阅读": {
+      "subject": "英语",
+      "edition": "人教版 Go for it!",
+      "book": "七年级上、下册",
+      "chapter": "每单元 Section B 2b 阅读语篇",
+      "knowledge_points": ["简单细节定位", "人物与事件要素提取", "猜词：构词与上下文", "短文朗读流利度"],
+      "source": "人教版初中英语七年级 每单元 Section B 阅读板块"
+    },
+    "语法": {
+      "subject": "英语",
+      "edition": "人教版 Go for it!",
+      "book": "七年级上、下册",
+      "chapter": "各单元 Grammar Focus",
+      "knowledge_points": ["be 动词与实义动词一般现在时", "一般现在时第三人称单数", "现在进行时初步", "一般过去时规则变化"],
+      "source": "人教版初中英语七年级 Grammar Focus 板块"
+    },
+    "写作": {
+      "subject": "英语",
+      "edition": "人教版 Go for it!",
+      "book": "七年级上、下册",
+      "chapter": "每单元 Self Check 写作任务",
+      "knowledge_points": ["自我介绍短文", "介绍家人与朋友", "描述一天的活动", "句首大写与标点规范"],
+      "source": "人教版初中英语七年级 每单元写作任务"
+    },
+    "作文": {
+      "subject": "语文",
+      "edition": "部编版",
+      "book": "七年级上、下册",
+      "chapter": "各单元写作实践",
+      "knowledge_points": ["写人抓住特点", "记事写清楚起因经过结果", "写出人物的精神", "抒情要真挚自然"],
+      "source": "部编版初中语文七年级 单元写作实践板块"
+    },
+    "现代文阅读": {
+      "subject": "语文",
+      "edition": "部编版",
+      "book": "七年级上、下册",
+      "chapter": "各单元教读课文 + 自读课文",
+      "knowledge_points": ["朗读与重音停连", "默读圈点勾画", "概括文章主要内容", "体会比喻拟人的表达效果"],
+      "source": "部编版初中语文七年级 单元阅读方法序列"
+    },
+    "古诗文": {
+      "subject": "语文",
+      "edition": "部编版",
+      "book": "七年级上、下册",
+      "chapter": "课文古诗文 + 课外古诗词诵读",
+      "knowledge_points": ["《观沧海》《闻王昌龄左迁龙标》等必背", "文言实词：之其而的初步用法", "《世说新语》《孙权劝学》文言语感", "古诗画面想象与情感体会"],
+      "source": "部编版初中语文七年级 古诗文篇目序列"
+    }
+  }
+}

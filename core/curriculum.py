@@ -12,8 +12,28 @@ _ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 _CACHE = {}
 
 
+# 年级 -> 地图文件名（ADR-0058 全学段）。档案与 PlanBrief 传 GRADE_SEQ 汉字形态
+# （「三年级」「初一」），但 explicit_grade 抓取与 plan_check 的 _STAGE_NODES 用
+# 「3年级/7年级」形态——两套键都收，谁进来都命中；幼儿园没有教材地图（学龄前
+# 走 age_action 里程碑路径），不在表内。
+_GRADE_FILES = {
+    "一年级": "primary1", "二年级": "primary2", "三年级": "primary3",
+    "四年级": "primary4", "五年级": "primary5", "六年级": "primary6",
+    "1年级": "primary1", "2年级": "primary2", "3年级": "primary3",
+    "4年级": "primary4", "5年级": "primary5", "6年级": "primary6",
+    "初一": "junior1", "初二": "junior2", "初三": "junior3",
+    "七年级": "junior1", "八年级": "junior2", "九年级": "junior3",
+    "7年级": "junior1", "8年级": "junior2", "9年级": "junior3",
+    "高一": "high1", "高二": "high2", "高三": "high3",
+}
+
+
+def _file_key(grade):
+    return _GRADE_FILES.get(str(grade or "").strip(), "")
+
+
 def _path(grade):
-    name = {"高二": "high2"}.get(str(grade or "").strip(), "")
+    name = _file_key(grade)
     return os.path.join(_ROOT, "data", "curriculum", name + ".json") if name else ""
 
 
@@ -111,18 +131,27 @@ def lookup(grade, subject="", topic="", edition="", limit=6):
 
 # 能力项（听说读写类）：教材里不落某一章正文，目录别名匹配不到；
 # 没有这一层，「听力怎么练」会拿到空地图，答案退回通用练法。
-_ABILITY_PATH = os.path.join(_ROOT, "data", "curriculum", "ability_high2.json")
+# ADR-0058 起按年级派生文件（ability_high2.json、ability_junior1.json…），
+# 小学不做 ability（无板块化题型概念，章节锚点够用），没有文件即返回空。
 _ABILITY_CACHE = {}
+
+
+def _ability_path(grade):
+    name = _file_key(grade)
+    return os.path.join(_ROOT, "data", "curriculum", "ability_" + name + ".json") if name else ""
 
 
 def _ability(grade):
     if grade not in _ABILITY_CACHE:
         _ABILITY_CACHE[grade] = {}
-        if _path(grade) and os.path.isfile(_ABILITY_PATH):
+        p = _ability_path(grade)
+        if p and os.path.isfile(p):
             try:
-                with open(_ABILITY_PATH, "r", encoding="utf-8") as f:
+                with open(p, "r", encoding="utf-8") as f:
                     d = json.load(f)
-                if str(d.get("grade") or "") == str(grade):
+                # 双形态年级（「三年级」/「3年级」）映射到同一地图名，按文件名等价校验，
+                # 否则「3年级」进「来会因文件里写「三年级」而被当成无地图。
+                if _file_key(str(d.get("grade") or "")) == _file_key(str(grade)):
                     _ABILITY_CACHE[grade] = d.get("items") or {}
             except (OSError, ValueError):
                 _ABILITY_CACHE[grade] = {}

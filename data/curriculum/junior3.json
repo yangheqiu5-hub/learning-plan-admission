@@ -1,0 +1,96 @@
+{
+  "version": "2026-12-08",
+  "grade": "初三",
+  "note": "按人教版通用大纲编制（部编版语文/人教版数学/人教 Go for it! 英语九年级全一册）。初三为中考备考年，各科按全一册 + 备考专题组织。source 为版本口径，非逐册目录页（ADR-0058）。",
+  "subjects": {
+    "语文": {
+      "edition": "部编版",
+      "books": [
+        {
+          "book": "九年级上册",
+          "source": "人教版通用大纲（部编版语文·九年级上）",
+          "chapters": [
+            {"chapter": "第一单元（自然之恋·诗歌）", "knowledge_points": ["诗歌意象与情感", "《沁园春·雪》背诵", "尝试创作诗歌"]},
+            {"chapter": "第二单元（砥砺思想·议论文）", "knowledge_points": ["《敬业与乐业》", "议论文论点论据论证", "观点与材料的关系"]},
+            {"chapter": "第三单元（游目骋怀·文言）", "knowledge_points": ["《岳阳楼记》《醉翁亭记》《湖心亭看雪》背诵", "文言实词虚词积累", "古诗四首默写"]},
+            {"chapter": "第四单元（青春年少·小说）", "knowledge_points": ["《故乡》《我的叔叔于勒》", "梳理小说情节与人物", "学习缩写"]},
+            {"chapter": "第五单元（理想信念·议论文）", "knowledge_points": ["《中国人失掉自信力了吗》", "驳论的特点", "论证思路的梳理"]},
+            {"chapter": "第六单元（人物百态·文言与名著）", "knowledge_points": ["《陈涉世家》《出师表》", "《水浒传》名著导读", "议论文写作：观点要明确"]}
+          ]
+        },
+        {
+          "book": "九年级下册",
+          "source": "人教版通用大纲（部编版语文·九年级下）",
+          "chapters": [
+            {"chapter": "第一单元（生命之思·诗歌）", "knowledge_points": ["《祖国啊，我亲爱的祖国》", "诗歌的节奏与韵律", "写作：审题立意"]},
+            {"chapter": "第二单元（人物画廊·小说）", "knowledge_points": ["《孔乙己》《变色龙》", "小说叙述视角", "审题立意的深化"]},
+            {"chapter": "第三单元（家国之思·文言）", "knowledge_points": ["《鱼我所欲也》《送东阳马生序》", "对比论证举例论证", "古诗五首默写"]},
+            {"chapter": "第四单元（读书与求知）", "knowledge_points": ["《谈读书》", "随笔与杂文的语言", "修改润色作文"]},
+            {"chapter": "第五单元（舞台人生·戏剧）", "knowledge_points": ["戏剧冲突与人物台词", "《屈原》节选", "故事改编成剧本初步"]},
+            {"chapter": "第六单元（浩瀚天地·文言）", "knowledge_points": ["《曹刿论战》《邹忌讽齐王纳谏》《出师表》复习", "《简·爱》名著导读", "有创意地表达"]}
+          ]
+        }
+      ]
+    },
+    "数学": {
+      "edition": "人教版",
+      "books": [
+        {
+          "book": "九年级上册",
+          "source": "人教版通用大纲（人教版数学·九年级上）",
+          "chapters": [
+            {"chapter": "第一章 一元二次方程", "knowledge_points": ["配方法与公式法", "因式分解法解方程", "根的判别式", "传播增长率面积应用题"]},
+            {"chapter": "第二章 二次函数", "knowledge_points": ["二次函数图象与性质", "顶点式与对称轴", "y=ax²+bx+c 的最值", "利润面积等应用", "函数与方程的关系"]},
+            {"chapter": "第三章 旋转", "knowledge_points": ["旋转的性质", "中心对称与中心对称图形"]},
+            {"chapter": "第四章 圆", "knowledge_points": ["垂径定理", "圆心角圆周角定理", "点直线与圆的位置关系", "切线的判定与性质", "弧长与扇形面积"]},
+            {"chapter": "第五章 概率初步", "knowledge_points": ["随机事件与概率", "列表法与树状图法求概率", "用频率估计概率"]}
+          ]
+        },
+        {
+          "book": "九年级下册",
+          "source": "人教版通用大纲（人教版数学·九年级下）",
+          "chapters": [
+            {"chapter": "第六章 反比例函数", "knowledge_points": ["反比例函数图象与性质", "k 的几何意义", "与一次函数交点问题"]},
+            {"chapter": "第七章 相似", "knowledge_points": ["比例的性质与平行线分线段成比例", "相似三角形的判定与性质", "位似图形", "相似与圆的综合"]},
+            {"chapter": "第八章 锐角三角函数", "knowledge_points": ["特殊角三角函数值", "解直角三角形", "仰角俯角坡度应用题"]},
+            {"chapter": "第九章 投影与视图", "knowledge_points": ["平行投影与中心投影", "三视图的画法与还原"]},
+            {"chapter": "中考一轮复习专题", "knowledge_points": ["实数与代数式运算", "方程与不等式综合", "函数图象与性质综合", "几何证明与计算综合", "统计与概率综合"]}
+          ]
+        }
+      ]
+    },
+    "英语": {
+      "edition": "人教版 Go for it!（九年级全一册）",
+      "books": [
+        {
+          "book": "九年级全一册（上学期）",
+          "source": "人教版通用大纲（人教 Go for it!·九年级全一册 Units 1-7）",
+          "chapters": [
+            {"chapter": "Unit 1 How can we become good learners", "knowledge_points": ["by + doing 方式状语", "学习方法的表达", "动名词做主语"]},
+            {"chapter": "Unit 2-3 节日与问路", "knowledge_points": ["宾语从句初步（that/if）", "感叹句 what/how", "礼貌问路 could you please"]},
+            {"chapter": "Unit 4-5 变化与发明", "knowledge_points": ["used to do 过去习惯", "被动语态一般现在时与一般过去时", "be made of/from/in"]},
+            {"chapter": "Unit 6-7 发明与规则", "knowledge_points": ["被动语态一般过去时", "by + 时间点与 invent 用法", "should be allowed to 被动含情态动词"]},
+            {"chapter": "Unit 8 推断", "knowledge_points": ["must/might/could/can't 推测用法", "情态动词表推测"]}
+          ]
+        },
+        {
+          "book": "九年级全一册（下学期）",
+          "source": "人教版通用大纲（人教 Go for it!·九年级全一册 Units 9-14）",
+          "chapters": [
+            {"chapter": "Unit 9-10 偏好与礼仪", "knowledge_points": ["定语从句初步 that/which/who", "be supposed to 礼仪表达"]},
+            {"chapter": "Unit 11-12 情感与意外", "knowledge_points": ["make sb + adj 让某人怎样", "过去完成时 had done"]},
+            {"chapter": "Unit 13-14 环保与展望", "knowledge_points": ["被动语态复习与巩固", "现在完成时与一般过去时综合", "初中核心词汇与写作句型复习"]}
+          ]
+        },
+        {
+          "book": "中考备考专题",
+          "source": "人教版通用大纲（中考英语备考通用主线）",
+          "chapters": [
+            {"chapter": "语法专题复习", "knowledge_points": ["宾语从句考点", "被动语态考点", "定语从句考点", "情态动词与推测"]},
+            {"chapter": "题型专题训练", "knowledge_points": ["听力场景词汇", "完形填空上下文线索", "阅读理解主旨与细节", "任务型阅读信息定位", "书面表达模板与亮点句"]}
+          ]
+        }
+      ]
+    }
+  }
+}

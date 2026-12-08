@@ -1,0 +1,90 @@
+{
+  "version": "2026-12-08",
+  "grade": "初二",
+  "note": "按人教版通用大纲编制（部编版语文/人教版数学/人教 Go for it! 英语）。source 为版本口径，非逐册目录页；地区版本差异以学校本学期课本为准（ADR-0058）。",
+  "subjects": {
+    "语文": {
+      "edition": "部编版",
+      "books": [
+        {
+          "book": "八年级上册",
+          "source": "人教版通用大纲（部编版语文·八年级上）",
+          "chapters": [
+            {"chapter": "第一单元（新闻活动单元）", "knowledge_points": ["新闻消息的结构与特点", "拟写新闻标题", "采访与消息写作"]},
+            {"chapter": "第二单元（人物传记）", "knowledge_points": ["回忆性散文《藤野先生》", "传记《列夫·托尔斯泰》", "学写传记", "人物精神品格把握"]},
+            {"chapter": "第三单元（山川之美·文言）", "knowledge_points": ["《三峡》《短文两篇》文言文背诵", "《与朱元璋书》骈散句式", "古诗四首背诵默写"]},
+            {"chapter": "第四单元（情感之美）", "knowledge_points": ["《背影》《散文二篇》", "语言的表达与语气", "综合性学习：我们的互联网时代"]},
+            {"chapter": "第五单元（文明印迹·说明文）", "knowledge_points": ["《中国石拱桥》《苏州园林》", "说明对象特征与说明方法", "说明文的语言准确性", "名著导读：《昆虫记》"]},
+            {"chapter": "第六单元（情操与志趣·文言）", "knowledge_points": ["《愚公移山》《周亚夫军细柳》", "诗词五首背诵", "表达要得体"]}
+          ]
+        },
+        {
+          "book": "八年级下册",
+          "source": "人教版通用大纲（部编版语文·八年级下）",
+          "chapters": [
+            {"chapter": "第一单元（民风民俗）", "knowledge_points": ["《社戏》《回延安》《安塞腰鼓》", "分析多种表达方式综合运用", "学习仿写"]},
+            {"chapter": "第二单元（科技之光）", "knowledge_points": ["《大自然的语言》《阿西莫夫短文两篇》", "事理说明文的逻辑顺序", "说明方法的综合运用"]},
+            {"chapter": "第三单元（江山多娇·文言）", "knowledge_points": ["《桃花源记》《小石潭记》背诵", "《核舟记》", "古诗三首《关雎》《蒹葭》"]},
+            {"chapter": "第四单元（思想之光·演讲）", "knowledge_points": ["《最后一次讲演》", "撰写演讲稿", "举办演讲活动单元"]},
+            {"chapter": "第五单元（游记）", "knowledge_points": ["《壶口瀑布》《在长江源头各拉丹冬》", "游记的游踪与景物描写", "学写游记"]},
+            {"chapter": "第六单元（先哲智慧·文言）", "knowledge_points": ["《〈庄子〉二则》《〈礼记〉二则》", "《马说》", "古诗五首背诵", "学以致用的议论初步"]}
+          ]
+        }
+      ]
+    },
+    "数学": {
+      "edition": "人教版",
+      "books": [
+        {
+          "book": "八年级上册",
+          "source": "人教版通用大纲（人教版数学·八年级上）",
+          "chapters": [
+            {"chapter": "第十一章 三角形", "knowledge_points": ["三角形的三边关系", "三角形内角和与外角", "多边形内角和", "角平分线性质"]},
+            {"chapter": "第十二章 全等三角形", "knowledge_points": ["全等三角形判定 SSS/SAS/ASA/AAS/HL", "角平分线的判定", "证明的书写规范"]},
+            {"chapter": "第十三章 轴对称", "knowledge_points": ["轴对称与轴对称图形", "等腰三角形性质与判定", "等边三角形", "最短路径问题"]},
+            {"chapter": "第十四章 整式的乘法与因式分解", "knowledge_points": ["幂的运算性质", "乘法公式（平方差完全平方）", "因式分解：提公因式与公式法", "十字相乘初步"]},
+            {"chapter": "第十五章 分式", "knowledge_points": ["分式的概念与基本性质", "分式运算", "分式方程与验根", "工程与行程应用"]}
+          ]
+        },
+        {
+          "book": "八年级下册",
+          "source": "人教版通用大纲（人教版数学·八年级下）",
+          "chapters": [
+            {"chapter": "第十六章 二次根式", "knowledge_points": ["二次根式的概念与性质", "二次根式的乘除", "二次根式的加减", "最简二次根式"]},
+            {"chapter": "第十七章 勾股定理", "knowledge_points": ["勾股定理及证明", "勾股定理逆定理", "实际问题中的应用"]},
+            {"chapter": "第十八章 平行四边形", "knowledge_points": ["平行四边形的判定与性质", "矩形菱形正方形", "中位线定理"]},
+            {"chapter": "第十九章 一次函数", "knowledge_points": ["函数的概念与图象", "一次函数图象与性质", "待定系数法", "一次函数与方程不等式的关系", "方案决策应用"]},
+            {"chapter": "第二十章 数据的分析", "knowledge_points": ["平均数与加权平均数", "中位数与众数", "方差与数据分析决策"]}
+          ]
+        }
+      ]
+    },
+    "英语": {
+      "edition": "人教版 Go for it!",
+      "books": [
+        {
+          "book": "八年级上册",
+          "source": "人教版通用大纲（人教 Go for it!·八年级上）",
+          "chapters": [
+            {"chapter": "Unit 1-2 假期与频率", "knowledge_points": ["一般过去时巩固", "频度副词与 How often", "不定代词 something/anything"]},
+            {"chapter": "Unit 3-4 比较与择优", "knowledge_points": ["形容词比较级构成与用法", "as as 同级比较", "最高级 the best"]},
+            {"chapter": "Unit 5-6 喜好与志向", "knowledge_points": ["不定式 want to be", "动词短语搭配", "be going to 将来计划"]},
+            {"chapter": "Unit 7-8 预测与过程", "knowledge_points": ["will 将来时", "if 引导条件句初步", "祈使句与顺序词描述流程"]},
+            {"chapter": "Unit 9-10 邀请与建议", "knowledge_points": ["发出接受拒绝邀请", "have to 与 must", "if 条件句主将从现"]}
+          ]
+        },
+        {
+          "book": "八年级下册",
+          "source": "人教版通用大纲（人教 Go for it!·八年级下）",
+          "chapters": [
+            {"chapter": "Unit 1-2 健康与互助", "knowledge_points": ["身体部位与疾病表达", "should 给建议", "动词不定式做宾语"]},
+            {"chapter": "Unit 3-4 家务与沟通", "knowledge_points": ["could 礼貌请求", "argue 与解决问题的表达", "until/so that 引导的状语从句"]},
+            {"chapter": "Unit 5-6 故事与传说", "knowledge_points": ["过去进行时 was doing", "when/while 时间状语从句", "讲故事的表达"]},
+            {"chapter": "Unit 7-8 自然与文学", "knowledge_points": ["大数字与比较级巩固", "现在完成时初步", "现在完成时与过去时的区别"]},
+            {"chapter": "Unit 9-10 经历与拥有", "knowledge_points": ["have been to 与 have gone to", "for/since 时间状语", "现在完成时延续性动词"]}
+          ]
+        }
+      ]
+    }
+  }
+}

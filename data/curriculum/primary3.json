@@ -1,0 +1,99 @@
+{
+  "version": "2026-12-08",
+  "grade": "三年级",
+  "note": "按人教版通用大纲编制（部编版语文/人教版数学/人教 PEP 英语三起点）。source 为版本口径，非逐册目录页；地区版本差异以学校本学期课本为准（ADR-0058）。",
+  "subjects": {
+    "语文": {
+      "edition": "部编版",
+      "books": [
+        {
+          "book": "三年级上册",
+          "source": "人教版通用大纲（部编版语文·三年级上）",
+          "chapters": [
+            {"chapter": "第一单元（学校与童年）", "knowledge_points": ["有新鲜感的词语积累", "朗读时关注句群", "习作：猜猜他是谁"]},
+            {"chapter": "第二单元（金秋时节）", "knowledge_points": ["运用多种方法理解难懂词语", "古诗三首背诵", "习作：写日记"]},
+            {"chapter": "第三单元（童话世界）", "knowledge_points": ["感受童话丰富想象", "习作：我来编童话", "略读课文初学"]},
+            {"chapter": "第四单元（预测与阅读）", "knowledge_points": ["一边读一边预测", "续编故事", "习作：续写故事"]},
+            {"chapter": "第五单元（观察与发现）", "knowledge_points": ["留心观察周围事物", "习作：我们眼中的缤纷世界", "初试身手写片段"]},
+            {"chapter": "第六单元（祖国河山）", "knowledge_points": ["借助关键语句理解一段话", "古诗背诵", "习作：这儿真美"]},
+            {"chapter": "第七、八单元（美好品质与交友）", "knowledge_points": ["带着问题默读", "学写简单的事", "文言文《司马光》初学"]}
+          ]
+        },
+        {
+          "book": "三年级下册",
+          "source": "人教版通用大纲（部编版语文·三年级下）",
+          "chapters": [
+            {"chapter": "第一单元（可爱生灵）", "knowledge_points": ["体会优美语句", "古诗三首背诵", "习作：我的植物朋友"]},
+            {"chapter": "第二单元（寓言故事）", "knowledge_points": ["读寓言明白道理", "把图画内容写清楚", "文言文《守株待兔》"]},
+            {"chapter": "第三单元（传统文化）", "knowledge_points": ["综合性学习：中华传统节日", "了解课文怎么围绕一个意思写", "习作：中华传统节日"]},
+            {"chapter": "第四单元（观察与发现）", "knowledge_points": ["借助关键语句概括一段话大意", "观察事物的变化", "习作：我做了一项小实验"]},
+            {"chapter": "第五单元（想象）", "knowledge_points": ["走进想象的世界", "习作：奇妙的想象", "大胆想象创编故事"]},
+            {"chapter": "第六单元（多彩童年）", "knowledge_points": ["运用多种方法理解难懂句子", "习作：身边那些有特点的人", "按顺序写清楚一件事"]},
+            {"chapter": "第七、八单元（世界与变通）", "knowledge_points": ["了解课文从几方面写", "习作：这样想象真有趣", "复述课文借助表格"]}
+          ]
+        }
+      ]
+    },
+    "数学": {
+      "edition": "人教版",
+      "books": [
+        {
+          "book": "三年级上册",
+          "source": "人教版通用大纲（人教版数学·三年级上）",
+          "chapters": [
+            {"chapter": "时、分、秒", "knowledge_points": ["秒的认识", "时间单位的换算", "经过时间的计算"]},
+            {"chapter": "万以内的加法和减法（一）", "knowledge_points": ["两位数加减口算", "几百几十加减笔算", "估算解决问题"]},
+            {"chapter": "测量", "knowledge_points": ["毫米分米的认识", "千米的认识", "吨的认识", "长度与质量单位换算"]},
+            {"chapter": "万以内的加法和减法（二）", "knowledge_points": ["三位数进位加法与验算", "三位数退位减法与验算", "解决问题策略"]},
+            {"chapter": "倍的认识", "knowledge_points": ["倍的概念", "求一个数是另一个数的几倍", "求一个数的几倍是多少"]},
+            {"chapter": "多位数乘一位数", "knowledge_points": ["口算乘法", "笔算多位数乘一位数", "因数中间末尾有 0 的乘法", "解决问题归一归总"]},
+            {"chapter": "长方形和正方形", "knowledge_points": ["四边形特征", "周长的认识", "长方形正方形周长计算"]},
+            {"chapter": "分数的初步认识", "knowledge_points": ["几分之一与几分之几", "同分母分数简单加减", "分数的简单应用"]}
+          ]
+        },
+        {
+          "book": "三年级下册",
+          "source": "人教版通用大纲（人教版数学·三年级下）",
+          "chapters": [
+            {"chapter": "位置与方向（一）", "knowledge_points": ["认识东南西北", "描述行走路线", "简单平面图辨认方向"]},
+            {"chapter": "除数是一位数的除法", "knowledge_points": ["口算除法", "一位数除两三位数笔算", "商中间末尾有 0 的除法", "除法估算"]},
+            {"chapter": "复式统计表", "knowledge_points": ["复式统计表填写与分析", "简单数据分析"]},
+            {"chapter": "两位数乘两位数", "knowledge_points": ["口算乘法", "不进位与进位笔算", "解决问题连乘连除"]},
+            {"chapter": "面积", "knowledge_points": ["面积的含义", "面积单位与换算", "长方形正方形面积计算", "区分周长与面积"]},
+            {"chapter": "年、月、日", "knowledge_points": ["年月日认识", "平年闰年判断", "24 时计时法", "简单经过时间计算"]},
+            {"chapter": "小数的初步认识", "knowledge_points": ["小数的含义与读写", "一位小数比较大小", "一位小数简单加减法"]}
+          ]
+        }
+      ]
+    },
+    "英语": {
+      "edition": "人教版 PEP（三年级起点）",
+      "books": [
+        {
+          "book": "三年级上册",
+          "source": "人教版通用大纲（人教 PEP 英语·三年级上）",
+          "chapters": [
+            {"chapter": "Unit 1 Hello", "knowledge_points": ["打招呼用语", "I'm 句型自我介绍", "文具词汇 pencil/ruler"]},
+            {"chapter": "Unit 2 Colours", "knowledge_points": ["颜色词汇", "Good morning 用语", "This is 句型介绍他人"]},
+            {"chapter": "Unit 3 Look at me", "knowledge_points": ["身体部位词汇", "How are you 问答"]},
+            {"chapter": "Unit 4 We love animals", "knowledge_points": ["动物词汇", "What's this 问答"]},
+            {"chapter": "Unit 5 Let's eat", "knowledge_points": ["食物词汇", "I'd like 表达"]},
+            {"chapter": "Unit 6 Happy birthday", "knowledge_points": ["数字 1-10 巩固", "How old are you 问答", "生日祝福用语"]}
+          ]
+        },
+        {
+          "book": "三年级下册",
+          "source": "人教版通用大纲（人教 PEP 英语·三年级下）",
+          "chapters": [
+            {"chapter": "Unit 1 Welcome back to school", "knowledge_points": ["国家与国籍词汇", "Where are you from 问答"]},
+            {"chapter": "Unit 2 My family", "knowledge_points": ["家庭成员词汇", "Who's that man 问答"]},
+            {"chapter": "Unit 3 At the zoo", "knowledge_points": ["动物特征形容词", "It's so tall 描述句型"]},
+            {"chapter": "Unit 4 Where is my car", "knowledge_points": ["方位介词 on/in/under", "Where is 问答"]},
+            {"chapter": "Unit 5 Do you like pears", "knowledge_points": ["水果词汇", "Do you like 一般疑问句"]},
+            {"chapter": "Unit 6 How many", "knowledge_points": ["数字 11-20", "How many 数量问答"]}
+          ]
+        }
+      ]
+    }
+  }
+}

@@ -1,0 +1,99 @@
+{
+  "version": "2026-12-08",
+  "grade": "二年级",
+  "note": "按人教版通用大纲编制（部编版语文/人教版数学；二年级英语按听说启蒙通用主线）。source 为版本口径，非逐册目录页；地区版本差异以学校本学期课本为准（ADR-0058）。",
+  "subjects": {
+    "语文": {
+      "edition": "部编版",
+      "books": [
+        {
+          "book": "二年级上册",
+          "source": "人教版通用大纲（部编版语文·二年级上）",
+          "chapters": [
+            {"chapter": "第一单元（大自然的秘密）", "knowledge_points": ["小蝌蚪与植物生长类课文朗读", "动词的准确使用", "积累描写自然的词语"]},
+            {"chapter": "第二单元 识字", "knowledge_points": ["场景与树名识字", "部首查字法", "形声字归类"]},
+            {"chapter": "第三单元（儿童生活）", "knowledge_points": ["课内外生活短文朗读", "读出人物语气", "写自己喜欢的玩具"]},
+            {"chapter": "第四单元（家乡与山河）", "knowledge_points": ["赞美家乡的课文朗读", "古诗背诵与画面想象", "学写留言条"]},
+            {"chapter": "第五单元（思维与道理）", "knowledge_points": ["寓言故事大意复述", "按事情发展顺序讲", "词语的近反义"]},
+            {"chapter": "第六单元（伟人与美德）", "knowledge_points": ["革命故事朗读", "多音字辨析", "看图写话要素完整"]},
+            {"chapter": "第七、八单元（想象与相处）", "knowledge_points": ["童话分角色朗读", "展开想象编故事", "左右结构字的间架结构"]}
+          ]
+        },
+        {
+          "book": "二年级下册",
+          "source": "人教版通用大纲（部编版语文·二年级下）",
+          "chapters": [
+            {"chapter": "第一单元（春天与发现）", "knowledge_points": ["找春天类课文朗读", "春天词语积累", "疑问句与感叹句"]},
+            {"chapter": "第二单元（关爱与帮助）", "knowledge_points": ["献爱心主题短文", "学写求助与感谢的话", "词语搭配积累"]},
+            {"chapter": "第三单元 识字", "knowledge_points": ["美食与传统节日识字", "汉字形体演变初步", "音序与部首查字典并用"]},
+            {"chapter": "第四单元（童心与童话）", "knowledge_points": ["彩色的梦类诗歌朗读", "仿写简单诗句", "按内容分段"]},
+            {"chapter": "第五单元（办法与道理）", "knowledge_points": ["寓言故事复述", "说话讲礼貌", "日积月累谚语"]},
+            {"chapter": "第六单元（自然与科技）", "knowledge_points": ["大自然奥秘短文", "提取关键信息", "写观察日记起步"]},
+            {"chapter": "第七、八单元（改变与世界）", "knowledge_points": ["童话续编", "借助提示讲故事", "形近字与同音字辨析"]}
+          ]
+        }
+      ]
+    },
+    "数学": {
+      "edition": "人教版",
+      "books": [
+        {
+          "book": "二年级上册",
+          "source": "人教版通用大纲（人教版数学·二年级上）",
+          "chapters": [
+            {"chapter": "长度单位", "knowledge_points": ["厘米和米的认识", "线段的初步认识", "用尺测量与估测"]},
+            {"chapter": "100 以内的加法和减法（二）", "knowledge_points": ["两位数进位加法", "两位数退位减法", "连加连减和加减混合", "解决比多比少问题"]},
+            {"chapter": "角的初步认识", "knowledge_points": ["角的各部分名称", "直角锐角钝角", "画角与比角"]},
+            {"chapter": "表内乘法（一）", "knowledge_points": ["乘法的初步认识", "2-6 的乘法口诀", "乘加乘减"]},
+            {"chapter": "观察物体（一）", "knowledge_points": ["从不同位置观察物体", "轴对称现象初步"]},
+            {"chapter": "表内乘法（二）", "knowledge_points": ["7-9 的乘法口诀", "口诀求积解决问题", "倍的认识初步"]},
+            {"chapter": "认识时间", "knowledge_points": ["时与分的关系", "几时几分认读", "合理推断时间"]}
+          ]
+        },
+        {
+          "book": "二年级下册",
+          "source": "人教版通用大纲（人教版数学·二年级下）",
+          "chapters": [
+            {"chapter": "数据收集整理", "knowledge_points": ["调查与记录", "简单统计表"]},
+            {"chapter": "表内除法（一）", "knowledge_points": ["平均分", "除法的初步认识", "用 2-6 的口诀求商"]},
+            {"chapter": "图形的运动（一）", "knowledge_points": ["轴对称图形", "平移现象", "旋转现象"]},
+            {"chapter": "表内除法（二）", "knowledge_points": ["用 7-9 的口诀求商", "解决平均分问题", "倍与除法的联系"]},
+            {"chapter": "混合运算", "knowledge_points": ["同级运算顺序", "含小括号的混合运算", "两步计算解决问题"]},
+            {"chapter": "有余数的除法", "knowledge_points": ["余数的意义", "余数与除数的关系", "租船进一法与去尾法"]},
+            {"chapter": "万以内数的认识", "knowledge_points": ["计数单位与数位", "万以内读写与比较", "近似数", "整百整千加减法"]},
+            {"chapter": "克和千克", "knowledge_points": ["质量单位认识", "克与千克换算", "估量物品质量"]}
+          ]
+        }
+      ]
+    },
+    "英语": {
+      "edition": "人教版（听说启蒙，三起点前）",
+      "books": [
+        {
+          "book": "二年级启蒙（上）",
+          "source": "人教版通用大纲（小学低段英语听说启蒙通用主线）",
+          "chapters": [
+            {"chapter": "Unit 1 Friends", "knowledge_points": ["朋友称呼词汇", "Who is he 句型"]},
+            {"chapter": "Unit 2 In the classroom", "knowledge_points": ["教室物品词汇", "There is 句型初步"]},
+            {"chapter": "Unit 3 Clothes", "knowledge_points": ["衣物词汇", "put on 表达"]},
+            {"chapter": "Unit 4 Time and daily life", "knowledge_points": ["整点半点表达", "What time is it"]},
+            {"chapter": "Unit 5 Seasons", "knowledge_points": ["四季词汇", "简单天气问答"]},
+            {"chapter": "Unit 6 Story time", "knowledge_points": ["简短故事听读", "角色表演复述"]}
+          ]
+        },
+        {
+          "book": "二年级启蒙（下）",
+          "source": "人教版通用大纲（小学低段英语听说启蒙通用主线）",
+          "chapters": [
+            {"chapter": "Unit 1 My day", "knowledge_points": ["日常活动词汇", "I get up at 句型"]},
+            {"chapter": "Unit 2 Food I like", "knowledge_points": ["食物词汇巩固", "like 与 don't like"]},
+            {"chapter": "Unit 3 Places", "knowledge_points": ["场所词汇", "Where is the 句型"]},
+            {"chapter": "Unit 4 Abilities", "knowledge_points": ["动作动词", "I can 句型"]},
+            {"chapter": "Unit 5 Sports and games", "knowledge_points": ["运动词汇", "Let's play 表达"]},
+            {"chapter": "Unit 6 Review and show", "knowledge_points": ["自然拼读复习", "简单自我介绍展示"]}
+          ]
+        }
+      ]
+    }
+  }
+}

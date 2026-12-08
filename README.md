@@ -308,15 +308,23 @@ B 组纯规则序（漏检 7 比现状还差）。挑证开启后 admission/care
 （年级规划/教材章节/知识点/解法/衔接，每条一个意图，`DP-09`）→ `plugins/learning/prompt_detail_plan.md`
 专用骨架（规划类周表+日表，问题类问题链+一个例题，不再走 `plugins/learning/prompt.md` 的通用四段）→
 `core/plan_check.py` 验收（年级锚点≥2、章节/知识点≥3、表/问题链、引用或缺口、通用黑名单、结尾完整），
-不过带失败项重写一次，仍不过由 `gap_action` 出确定性「本周行动表」，绝不用通用答案凑。本地没有课程地图的
-年级（高一/高三/初三/小学）由学段节点表+学科主线兜底，并写明「资料缺口」。`intent.deep_plan.specificity`
+不过带失败项重写一次，仍不过由 `gap_action` 出确定性「本周行动表」，绝不用通用答案凑。`intent.deep_plan.specificity`
 控制验收与专用骨架；`dsh.enabled` 打开后详细版由 DSH headless 生成，校验不过先让 DSH 按失败项重写、
 再由本地模型兜底，全不过才出确定性行动表。DSH 复用 `llm.api_key`（`dsh.key_from_config`）注入
 `GAOKE_API_KEY`+`DEEPSEEK_API_KEY`，profile 见 `~/.dsh/profiles/headless/cordis.patch.yml`。
-验收 `qc_detail_plan_check.py`（44 条）与 `qc_detail_plan_golden.py`（20 题真实链路：2026-12-07 18:06 全 20 题过
-针对性校验，plan_check_rate 1.0、年级锚点 0.95、教材锚点 0.95、引用 0.85、通用黑名单 0、中位 21.6s、p95 43.5s；小学/初三/高一
-等没有本地课程地图的年级改由提示词注入同年级主线，DSH 版不会被误判成通用答案）。模型接口一律直连
-（`core/llm.py` 的 `_opener()` 关掉系统代理），否则会误判「模型不可用」而整条链路降级。
+验收 `qc_detail_plan_check.py`（53 条）与 `qc_detail_plan_golden.py`（20 题真实链路：2026-12-07 18:06 全 20 题过
+针对性校验，plan_check_rate 1.0、年级锚点 0.95、教材锚点 0.95、引用 0.85、通用黑名单 0、中位 21.6s、p95 43.5s）。
+模型接口一律直连（`core/llm.py` 的 `_opener()` 关掉系统代理），否则会误判「模型不可用」而整条链路降级。
+
+**全学段课程地图（ADR-0058）**：`data/curriculum/` 覆盖一年级到高三 12 个年级（`primary1-6/junior1-3/
+high1-3.json`）+ 中学段 ability 板块图（`ability_*.json`，听说读写/作文阅读板块锚点），按人教版通用大纲
+编制、source 为版本口径文字。该目录经 `.gitignore` 白名单进库（`data/*` 把 `curriculum` 目录本身排除，
+单文件白名单穿不透，必须先放行目录再放行 json）——否则 clone 机上 `curriculum.load()` 静默返回空结构，
+D10 章节锚点链整体失效。`_GRADE_FILES` 双形态映射（「三年级」/「3年级」都命中同一地图）；
+幼儿园/学龄前不进地图（学龄前走 `age_action` 分龄里程碑路径）；小学不做 ability（无板块化题型概念）。
+地图齐全后，「无地图年级」的 stage_hints 注入与 `gap_action` 兜底转为**防御性**（只在地图文件缺失/损坏时
+触发），初一/初二的兜底条目已补齐（此前 `_STAGE_NODES` 缺这两键，`_stage_of` 返回空串兜底空转）；
+`gap_action` 只认语数英，问题类带物理/化学等学科时仍走缺口版。
 
 **制度语汇抢占（2026-11-16，仅 `routing.mode="rule"` 口径）**：问句里出现 `POLICY_WORDS`（选科/高考/赋分/必选/科目要求…，与时效闸门同一张表，见 `layers/rag.py`）时，先于普通词根最长匹配直接归升学政策官。否则「体育类目标专业必选哪些科目」会被「体育」2 字抢给特长发展专家——而特长/学科规划库是蓝皮书拆分版教研语料，没有官方溯源，角标链接和末尾清单全会落空（表现为「追问之后角标和链接就没了」，实际是路由错库）。
 

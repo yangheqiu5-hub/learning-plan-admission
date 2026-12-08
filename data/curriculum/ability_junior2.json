@@ -1,0 +1,63 @@
+{
+  "version": "2026-12-08",
+  "grade": "初二",
+  "note": "能力项地图（ADR-0055 D10）：按板块描述能力落点，供「听力怎么练」类问题取锚点。人教版通用大纲口径（ADR-0058）。",
+  "items": {
+    "听力": {
+      "subject": "英语",
+      "edition": "人教版 Go for it!",
+      "book": "八年级上、下册",
+      "chapter": "每单元 Section A 1b-2d 听力活动",
+      "knowledge_points": ["长对话主旨与细节", "数字时间价格快速记录", "因果关系听辨", "听力笔记缩写方法"],
+      "source": "人教版初中英语八年级 每单元 Section A 听力板块"
+    },
+    "阅读": {
+      "subject": "英语",
+      "edition": "人教版 Go for it!",
+      "book": "八年级上、下册",
+      "chapter": "每单元 Section B 2b 阅读语篇",
+      "knowledge_points": ["段落大意归纳", "比较级说明性语篇", "事件时间线梳理", "根据上下文猜词义"],
+      "source": "人教版初中英语八年级 每单元 Section B 阅读板块"
+    },
+    "语法": {
+      "subject": "英语",
+      "edition": "人教版 Go for it!",
+      "book": "八年级上、下册",
+      "chapter": "各单元 Grammar Focus",
+      "knowledge_points": ["一般过去时与过去进行时", "形容词副词比较级最高级", "if 条件句主将从现", "现在完成时初步"],
+      "source": "人教版初中英语八年级 Grammar Focus 板块"
+    },
+    "写作": {
+      "subject": "英语",
+      "edition": "人教版 Go for it!",
+      "book": "八年级上、下册",
+      "chapter": "每单元 Self Check 写作任务",
+      "knowledge_points": ["写假期经历的记叙文", "邀请函与回信", "描述流程（first/next/then）", "比较类短文"],
+      "source": "人教版初中英语八年级 每单元写作任务"
+    },
+    "作文": {
+      "subject": "语文",
+      "edition": "部编版",
+      "book": "八年级上、下册",
+      "chapter": "各单元写作实践",
+      "knowledge_points": ["新闻消息写作", "学写传记", "语言要连贯", "说明的顺序与方法", "学写游记"],
+      "source": "部编版初中语文八年级 单元写作实践板块"
+    },
+    "现代文阅读": {
+      "subject": "语文",
+      "edition": "部编版",
+      "book": "八年级上、下册",
+      "chapter": "各单元教读课文 + 自读课文",
+      "knowledge_points": ["说明文说明方法与语言准确性", "散文线索与情感", "传记人物品格分析", "圈点批注精读法"],
+      "source": "部编版初中语文八年级 单元阅读方法序列"
+    },
+    "古诗文": {
+      "subject": "语文",
+      "edition": "部编版",
+      "book": "八年级上、下册",
+      "chapter": "课文古诗文 + 课外古诗词诵读",
+      "knowledge_points": ["《三峡》《桃花源记》《小石潭记》必背", "文言实词虚词系统积累", "《礼记》《庄子》初读", "律诗与词的体裁常识"],
+      "source": "部编版初中语文八年级 古诗文篇目序列"
+    }
+  }
+}

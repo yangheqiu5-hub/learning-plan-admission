@@ -1,0 +1,98 @@
+{
+  "version": "2026-12-08",
+  "grade": "一年级",
+  "note": "按人教版通用大纲编制（部编版语文/人教版数学；一、二年级英语全国教材不一，按听说启蒙通用主线）。source 为版本口径，非逐册目录页；地区版本差异以学校本学期课本为准（ADR-0058）。",
+  "subjects": {
+    "语文": {
+      "edition": "部编版",
+      "books": [
+        {
+          "book": "一年级上册",
+          "source": "人教版通用大纲（部编版语文·一年级上）",
+          "chapters": [
+            {"chapter": "第一单元 识字（一）", "knowledge_points": ["常用独体字认读", "基本笔画与笔顺", "田字格书写规范"]},
+            {"chapter": "第二单元 汉语拼音（一）", "knowledge_points": ["单韵母与声母", "两拼音节拼读", "四声与标调规则"]},
+            {"chapter": "第三单元 汉语拼音（二）", "knowledge_points": ["复韵母与鼻韵母", "整体认读音节", "三拼音节连读"]},
+            {"chapter": "第四单元 课文（一）", "knowledge_points": ["自然与四季短文朗读", "量词与叠词积累", "一字组多词"]},
+            {"chapter": "第五单元 识字（二）", "knowledge_points": ["反义词与数量词", "形声字规律", "按偏旁归类识字"]},
+            {"chapter": "第六单元 课文（二）", "knowledge_points": ["儿童生活短文朗读", "问句与感叹句", "分角色朗读对话"]},
+            {"chapter": "第七、八单元 课文（三）", "knowledge_points": ["想象类短文朗读", "古诗背诵与大意", "借助图画阅读"]}
+          ]
+        },
+        {
+          "book": "一年级下册",
+          "source": "人教版通用大纲（部编版语文·一年级下）",
+          "chapters": [
+            {"chapter": "第一单元 识字（一）", "knowledge_points": ["春夏主题识字", "字谜识字方法", "词语搭配积累"]},
+            {"chapter": "第二单元 课文（心愿与家人）", "knowledge_points": ["家人主题短文朗读", "动词搭配积累", "读好对话语气"]},
+            {"chapter": "第三单元 课文（伙伴与生活）", "knowledge_points": ["连词成句", "音序查字典", "儿歌朗读背诵"]},
+            {"chapter": "第四单元 课文（自然与家）", "knowledge_points": ["春夏景物描写朗读", "古诗背诵与想象画面", "把句子说完整"]},
+            {"chapter": "第五单元 识字（二）", "knowledge_points": ["形近字辨析", "偏旁表义规律", "日常礼貌用语"]},
+            {"chapter": "第六、七单元 课文（习惯与道理）", "knowledge_points": ["童话故事复述", "利用形声字猜字音字义", "朗读节奏与停顿"]},
+            {"chapter": "第八单元 课文（问号与科学）", "knowledge_points": ["科普小短文阅读", "为什么句式提问", "看图讲故事"]}
+          ]
+        }
+      ]
+    },
+    "数学": {
+      "edition": "人教版",
+      "books": [
+        {
+          "book": "一年级上册",
+          "source": "人教版通用大纲（人教版数学·一年级上）",
+          "chapters": [
+            {"chapter": "数一数与比多少", "knowledge_points": ["1-10 的点数", "一一对应比多少", "分类数数"]},
+            {"chapter": "1-5 的认识和加减法", "knowledge_points": ["1-5 的基数与序数含义", "比大小与第几", "5 以内加法与减法", "0 的认识与加减"]},
+            {"chapter": "认识图形（一）", "knowledge_points": ["立体图形初步认识", "长方体与正方体区分", "圆柱与球"]},
+            {"chapter": "6-10 的认识和加减法", "knowledge_points": ["6-10 的数序与组成", "10 以内加法与减法", "看图列式", "连加连减与加减混合"]},
+            {"chapter": "11-20 各数的认识", "knowledge_points": ["数位初步（十位个位）", "11-20 的读写", "10 加几与相应减法"]},
+            {"chapter": "认识钟表", "knowledge_points": ["整时认读", "半时认读", "时间的日常表达"]},
+            {"chapter": "20 以内的进位加法", "knowledge_points": ["凑十法", "9 加几与 8、7、6 加几", "解决求总数问题"]}
+          ]
+        },
+        {
+          "book": "一年级下册",
+          "source": "人教版通用大纲（人教版数学·一年级下）",
+          "chapters": [
+            {"chapter": "认识图形（二）", "knowledge_points": ["平面图形初步认识", "七巧板拼组", "图形的分割与组合"]},
+            {"chapter": "20 以内的退位减法", "knowledge_points": ["破十法与平十法", "十几减 9 与十几减几", "求相差数问题"]},
+            {"chapter": "分类与整理", "knowledge_points": ["按标准分类", "简单统计表"]},
+            {"chapter": "100 以内数的认识", "knowledge_points": ["数数与数的组成", "读数写数", "比较大小", "整十数加减一位数"]},
+            {"chapter": "认识人民币", "knowledge_points": ["元角分认识", "人民币换算", "简单购物计算"]},
+            {"chapter": "100 以内的加法和减法（一）", "knowledge_points": ["整十数加减整十数", "两位数加减一位数与整十数", "小括号的认识"]},
+            {"chapter": "找规律", "knowledge_points": ["图形与数字排列规律", "找规律接着画", "自己创造规律"]}
+          ]
+        }
+      ]
+    },
+    "英语": {
+      "edition": "人教版（听说启蒙，三起点前）",
+      "books": [
+        {
+          "book": "一年级启蒙（上）",
+          "source": "人教版通用大纲（小学低段英语听说启蒙通用主线）",
+          "chapters": [
+            {"chapter": "Unit 1 Hello", "knowledge_points": ["打招呼与自我介绍", "字母 A-N 认读"]},
+            {"chapter": "Unit 2 Colours", "knowledge_points": ["颜色词汇", "字母 O-Z 认读"]},
+            {"chapter": "Unit 3 Numbers", "knowledge_points": ["数字 1-10", "数数问答"]},
+            {"chapter": "Unit 4 My family", "knowledge_points": ["家庭称谓词汇", "This is 句型"]},
+            {"chapter": "Unit 5 Animals", "knowledge_points": ["动物词汇", "I like 表达"]},
+            {"chapter": "Unit 6 School things", "knowledge_points": ["文具词汇", "课堂用语跟读"]}
+          ]
+        },
+        {
+          "book": "一年级启蒙（下）",
+          "source": "人教版通用大纲（小学低段英语听说启蒙通用主线）",
+          "chapters": [
+            {"chapter": "Unit 1 Alphabet and sounds", "knowledge_points": ["26 个字母书写顺序", "字母音与自然拼读起步"]},
+            {"chapter": "Unit 2 My body", "knowledge_points": ["身体部位词汇", "指令动作回应"]},
+            {"chapter": "Unit 3 Classroom language", "knowledge_points": ["课堂指令句", "祈使句跟读"]},
+            {"chapter": "Unit 4 Weather", "knowledge_points": ["天气词汇", "It's sunny 表达"]},
+            {"chapter": "Unit 5 Food and fruit", "knowledge_points": ["食物水果词汇", "I like 句型巩固"]},
+            {"chapter": "Unit 6 Feelings", "knowledge_points": ["情绪词汇", "简单问答互动"]}
+          ]
+        }
+      ]
+    }
+  }
+}

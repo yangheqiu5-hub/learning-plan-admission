@@ -22,6 +22,11 @@ data/*
 !data/kb_alias.json
 # 例外：districts 是区县字典（冲突检测用；公开行政区划，无密钥），随分支提交
 !data/districts.json
+# 例外：curriculum 是本地课程地图（ADR-0055 D10 / ADR-0058 全学段；章节/知识点锚点；
+# 纯教材目录声明，无密钥），必须进版本控制。data/* 把 curriculum 目录本身排除了，
+# git 不进被排除的目录，所以必须先放行目录再放行 json，单文件白名单穿不透。
+!data/curriculum/
+!data/curriculum/*.json
 
 # ---- Python ----
 __pycache__/

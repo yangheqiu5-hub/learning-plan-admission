@@ -1438,7 +1438,8 @@ doc/企微问答知识库.xlsx  394 条阿留/e生涯实测问答（字数基准
   全套回归全绿（grade 70 / route 10 / type_flow 22 / deep_mode 31 / next_q 12 / profile 45 /
   report_gate 15 / refs / llm_conf 11 / empty_retry 6 / ops / tunnel）。
 
-【ADR-0058 · 只有官方政策才标号附链接（2026-12-07 用户提的口径）】
+【ADR-0057 · 只有官方政策才标号附链接（2026-12-07 用户提的口径；本条原记为 0058，
+  2026-12-08 更正——docs/adr/ 落盘编号是 0057，0058 已被全学段课程地图占用）】
 【病】三年级寒假学习规划这类题的答案末尾挂着「政策原文（可点开核对）」清单，里面是第一范文网、
   新浪、腾讯文库的链接，正文还标 [9][10] 角标。用户原话：「这些联网检索的学习计划、学习资料
   都不算政策，你检索的网站也都不是官方网站，所以不需要可以超链接的角标……只有官方政策才需要，
@@ -1467,3 +1468,26 @@ doc/企微问答知识库.xlsx  394 条阿留/e生涯实测问答（字数基准
   prompt_detail_plan.md 剧本接管、answer_note 不再追加任务）。我的 _direct_search_on / web_kind /
   _merge_cap / links 官方过滤都保留着。注意：data/curriculum/ 只有 high2.json（高二），
   一至九年级没有地图 → build_plan_queries 只发 plan 一条、不发教材层（三年级暂时无篇目）。
+
+【ADR-0058 · 全学段课程地图与落库（2026-12-08，并行会话发现落库问题）】
+【病三条】① data/curriculum/ 被 .gitignore 的 data/* 挡住没进库（high2/ability_high2 都没进），
+  curriculum.load() 对缺失文件静默返回空结构——本机正常、clone 机 D10 章节锚点链整体失效且测不出；
+  ②只有高二一份地图，小学/初一/初三/高一/高三走 gap_action 通用兜底（「前两章」不是真实章名）；
+  ③ plan_check 的 _STAGE_NODES/_STAGE_ANCHORS 缺初一/初二（_stage_of 返回空串，兜底空转）。
+【治①落库】走 .gitignore 白名单（先例 kb_scope 等五个），不用 add -f：data/* 把 curriculum 目录
+  本身排除，单文件 ! 白名单穿不透，必须「!data/curriculum/ + !data/curriculum/*.json」两行。
+【治②编制】12 年级全地图（primary1-6/junior1-3/high1/high3 + 既有 high2）+ 5 份 ability
+  （junior1-3/high1/high3 + 既有 high2）。source 用版本口径文字（「人教版通用大纲（部编版语文·一年级上）」），
+  非逐册 URL；小学一二年英语按听说启蒙主线（PEP 是三起点）；高三按一轮二轮复习专题组织；
+  小学不做 ability（无板块化题型）；幼儿园不做主地图（学龄前走 age_action，既有设计）。
+【治③代码】curriculum.py: _GRADE_FILES 双形态映射（「三年级」与「3年级」都收，档案传汉字形态、
+  explicit_grade 抓阿拉伯形态）；_ability_path(grade) 替代写死的 ability_high2；ability 的 grade
+  校验按映射名等价（「3年级」能命中文件里写「三年级」的地图）。plan_check.py: _STAGE_NODES/
+  _STAGE_ANCHORS 补初一初二、_STAGE_TERM_ALIASES 补初一初二初三（模型常写「有理数」「全等三角形」）。
+【行为变化】原「无地图年级」分支（prompt.py stage_hints 注入、check 无 entries 判定）转为防御性——
+  只在地图文件缺失/损坏时触发；golden 原走适配器的 7 题转走真实章名锚点（chapter 全串匹配），需复验。
+【验收】qc_detail_plan_check.py 53/53（新增全学段地图组：12 年级结构合法/双形态/三科条目/幼儿园不进
+  地图/初一 ability 命中/小学无 ability/初一初二兜底不空转）；学段适配器组改为显式空 entries（测兜底
+  机制本身——gap_action 只认语数英，「初二物理」返回空串是既定行为不是 bug）。qc_deep_plan_check
+  86 项、qc_grade_check 70 项回归全绿。
+【坑】「学段适配器」断言若出非语数英学科的题（物理/化学），gap_action 直接空串——测试题要在语数英内。

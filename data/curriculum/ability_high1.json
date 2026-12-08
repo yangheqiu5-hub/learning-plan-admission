@@ -1,0 +1,63 @@
+{
+  "version": "2026-12-08",
+  "grade": "高一",
+  "note": "能力项地图（ADR-0055 D10）：按听说读写板块描述能力落点，供「听力怎么练」类问题取锚点。人教版通用大纲口径（ADR-0058）。",
+  "items": {
+    "听力": {
+      "subject": "英语",
+      "edition": "人教版",
+      "book": "必修第一、二册",
+      "chapter": "每单元 Listening and Speaking 板块",
+      "knowledge_points": ["听主旨抓关键词", "数字与时间信息", "对话场景与人物关系推断", "听后复述要点"],
+      "source": "人教版高中英语必修一/二 每单元 Listening and Speaking 板块"
+    },
+    "阅读": {
+      "subject": "英语",
+      "edition": "人教版",
+      "book": "必修第一、二册",
+      "chapter": "每单元 Reading and Thinking 语篇",
+      "knowledge_points": ["说明文与记叙文结构", "段落主题句定位", "细节理解与推理判断", "词块积累（话题词汇）"],
+      "source": "人教版高中英语必修一/二 每单元 Reading and Thinking 板块"
+    },
+    "语法": {
+      "subject": "英语",
+      "edition": "人教版",
+      "book": "必修第一、二册",
+      "chapter": "Discovering Useful Structures",
+      "knowledge_points": ["定语从句（关系代词/副词）", "被动语态各时态", "名词性从句初步", "过去分词做定状语"],
+      "source": "人教版高中英语必修一/二 Discovering Useful Structures 板块"
+    },
+    "写作": {
+      "subject": "英语",
+      "edition": "人教版",
+      "book": "必修第一、二册",
+      "chapter": "每单元 Writing 任务",
+      "knowledge_points": ["建议信与邀请函框架", "个人经历记叙文", "篇章衔接词使用", "句式升级（定语从句仿写）"],
+      "source": "人教版高中英语必修一/二 每单元 Writing 板块"
+    },
+    "作文": {
+      "subject": "语文",
+      "edition": "部编版",
+      "book": "必修上、下册",
+      "chapter": "各单元写作任务",
+      "knowledge_points": ["学写新诗", "写人要凸显个性", "议论要有理有据", "如何清晰地说明事理"],
+      "source": "部编版高中语文必修上/下 单元写作任务序列"
+    },
+    "现代文阅读": {
+      "subject": "语文",
+      "edition": "部编版",
+      "book": "必修上、下册",
+      "chapter": "各单元教读课文与学习任务",
+      "knowledge_points": ["文学短评写作", "新闻与通讯的阅读策略", "整本书阅读《乡土中国》", "信息类文本比对整合"],
+      "source": "部编版高中语文必修上/下 单元学习任务序列"
+    },
+    "古诗文": {
+      "subject": "语文",
+      "edition": "部编版",
+      "book": "必修上、下册",
+      "chapter": "课文古诗文 + 古诗词诵读",
+      "knowledge_points": ["《短歌行》《梦游天姥吟留别》《登高》《念奴娇》必背", "《劝学》《师说》文言积累", "《谏太宗十思疏》《阿房宫赋》", "意象意境鉴赏方法"],
+      "source": "部编版高中语文必修上/下 古诗文篇目序列"
+    }
+  }
+}
