@@ -60,6 +60,130 @@ refcheck.LOG = LOG  # 后验模块只订阅同一个 logger，不自己建
 
 _LINK_CITE_RE = re.compile(r"\[(\d{1,2})\]")
 
+# 正文里的 Markdown 链接（模型自己写出来的）。ADR-0062：白名单制——只有本轮证据
+# 里真实存在的官方 links 才允许出现在正文，其余整条删除。
+# 起因（2026-12-08 实测）：桥接挂掉走 mock 兜底、模型没资料硬答北京高考，
+# 还模仿代码追加的「政策原文（可点开核对）」格式**自造**了一条 gaokao.cn 的
+# 假链接（该域不是官方域、也不在任何 evidence 里）——家长点开以为是官方出处。
+# 提示词只约束了「只有官方才附链接」，没约束「不许自己编网址」，模型就编了。
+_MD_LINK_RE = re.compile(r"\[([^\]]*)\]\((https?://[^)\s]+)\)")
+# 裸 URL：模型有时不写 Markdown 外壳、直接甩网址。白名单外的整条删。
+_BARE_URL_RE = re.compile(r"(?<!\]\()https?://[^\s)\]，。；]+")
+# 模型越权模仿的「政策原文」段（含分隔线与其后的列表项），剥完链接后为空则整段删
+_FAKE_SECTION_RE = re.compile(
+    r"\n*\s*---\s*\n+\s*\*\*政策原文（可点开核对）\*\*[^\n]*\n(?:[^\n]+\n)*", re.M)
+
+
+class LinkGuard:
+    """流式链接守卫（ADR-0062）：边收边剥掉不在官方白名单里的链接。
+
+    流式撤不回已推的内容，所以必须在推送前拦。链接不会跨行，按行缓冲即可：
+    缓冲里没有 "http" 就立刻整块推出（零延迟）；含 "http" 时等这一行结束再
+    清洗（最多延迟一行，家长无感）。
+    """
+
+    def __init__(self, evidence):
+        self.evidence = evidence or []
+        self.buf = ""
+
+    def feed(self, piece):
+        if not piece:
+            return ""
+        self.buf += piece
+        if "http" not in self.buf:
+            out, self.buf = self.buf, ""
+            return out
+        i = self.buf.rfind("\n")
+        if i < 0:
+            return ""          # 含链接的半行，等换行
+        head, self.buf = self.buf[:i + 1], self.buf[i + 1:]
+        return self._clean(head)
+
+    def flush(self):
+        out, self.buf = self.buf, ""
+        return self._clean(out) if out else ""
+
+    def _clean(self, chunk):
+        cleaned, n = sanitize_links(chunk, self.evidence)
+        if n:
+            LOG.warning("[ADR-0062] 正文自造链接已剥除 %d 条（不在本轮官方证据白名单）", n)
+        return cleaned
+
+
+def sanitize_links(text, evidence):
+    """删掉正文里不在本轮证据官方白名单中的链接（保留标题文字）。
+
+    白名单 = 本轮 evidence 里所有 links[].url（ADR-0057 已保证只有官方域才有
+    links）+ 它们的域名根（同一官方站点下的其它页面路径也放行，模型有时写
+    「详见 xxx.gov.cn」的首页而不是完整路径）。
+    只删链接外壳、保留标题文字：家长仍看到那句话，只是不能点。
+    """
+    body = text or ""
+    if not body:
+        return body, 0
+    allowed_urls, allowed_hosts = set(), set()
+    for e in evidence or []:
+        for link in (e.get("links") or []):
+            url = str(link.get("url") or "")
+            if not url.startswith("http"):
+                continue
+            allowed_urls.add(url.rstrip("/"))
+            try:
+                from urllib.parse import urlparse
+                host = (urlparse(url).hostname or "").lower()
+                if host:
+                    allowed_hosts.add(host)
+            except Exception:
+                pass
+    dropped = []
+
+    def _repl(m):
+        label, url = m.group(1), m.group(2)
+        if url.rstrip("/") in allowed_urls:
+            return m.group(0)
+        try:
+            from urllib.parse import urlparse
+            host = (urlparse(url).hostname or "").lower()
+        except Exception:
+            host = ""
+        # 同官方站点的其它路径也放行（不让模型因为少写一个路径就被剥链接）
+        if host and any(host == h or host.endswith("." + h) or h.endswith("." + host)
+                        for h in allowed_hosts):
+            return m.group(0)
+        dropped.append(url)
+        return label  # 去掉链接外壳，保留文字
+
+    out = _MD_LINK_RE.sub(_repl, body)
+
+    # 裸 URL（不带 Markdown 外壳）同样按白名单处理：不在白名单的整条删掉。
+    # (?<!\]\() 排除刚保留下来的 Markdown 链接里的 URL，避免重复处理。
+    def _bare_repl(m):
+        url = m.group(0)
+        if url.rstrip("/") in allowed_urls:
+            return m.group(0)
+        try:
+            from urllib.parse import urlparse
+            host = (urlparse(url).hostname or "").lower()
+        except Exception:
+            host = ""
+        if host and any(host == h or host.endswith("." + h) or h.endswith("." + host)
+                        for h in allowed_hosts):
+            return m.group(0)
+        dropped.append(url)
+        return ""
+
+    out = _BARE_URL_RE.sub(_bare_repl, out)
+
+    # 「政策原文（可点开核对）」是**代码**追加清单专用标题（ADR-0057）。模型自己
+    # 写这个标题 = 越权模仿输出格式（2026-12-08 北京题就是这么伪造出一条假链接）。
+    # 剥完链接后若该段已无任何 URL，整段删掉——不留空标题给家长看。
+    def _sec_repl(m):
+        block = m.group(0)
+        return block if "http" in block else ""
+
+    out = _FAKE_SECTION_RE.sub(_sec_repl, out)
+    return out, len(dropped)
+
 # 静态白名单（lan-share 01）：URL → 仓库内文件。整仓可下载是内网分享的泄密洞
 # （/config.json 带密钥、/server.py、logs、data 全都 GET 得到），发链接前必须收紧。
 # 新增静态页（如 /admin）在此登记；漏登记最多打不开页面，白名单漏放不会泄仓库。
@@ -580,19 +704,30 @@ class Handler(BaseHTTPRequestHandler):
             raise ConsultFallback(str(exc) or exc.__class__.__name__) from exc
         self._sse_start()
         out, first_at, closed = [], None, False
+        # ADR-0062：流式链接守卫——模型自造的网址（不在本轮官方证据白名单）边收边剥，
+        # 不等到整段结束（流式撤不回已推内容，必须推之前拦）。
+        _guard = LinkGuard(evidence)
         try:
             try:
                 if first_piece:
                     first_at = time.time() - t_gen
                     LOG.info("[%s] G-08 首字到达 %.1fs", rid, first_at)
-                    out.append(first_piece)
-                    self._sse_send({"t": first_piece})
+                    _safe = _guard.feed(first_piece)
+                    if _safe:
+                        out.append(_safe)
+                        self._sse_send({"t": _safe})
                 for piece in it:
                     if first_at is None:
                         first_at = time.time() - t_gen
                         LOG.info("[%s] G-08 首字到达 %.1fs", rid, first_at)
-                    out.append(piece)
-                    self._sse_send({"t": piece})
+                    _safe = _guard.feed(piece)
+                    if _safe:
+                        out.append(_safe)
+                        self._sse_send({"t": _safe})
+                _tail = _guard.flush()
+                if _tail:
+                    out.append(_tail)
+                    self._sse_send({"t": _tail})
             except Exception as exc:
                 LOG.warning("[%s] G-09 模型调用失败：%s", rid, exc)
                 self._sse_send({"error": "%s" % exc})
@@ -1917,6 +2052,8 @@ class Handler(BaseHTTPRequestHandler):
                     # 自动重试一次；仍为空就推兜底文案——不让家长看到空白页面。
                     # 两条路径都记 G-17；异常仍走 G-09，不重复兜底。
                     _pre_text = (_pre or {}).get("text") or ""
+                    # ADR-0062：流式链接守卫，同问诊流——白名单外的自造网址边收边剥
+                    _guard = LinkGuard(evidence)
                     for _att in (1, 2):
                         try:
                             _pieces = ([_pre_text[i:i + 12]
@@ -1926,9 +2063,17 @@ class Handler(BaseHTTPRequestHandler):
                                 if first_at[0] is None:
                                     first_at[0] = time.time() - t_gen
                                     LOG.info("[%s] G-08 首字到达 %.1fs", rid, first_at[0])
-                                out_chars[0] += len(piece)
-                                out_text.append(piece)
-                                self._sse_send({"t": piece})
+                                _safe = _guard.feed(piece)
+                                if not _safe:
+                                    continue
+                                out_chars[0] += len(_safe)
+                                out_text.append(_safe)
+                                self._sse_send({"t": _safe})
+                            _tail_guard = _guard.flush()
+                            if _tail_guard:
+                                out_chars[0] += len(_tail_guard)
+                                out_text.append(_tail_guard)
+                                self._sse_send({"t": _tail_guard})
                         except Exception as exc:
                             LOG.warning("[%s] G-09 模型调用失败：%s", rid, exc)
                             self._sse_send({"error": "%s" % exc})

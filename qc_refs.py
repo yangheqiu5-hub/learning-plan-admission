@@ -189,6 +189,46 @@ def main():
     check("G-14：正文自造数字仍然照报", "2027" in r2["untraceable"] and "25" in r2["untraceable"], r2)
 
     print("")
+    print("ADR-0062 正文链接白名单（模型自造网址必须剥除）")
+    print("")
+
+    from server import sanitize_links, LinkGuard  # noqa: E402
+
+    _ev_official = [{"id": 1, "links": [{"url": "https://www.bjeea.cn/a.html", "title": "北京规定"}]}]
+
+    # 2026-12-08 实测：桥接挂掉走 mock，模型硬答北京高考并自造 gaokao.cn 假链接，
+    # 还模仿代码的「政策原文（可点开核对）」标题
+    _fake = ("结论…\n\n---\n\n**政策原文（可点开核对）**\n"
+             "- [北京新高考政策解读](https://www.gaokao.cn/x.html)\n\n"
+             "> **说明**：本次答案由 AI 检索资料生成。\n")
+    _o, _n = sanitize_links(_fake, _ev_official)
+    check("自造链接（gaokao.cn）被剥除", "gaokao" not in _o, _o)
+    check("越权模仿的「政策原文」标题整段清除（连同其伪标题文字）",
+          "政策原文" not in _o and "北京新高考政策解读" not in _o, _o)
+    # 但正文里普通句子中的链接被剥时，文字必须留下（只是不能点）
+    _inline, _ = sanitize_links("详见[某某解读](https://www.gaokao.cn/z.html)一文。", _ev_official)
+    check("正文内联链接剥壳后保留文字", "某某解读" in _inline and "gaokao" not in _inline, _inline)
+
+    _ev2 = [{"id": 1, "links": [{"url": "https://www.bjeea.cn/html/a.html", "title": "北京"}]}]
+    check("官方链接原样保留",
+          "bjeea.cn/html/a.html" in sanitize_links("[北京](https://www.bjeea.cn/html/a.html)", _ev2)[0])
+    check("同官方站点其它路径放行",
+          sanitize_links("[北京](https://www.bjeea.cn/other/x.html)", _ev2)[1] == 0)
+    check("无证据时任何链接都剥",
+          sanitize_links("见[某文](https://x.com/a)", [])[1] == 1)
+    check("裸 URL 白名单外被删",
+          sanitize_links("参考 https://www.gaokao.cn/abc 吧", _ev2)[1] == 1)
+
+    _g = LinkGuard(_ev2)
+    _parts = [_g.feed("先说结论："), _g.feed("北京 3+3。"),
+              _g.feed("\n\n---\n\n**政策原文（可点开核对）**\n- [假](https://www.gaokao.cn/y.html)\n"),
+              _g.feed("继续正文。")]
+    _parts.append(_g.flush())
+    _streamed = "".join(_parts)
+    check("流式守卫：自造链接不落屏", "gaokao" not in _streamed and "政策原文" not in _streamed, _streamed)
+    check("流式守卫：正文首尾完整", "先说结论" in _streamed and "继续正文" in _streamed, _streamed)
+
+    print("")
     if FAIL:
         print("未通过 %d 项：%s" % (len(FAIL), "、".join(FAIL)))
         return 1
