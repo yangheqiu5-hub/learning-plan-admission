@@ -28,7 +28,8 @@
     "temperature": 0.4,
     "max_tokens": 4000,
     "timeout": 120,
-    "thinking": "disabled"
+    "thinking": "disabled",
+    "first_token_timeout": 90
   },
   "occupation": {
     "enabled": true
@@ -1424,7 +1425,7 @@
       "web_per_query": 4,
       "specificity": true,
       "max_tokens": 3600,
-      "timeout": 120,
+      "timeout": 60,
       "check": {
         "enabled": true,
         "max_retry": 1

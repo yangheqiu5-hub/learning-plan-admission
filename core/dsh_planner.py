@@ -40,7 +40,7 @@ def _key(c, cfg, env):
 
 
 def _exe(c):
-    """解析 dsh 可执行文件。
+    r"""解析 dsh 可执行文件。
 
     Windows 上 PATH 里的 dsh 是 npm 的 dsh.cmd，内容是 "%~dp0\node.exe ...
     dsh.js"；而桌面版自带的 runtime/cli/bin/dsh.cmd 被改写过，
@@ -90,6 +90,24 @@ def status(cfg):
     }
 
 
+def _kill_tree(p):
+    """超时清理整棵进程树（ADR-0059）。
+
+    Popen 在 shell=True 时的 PID 是 cmd.exe，只杀它 node 会变成孤儿继续跑；
+    Windows 用 taskkill /T /F 连子树一起杀，其他平台退化为 kill。
+    清理失败不抛——超时本身已要回退本地链路，别让清理问题盖住真因。
+    """
+    try:
+        if os.name == "nt":
+            subprocess.run(["taskkill", "/T", "/F", "/PID", str(p.pid)],
+                           capture_output=True, timeout=10)
+        else:
+            p.kill()
+        p.wait(timeout=10)
+    except Exception as exc:
+        LOG.warning("DSH 超时后的进程树清理未完成（pid=%s）：%s", p.pid, exc)
+
+
 def generate(prompt, cfg, rid="-"):
     """调 dsh headless 生成一版详细规划；失败抛异常，由调用方回退本地链路。"""
     c = cfg_of(cfg).get("dsh") or {}
@@ -117,15 +135,20 @@ def generate(prompt, cfg, rid="-"):
     else:
         run_cmd = cmd
     LOG.info("[%s] DP-11 调用 DSH headless | profile=%s | timeout=%ss", rid, profile, timeout)
+    # 不用 subprocess.run 的 timeout：它只杀直接子进程（shell=True 时是 cmd.exe），
+    # node 孙进程会残留并随次数积累（ADR-0059）。Popen 拿 PID，超时先 taskkill /T
+    # 清整棵树再抛，由调用方回退本地链路。
+    p = subprocess.Popen(run_cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                         stderr=subprocess.PIPE, cwd=_ROOT, env=env, shell=use_shell)
     try:
-        r = subprocess.run(run_cmd,
-                           input=prompt.encode("utf-8"), capture_output=True,
-                           timeout=timeout, cwd=_ROOT, env=env, shell=use_shell)
+        out_b, err_b = p.communicate(prompt.encode("utf-8"), timeout=timeout)
     except subprocess.TimeoutExpired:
-        raise RuntimeError("DSH 超时 %ss" % timeout)
-    out = (r.stdout or b"").decode("utf-8", "replace").strip()
-    err = (r.stderr or b"").decode("utf-8", "replace").strip()
-    if r.returncode != 0 or not out:
-        raise RuntimeError("DSH 失败 rc=%s: %s" % (r.returncode, (err or out)[:300]))
+        _kill_tree(p)
+        raise RuntimeError("DSH 超时 %ss（进程树已清理，回退本地生成）" % timeout)
+    rc = p.returncode
+    out = (out_b or b"").decode("utf-8", "replace").strip()
+    err = (err_b or b"").decode("utf-8", "replace").strip()
+    if rc != 0 or not out:
+        raise RuntimeError("DSH 失败 rc=%s: %s" % (rc, (err or out)[:300]))
     LOG.info("[%s] DP-11 DSH 返回 %d 字", rid, len(out))
     return out

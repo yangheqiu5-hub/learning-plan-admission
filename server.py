@@ -1822,11 +1822,25 @@ class Handler(BaseHTTPRequestHandler):
                 _dp_cur = curriculum_map.for_brief(_dp_brief)
             _detail_mode = "detail_plan" if _dp_brief else answer_mode
             _pre = None
+            # ADR-0059：先开流再生成。详细版整条链（DSH→本地→适配器）最坏可拖到分钟级，
+            # 放在 _sse_start 之后家长端连接迟迟不建立、中途断线只能干等；先开流（前端
+            # 等待气泡继续轮换生活化文案），生成完照旧 12 字/帧伪流式推送。
+            self._sse_start()
             if llm_ready(cfg):  # 生成侧沿用 prepare 写入的类型缓存，不重发判定模型
 
-                messages = build_messages(question, agent, child_for_prompt, slots, evidence,
-                                          gate, kind, intent, coverage, mode=_detail_mode,
-                                          note=note, brief=_dp_brief, curriculum=_dp_cur)
+                try:
+                    messages = build_messages(question, agent, child_for_prompt, slots, evidence,
+                                              gate, kind, intent, coverage, mode=_detail_mode,
+                                              note=note, brief=_dp_brief, curriculum=_dp_cur)
+                except Exception as exc:
+                    # 开流后不能再裸抛（前端会半截挂死），按 G-09 口径推错误文案收流
+                    LOG.warning("[%s] G-09 提示词组装失败：%s", rid, exc)
+                    self._sse_send({"error": "%s" % exc})
+                    msg = ("\n\n> **这次没能生成回答。** 模型服务返回：%s\n>\n"
+                           "> 直接再发一次同样的问题即可重试。\n" % exc)
+                    self._sse_send({"t": msg})
+                    self._sse_send({"done": True})
+                    return
                 sys_len = sum(len(m.get("content") or "") for m in messages)
                 ev_len = sum(len(e.get("content") or "") for e in evidence)
                 _cands = llm_candidates(cfg)
@@ -1845,7 +1859,6 @@ class Handler(BaseHTTPRequestHandler):
                                  rid, _pre.get("engine"), _pre.get("ok"), _pre.get("gap"),
                                  "；".join((_pre.get("result") or {}).get("failed") or [])[:300])
 
-            self._sse_start()
             try:
                 if llm_ready(cfg):
                     # ADR-0044：空输出保底。模型正常结束却一个字都没返回时（不是异常），

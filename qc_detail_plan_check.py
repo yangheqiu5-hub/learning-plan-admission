@@ -223,6 +223,18 @@ def main():
     check("缺口版：先给这周能做的动作，不只列缺什么",
           "这周先做这三步" in gap and "限时" in gap)
 
+    # ADR-0059：有地图年级 [C] 引用是硬性——缺口声明不能再替代（golden 实测
+    # h2-wenyan/h2-composition 零 [C] 靠一句缺口过关）；无地图维持旧口径。
+    no_c = plan_check.check(good.replace("[C1]", "第五章").replace("[C2]", "5.2"),
+                            b_diff, ev, b_diff["curriculum"])
+    check("答案校验：有地图零 [C] 引用被拦（缺口声明不能替代）",
+          not no_c["ok"] and any("课程地图引用不足" in x for x in no_c["failed"]),
+          json.dumps(no_c["failed"], ensure_ascii=False)[:200])
+    b_nomap = {"grade": "高一", "kind": "plan", "subjects": ["数学", "语文", "英语"]}
+    keep_c = plan_check.check(good.replace("高二", "高一", 1), b_nomap, [], [])
+    check("答案校验：无地图（entries 空）缺口声明口径不变",
+          "课程地图引用不足" not in "；".join(keep_c.get("failed") or []))
+
     # ── 学段适配器（地图缺失时的确定性兜底）────────────────────────
     # ADR-0058 全学段地图落地后，高一/高三/初三/小学都有真实地图，这段测的是
     # 「地图文件缺失/损坏」时的兜底链路本身：显式传空 entries 模拟无地图。

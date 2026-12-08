@@ -1491,3 +1491,23 @@ doc/企微问答知识库.xlsx  394 条阿留/e生涯实测问答（字数基准
   机制本身——gap_action 只认语数英，「初二物理」返回空串是既定行为不是 bug）。qc_deep_plan_check
   86 项、qc_grade_check 70 项回归全绿。
 【坑】「学段适配器」断言若出非语数英学科的题（物理/化学），gap_action 直接空串——测试题要在语数英内。
+
+【ADR-0059 · 详细版引用硬性与超时收紧（2026-12-08，治 ADR-0055 遗留粗糙处②③）】
+【治①引用硬性】plan_check.check() 原判定 citation>=2 或 gap>=1——缺口声明一次即可完全绕过引用，
+  h2-wenyan/h2-composition 有地图却零 [C] 引用就这么过的关。改：entries 非空时 [C]>=1 硬性
+  （缺口不能替代，进 failed 走既有 retry_note 重写）；entries 空维持旧口径；age 类提前 return 不受影响。
+  幂等：gap_version/gap_action 的确定性产物自带 [C]，不会被误杀。
+【治②超时】deep_plan.timeout 120→60（147.7s=读超时挂满 120s 才切备用；正常生成 17-40s，
+  per-read 只在挂起时触发）；dsh.timeout 维持 120（无中间输出误杀风险大，回退链有 60s 兜底）；
+  llm.first_token_timeout 提为配置键（原是 llm_stream_iter 签名硬编码 90 且无键；注意详细版走非流式
+  llm_complete 本就不受首字死线约束，只有 per-read 的 deep_plan.timeout）。
+【治③DSH 进程树】subprocess.run(timeout) 只杀 cmd.exe 直接子进程、node 孙进程残留——改 Popen+
+  communicate(timeout)+超时先 taskkill /T /F /PID 清树再抛（清理失败只 warning 不盖真因）。
+【治④先开流】server.py _sse_start() 提前到 generate 之前，build_messages 包 try（开流后裸抛=前端
+  半截挂死，失败按 G-09 推错误帧收流）。等待文案不推帧——SSE t 帧追加渲染撤不掉会永久留在正文，
+  且前端已有 WORK_LINES 三点跳动气泡；改为 app.js WORK_LINES 增补两句两可文案
+  （「这份内容多，我仔细一点…」「正在逐条核对，不着急…」）。
+【顺手修】app.js 历史遗留的重复 pickWorkLine+setInterval 块（双 interval 竞争改同一节点）删掉一份。
+【验收】qc_detail_plan_check 55/55（新增：有地图零 [C] 被拦/entries 空口径不变）、qc_llm_conf 11/11、
+  qc_profile_check 45/45、qc_deep_mode_check 31/31、qc_report_gate 15/15。
+【观察项】golden 复验：citation 预期 0.85→≥0.95；p95（重写可能增加）与 DSH 版在 [C] 硬性下的通过率。

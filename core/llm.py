@@ -222,13 +222,21 @@ def _stream_once(llm, messages, first_token_timeout):
                     llm.get("model"), llm.get("max_tokens"))
 
 
-def llm_stream_iter(cfg, messages, first_token_timeout=90):
+def llm_stream_iter(cfg, messages, first_token_timeout=None):
     """主 → 备依次尝试；同一候选失败先原样重试一次再换下一个。
 
     只有「还没吐出任何字」时失败才允许重试/切换，避免半截拼接。
     deepseek 首字 2.5-10s、偶发抖动，慢可以接受，断了重试就行；
     一次失败就切备用会让 glm 悄悄接管大量回答，先重试再说。
+    首字死线从 config 的 llm.first_token_timeout 读（默认 90，ADR-0059
+    之前是签名里硬编码的 90 且无配置键）——思考模型挂起时家长端能等多久
+    由配置决定，改配置不用改代码。
     """
+    if first_token_timeout is None:
+        try:
+            first_token_timeout = int(((cfg or {}).get("llm") or {}).get("first_token_timeout") or 90)
+        except (TypeError, ValueError):
+            first_token_timeout = 90
     cands = llm_candidates(cfg)
     if not cands:
         raise RuntimeError("没有可用的模型配置（检查 llm.api_key 与 llm.fallback.api_key）")

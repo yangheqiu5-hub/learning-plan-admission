@@ -47,6 +47,10 @@ const WORK_LINES = [
   '正在想怎么讲最清楚…',
   '有点复杂，我再仔细看看…',
   '这就来，先把依据找齐…',
+  /* 详细版要排周表、核章节，耗时比普通回答长（ADR-0059）：两句口径两可——
+     检索/思考/排计划场景都成立，不出现「排计划」字眼避免普通回答场景违和。 */
+  '这份内容多，我仔细一点…',
+  '正在逐条核对，不着急…',
 ];
 
 function pickWorkLine(prev) {
@@ -76,27 +80,6 @@ const PRESETS = [
   { q: '2027 年北京小升初政策有什么变化？', tip: '升学政策 · 会触发时效校验' },
   { q: '五年级想走科技特长生路线，怎么规划？', tip: '特长发展 · 与档案冲突时会提示' },
 ];
-
-function pickWorkLine(prev) {
-  let s = WORK_LINES[(Math.random() * WORK_LINES.length) | 0];
-  if (s === prev) s = WORK_LINES[(WORK_LINES.indexOf(s) + 1) % WORK_LINES.length];
-  return s;
-}
-
-/* 全局轮换器：只改等待中的文案节点，不重绘整条消息——与 patchAi 增量重绘互不干扰。
-   DOM 桩里 $$('.work-text') 为空数组，空转无副作用。 */
-setInterval(function () {
-  $$('.work-text').forEach(function (el) {
-    if (el._fading) return;
-    el._fading = true;
-    el.style.opacity = '0';
-    setTimeout(function () {
-      el.textContent = pickWorkLine(el.textContent);
-      el.style.opacity = '1';
-      el._fading = false;
-    }, 260);
-  });
-}, 3000);
 
 /* 预设问题按学段分组：同一个问题换个年级就不成立（三年级粗心 vs 高一选科），
    空白页那四个建议要跟着档案里的年级走，换了孩子/年级立刻换一组（2026-11-30）。

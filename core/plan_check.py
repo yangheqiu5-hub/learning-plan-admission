@@ -153,6 +153,8 @@ def check(answer, brief, evidence=None, entries=None):
     m["has_day_table"] = any(("日" in t["text"] or "每天" in t["text"] or "时段" in t["text"]) for t in tables)
     m["problem_chain_count"] = sum(1 for w in _CHAIN_WORDS if w in text)
     m["citation_count"] = len(re.findall(r"\[(?:W|C)?\d+\]", text))
+    # [C] 形式的课程地图引用数（区别于 [n] 检索证据与 [Wn] 联网条，ADR-0059 硬性门槛用）
+    refs_c = len(re.findall(r"\[C\d+\]", text))
     m["gap_count"] = sum(text.count(w) for w in ("资料缺口", "还缺什么", "以学校本学期课本为准"))
     # 黑名单只数「真在给建议」的用法：引号里引用、或前面带「不要/别/避免」的，
     # 是模型在自我约束（「不出现“多做题”这类空话」），不是通用建议，不能判死。
@@ -195,7 +197,13 @@ def check(answer, brief, evidence=None, entries=None):
     else:
         if m["problem_chain_count"] < 4:
             failed.append("问题解决链不足（%d<4）：需含定位/知识点/教材/解法/例题/练习" % m["problem_chain_count"])
-    if m["citation_count"] < 2 and m["gap_count"] < 1:
+    # ADR-0059：有课程地图的年级（entries 非空）把 [C] 引用提为硬性——缺口声明不能
+    # 替代（有地图却写缺口=模型偷懒，golden 实测 h2-wenyan/h2-composition 零 [C] 引用
+    # 靠一句「资料缺口」过关）。真没地图（entries 空）维持「2 条引用或 1 条缺口」旧口径。
+    if entries:
+        if not refs_c:
+            failed.append("课程地图引用不足：提示词已给课程条目，正文至少引用 1 条 [C]")
+    elif m["citation_count"] < 2 and m["gap_count"] < 1:
         failed.append("引用或缺口不足：至少 2 个 [C]/[n]，或明确写资料缺口")
     if m["generic_blacklist_count"] > 0:
         failed.append("通用黑名单命中 %d 处：%s" % (
