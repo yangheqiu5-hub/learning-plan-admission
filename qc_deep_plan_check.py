@@ -120,6 +120,27 @@ def main():
     check("只有非官方源码时不出清单",
           not _srv.append_official_links("见 [1]。", _EV[:1]), "")
 
+    print("\n── 联网分支不暴露内部口径（ADR-0050 补漏，2026-12-08）──")
+    from layers.compose.prompt import coverage_rule as _cov_rule
+    _web_cov = {"status": "web", "web": {"trigger": "province-gap", "n": 4, "official": 4,
+                                         "unofficial": 0, "unknown": 0}}
+    _wr = _cov_rule(_web_cov)
+    check("联网分支：不要求模型首句交代「本地资料没有覆盖」",
+          "第一句说明" not in _wr, _wr[:160])
+    # 这句话只允许出现在「不要写…」的禁止语境里；出现「说明：…以下依据来自网络公开检索」
+    # 这种要求写的形式才算回归。
+    check("联网分支：不要求模型写「以下依据来自网络公开检索」",
+          "说明：本地资料没有覆盖" not in _wr and "也不要写" in _wr, _wr[:160])
+    check("联网分支：内部口径标注为不得向家长复述",
+          "不得向家长复述" in _wr, _wr[:160])
+    check("联网分支：仍保留「官方才标号」护栏",
+          "只有标「网络来源（官方）」的条目才标 [n]" in _wr, _wr[:160])
+    # 对照：none 分支早已是 ADR-0050 口径（首句直接给结论、不提资料库）
+    _none_cov = {"status": "none", "missing": [], "subjects": ["数学"]}
+    _nr = _cov_rule(_none_cov)
+    check("无资料分支：首句直接给结论、不提资料没有覆盖",
+          "直接给结论" in _nr and "第一句说明" not in _nr, _nr[:160])
+
     print("\n── question_span：学段识别 ──")
     from core.child import question_span, plan_target
     CH = {"grade": "高二"}
