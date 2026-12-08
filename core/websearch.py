@@ -171,24 +171,30 @@ def is_short_followup(question):
 
 
 def resolve_query(question, prev_question):
-    """把短追问还原成一个完整可检索的问句（ADR-0064）。
+    """把短追问还原成一个完整可检索的问句（ADR-0064 / 0065）。
 
     这是**上下文理解**，不是检索技巧：家长说「河北呢」，人理解成「河北采用哪种
     选科模式」——检索就该拿这句完整意思去查，和是否首轮无关。
 
-    还原规则（按优先级）：
-      ① 当前追问含省份、上文也含省份 → 用当前省份替换上文里的省份
-         「河北呢」+「北京采用哪一种选科模式」→「河北采用哪一种选科模式」
-         （实测：只补「选科」两字，本地检索仍召回「北京的制度定性」，因为
-          查询里没有足够信号把北京资料压下去）
-      ② 当前追问不含省份 → 抽上文主题词拼上（旧 followup_query 口径）
-      ③ 还原不出来 → 原样返回
+    prev_question 可以是**多级追问链**上的任一上句；调用方应传入最近若干条用户
+    发言（服务端按「最近一条带主题的」挑），因为「北京… → 河北呢 → 河南呢」里
+    紧邻的上文「河北呢」本身也没有主题。
 
-    返回 (查询, 是否改动)。
+    规则（按优先级）：
+      ① 上文自带主题 + 当前追问含省份 + 上文单省 → 省份替换
+         「河南呢」+「北京采用哪一种选科模式」→「河南采用哪一种选科模式」
+      ② 上文自带主题但没有省份可换 → 抽上文主题词拼上
+      ③ 上文也是短追问（零主题）→ 无法还原，原样返回
+
+    返回 (查询, 是否真的补到了信息)。
     """
     q = str(question or "").strip()
     prev = str(prev_question or "").strip()
-    if not prev or not is_short_followup(q):
+    if not q or not is_short_followup(q):
+        return q, False
+    # 上文本身也是零主题追问：还原不出东西，别假装改动（ADR-0065 实测：
+    # 「河南呢」+「河北呢」曾返回改动=True 但结果还是「河南呢」）。
+    if not prev or is_short_followup(prev):
         return q, False
 
     cur_provs = _provinces_in(q)
@@ -199,7 +205,6 @@ def resolve_query(question, prev_question):
         # 替换会把两个省都变成当前省（「广东和广东哪个是3+3」），语义全错，
         # 那种情况退回主题词拼接。
         out = prev.replace(prev_provs[0], cur_provs[0])
-        # 追问本身的语气尾巴（「那」「呢」）不掺进查询——替换后的上文已是完整问句。
         return out[:60], out != prev
 
     # ② 没有省份可换：抽上文主题词补上
@@ -207,9 +212,31 @@ def resolve_query(question, prev_question):
     return rewritten, rewritten != q
 
 
+def resolve_context(question, prev_questions):
+    """从最近若干条用户发言里挑一条带主题的，做追问还原（ADR-0065）。
+
+    prev_questions 是**从新到旧**排列的用户发言列表（前端 `prevQuestionChain`）。
+    多级追问链「北京… → 河北呢 → 河南呢」里，紧邻的上文「河北呢」零主题，
+    必须往回跳到「北京采用哪一种选科模式」才拿得到主语。
+
+    返回 (查询, 用到的上文, 是否改动)。
+    """
+    q = str(question or "").strip()
+    if not is_short_followup(q):
+        return q, "", False
+    for prev in (prev_questions or []):
+        prev = str(prev or "").strip()
+        if not prev or prev == q or is_short_followup(prev):
+            continue
+        resolved, changed = resolve_query(q, prev)
+        if changed:
+            return resolved, prev, True
+    return q, "", False
+
+
 # 省级区划名（与 core.child.PROVINCE_SEQ 同源）。这里本地再列一份是为了
 # websearch 不反向依赖 child 模块（child 已被 server 导入，反向 import 会成环）。
-_PROVINCE_NAMES = ("北京", "上海", "天津", "重庆", "河北", "山西", "辽宁", "吉林",
+PROVINCE_SEQ = ("北京", "上海", "天津", "重庆", "河北", "山西", "辽宁", "吉林",
                    "黑龙江", "江苏", "浙江", "安徽", "福建", "江西", "山东", "河南",
                    "湖北", "湖南", "广东", "海南", "四川", "贵州", "云南", "陕西",
                    "甘肃", "青海", "内蒙古", "广西", "西藏", "宁夏", "新疆",
@@ -218,7 +245,7 @@ _PROVINCE_NAMES = ("北京", "上海", "天津", "重庆", "河北", "山西", "
 
 def _provinces_in(text):
     t = str(text or "")
-    return [p for p in _PROVINCE_NAMES if p in t]
+    return [p for p in PROVINCE_SEQ if p in t]
 
 
 def followup_query(question, prev_question):

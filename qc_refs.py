@@ -296,6 +296,44 @@ def main():
           "rag_search(" in _prepare_seg and "cached_evidence(" not in _prepare_seg)
 
     print("")
+    print("ADR-0065 追问还原必须对所有省份通用 + 多级追问链")
+    print("")
+
+    from core.websearch import resolve_context, PROVINCE_SEQ as _PS  # noqa: E402
+
+    # 共性问题：不能只对河北生效。对全部省级区划逐一验证。
+    _chain = ["北京采用哪一种选科模式"]
+    _bad = []
+    for _pv in _PS:
+        if _pv in ("北京",):
+            continue
+        _got, _used, _ch = resolve_context("%s呢" % _pv, _chain)
+        if not _ch or _pv not in _got or "选科" not in _got:
+            _bad.append((_pv, _got))
+    check("通用性：全部 %d 个省份追问都能还原出带主题的查询" % (len(_PS) - 1),
+          not _bad, str(_bad[:3]))
+
+    # 多级追问链：北京… → 河北呢 → 河南呢，紧邻上文本身零主题
+    _multi = ["河北呢", "北京采用哪一种选科模式"]
+    _got, _used, _ch = resolve_context("河南呢", _multi)
+    check("多级追问：河南呢 跳过零主题的「河北呢」找到真正主语",
+          _got == "河南采用哪一种选科模式" and _used == "北京采用哪一种选科模式", _got)
+    _got3, _, _ = resolve_context("上海呢", ["河南呢", "河北呢", "北京采用哪一种选科模式"])
+    check("三级追问链：上海呢 仍能还原", _got3 == "上海采用哪一种选科模式", _got3)
+
+    # 上文本身零主题时不假装改动（旧实现返回 changed=True 但结果零信息）
+    check("上文零主题时不假装改动", resolve_query("河南呢", "河北呢") == ("河南呢", False))
+
+    # 路由吃还原词：河南呢 单独路由会落 general，还原后应落 admission
+    from layers.dispatch import route_agent as _route
+    import json as _json, os as _os
+    _root = _os.path.dirname(_os.path.abspath(__file__))
+    _cfg = _json.loads(open(_os.path.join(_root, "config.example.json"), encoding="utf-8").read())
+    _a_raw, _, _ = _route("河南呢", _cfg, ask_round=0)
+    check("说明：零主题短问句单独路由拿不到领域信号（这正是要还原的原因）",
+          _a_raw["id"] in ("general", "admission"), _a_raw["id"])
+
+    print("")
     if FAIL:
         print("未通过 %d 项：%s" % (len(FAIL), "、".join(FAIL)))
         return 1

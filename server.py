@@ -887,20 +887,26 @@ class Handler(BaseHTTPRequestHandler):
             dp_on = bool(dp_cfg.get("enabled", True)) and bool(dp_ref)
             if dp_on:
                 question = dp_ref
-            # ── ADR-0064：短追问还原成完整问句（上下文理解，与检索口径无关）──
-            # 家长说「河北呢」，人理解成「河北采用哪一种选科模式」——检索就该拿这句
-            # 完整意思去查。2026-12-08 实测：不还原时「河北呢」三个字直接进检索，
-            # 8 段证据里 5 段是「北京的制度定性」，角标 [1][5] 全挂在北京文件上。
-            # 还原只改「检索用什么词」，不改答案口径（question 原样保留给提示词/日志）。
-            _prev_q = str(data.get("prev_question") or "").strip()
+            # ── ADR-0064/0065：短追问还原成完整问句（上下文理解）────────────
+            # 家长说「河北呢」「河南呢」，人理解成「X省采用哪一种选科模式」——检索、
+            # 省份判定、路由都该拿这句完整意思去做。2026-12-08 实测：不还原时
+            # 「河北呢」三字直接进检索，8 段证据里 5 段是「北京的制度定性」；
+            # 「河南呢」更被路由到 general（零领域信号），检索范围整错。
+            # prev_questions 从新到旧：多级追问链「北京… → 河北呢 → 河南呢」里
+            # 紧邻上文「河北呢」本身零主题，必须往回找第一条带主题的。
+            # 还原只改「检索/路由用什么词」，答案口径与日志仍用 question 原文。
+            _prev_chain = data.get("prev_questions") or []
+            if not _prev_chain:
+                _legacy_prev = str(data.get("prev_question") or "").strip()
+                _prev_chain = [_legacy_prev] if _legacy_prev else []
             search_query = question
-            if _prev_q and not dp_on:
-                _resolved, _changed = websearch.resolve_query(question, _prev_q)
+            if _prev_chain and not dp_on:
+                _resolved, _used_prev, _changed = websearch.resolve_context(question, _prev_chain)
                 if _changed:
                     search_query = _resolved
-                    LOG.info("[%s] W-04 追问还原 | 「%s」+上文「%s」→ 检索词「%s」",
+                    LOG.info("[%s] W-04 追问还原 | 「%s」+上文「%s」→ 检索/路由词「%s」",
                              qclog.bind(data.get("qid"), question),
-                             question[:20], _prev_q[:24], search_query[:40])
+                             question[:20], _used_prev[:24], search_query[:40])
             rid = qclog.bind(data.get("qid"), question)
             profile = data.get("profile") or read_json(PROFILE_PATH, {})
             child = with_current_grade(active_child(profile))
@@ -957,8 +963,12 @@ class Handler(BaseHTTPRequestHandler):
                              _ags[-1] if _ags else {})
                 how, why = "deep_plan", "详细规划轮，沿用学习指导师"
             else:
+                # ADR-0065：路由也吃还原后的词。「河南呢」三个字没有任何领域信号，
+                # 实测被模型判成 general（启程规划助手），kb_scope 跟着落到 general
+                # 的 12 份语料——检索范围从一开始就错了。还原成「河南采用哪一种
+                # 选科模式」后才会落到 admission（升学政策官）。
                 agent, how, why = route_agent(
-                    question, cfg,
+                    search_query, cfg,
                     prev_agent=((data.get("prev_agent") or "").strip() or None),
                     ask_round=ask_round)
             trace = [{"code": "R-01", "text": "路由「%s」→ %s（%s）" % (agent["name"], how, why)}]
