@@ -363,6 +363,16 @@ def main():
     check("省份联网查询用还原后的词（不再丢原问题）",
           "web_query = question" not in _seg67)
 
+    # ADR-0069 补漏（2026-12-08 广东复测）：规则 6 原来写「全国通用规则=true」，
+    # 挑到的 8 段全是通用讲解时模型按字面判 true，W-06 把联网挡住 → 广东零官方
+    # 链接。收紧后：问某省时只有通用讲解一律 false，true 必须有该省官方依据。
+    import layers.rag as _rag69
+    _pp = getattr(_rag69, "PICK_PROMPT", "")
+    check("province_ok=true 口径=有该省官方政策文件（不是通用讲解）",
+          "该省自己的官方政策文件" in _pp)
+    check("province_ok=false 覆盖「只有通用讲解」的情形",
+          "只有全国通用讲解" in _pp and "不算" in _pp)
+
     print("")
     if FAIL:
         print("未通过 %d 项：%s" % (len(FAIL), "、".join(FAIL)))
