@@ -339,9 +339,9 @@ def main():
 
     import server as _srv67
 
-    # 常量与守卫存在
-    check("本地够答门槛已定义", isinstance(_srv67.LOCAL_ENOUGH_N, int) and _srv67.LOCAL_ENOUGH_N >= 1,
-          str(_srv67.LOCAL_ENOUGH_N))
+    # ADR-0069：本地够不够用由模型判（pick.province_ok），不是数段数的代码规则
+    check("代码里不再有「数段数判够用」的常量",
+          not hasattr(_srv67, "LOCAL_ENOUGH_N"))
     check("意图前置守卫可调用（异常不外抛）",
           callable(_srv67._intent_guard))
 
@@ -357,7 +357,9 @@ def main():
           "intent@%d web@%d" % (_i_intent, _i_web))
 
     # 本地够答闸门：W-06 分支存在，且联网查询用还原词
-    check("本地够答闸门（W-06）已接线", "W-06" in _seg67)
+    check("省籍判定读模型给的 province_ok（不数段数）",
+          "province_ok" in _seg67, "")
+    check("省籍不匹配时仍会联网", "province-gap" in _seg67)
     check("省份联网查询用还原后的词（不再丢原问题）",
           "web_query = question" not in _seg67)
 

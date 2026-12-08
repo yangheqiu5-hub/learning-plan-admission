@@ -959,9 +959,17 @@ PICK_PROMPT = """你是资料挑选员。下面是一次知识库检索的候选
    拿不准就填 partial）；no=没有任何内容能支撑答案——资料与话题沾边不等于能答
    （如问「××是什么」，资料只有条文没有定义，算 no）。missing 在非 full 时
    填缺什么（如「缺官方定义」），full 填空串。
+6. **province_ok 判「这些资料讲的是不是问题所问省份/地区的规则」**（ADR-0069）：
+   家长问的是某个省，但候选资料可能是**别的省**的制度文件（如问广东，候选里全是
+   北京的制度定性、挂着北京市招生规定出处的资料）。这种情况即使内容看着相关，
+   也判 false——拿北京的规则答广东的问题是错的。判定要点：
+   - true=资料讲的是全国通用规则，或确实是该省的规则；
+   - false=资料主体是**另一个省**的地方制度（标题/出处指向别的省市）；
+   - 问题没问具体省份时一律填 true。
+   province_note 在 false 时用不超过 25 字说明（如「候选均为北京市文件，缺广东本省依据」）。
 
 【输出】只输出一个 JSON 对象，不要任何其他文字：
-{{"pick":[编号, ...], "spread":{{"C":n, "P":n, "D":n, "I":n}}, "answerable":"full|partial|no", "missing":"不超过20字", "reason":"不超过30字"}}"""
+{{"pick":[编号, ...], "spread":{{"C":n, "P":n, "D":n, "I":n}}, "answerable":"full|partial|no", "missing":"不超过20字", "province_ok":"true|false", "province_note":"不超过25字", "reason":"不超过30字"}}"""
 
 
 def _pick_llm_cfg(pick_cfg, cfg):
@@ -1045,6 +1053,18 @@ def _model_pick(question, items, coverage, pick_cfg, cfg, rid, final_k, file_mod
     if answerable not in ("full", "partial", "no"):
         answerable = ""
     ans_missing = qclog.brief(str(obj.get("missing") or "").strip(), 40)
+    # ADR-0069：省籍判断由模型给（"true"/"false"/布尔都收）。缺字段给 None = 无信号，
+    # 上层按旧口径处理（不因模型没答这个字段就阻断联网判断）。
+    _pok = obj.get("province_ok")
+    if isinstance(_pok, bool):
+        province_ok = _pok
+    elif str(_pok or "").strip().lower() in ("true", "1", "yes", "y"):
+        province_ok = True
+    elif str(_pok or "").strip().lower() in ("false", "0", "no", "n"):
+        province_ok = False
+    else:
+        province_ok = None
+    province_note = qclog.brief(str(obj.get("province_note") or "").strip(), 50)
     raw = obj.get("pick") if isinstance(obj.get("pick"), list) else []
     valid = {it.get("id") for it in items or []}
     picked, seen = [], set()
@@ -1071,10 +1091,12 @@ def _model_pick(question, items, coverage, pick_cfg, cfg, rid, final_k, file_mod
                 return [by_id[i] for i in picked], {
                     "reason": qclog.brief(reason, 60), "spread": _spread_of(items, picked),
                     "backfill": len(picked), "elapsed": round(time.time() - t0, 2),
-                    "answerable": answerable, "ans_missing": ans_missing}
+                    "answerable": answerable, "ans_missing": ans_missing,
+                    "province_ok": province_ok, "province_note": province_note}
             LOG.info("[%s] [rag] 挑证挑空（%s），按无资料作答", rid or "-", qclog.brief(reason, 30))
             return [], {"reason": qclog.brief(reason, 60), "spread": {},
-                        "answerable": answerable, "ans_missing": ans_missing}
+                        "answerable": answerable, "ans_missing": ans_missing,
+                    "province_ok": province_ok, "province_note": province_note}
         LOG.warning("[%s] [rag] 挑证空 pick 且 reason 未说明（%s），回退规则序", rid or "-", qclog.brief(reason, 30))
         return None, {"reason": "空 pick 无说明"}
     backfill = 0
@@ -1096,7 +1118,8 @@ def _model_pick(question, items, coverage, pick_cfg, cfg, rid, final_k, file_mod
     by_id = {it.get("id"): it for it in items or []}
     info = {"reason": qclog.brief(reason, 60), "spread": _spread_of(items, picked),
             "backfill": backfill, "elapsed": round(time.time() - t0, 2),
-            "answerable": answerable, "ans_missing": ans_missing}
+            "answerable": answerable, "ans_missing": ans_missing,
+                    "province_ok": province_ok, "province_note": province_note}
     return [by_id[i] for i in picked], info
 
 

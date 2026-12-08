@@ -62,11 +62,10 @@ refcheck.LOG = LOG  # 后验模块只订阅同一个 logger，不自己建
 
 _LINK_CITE_RE = re.compile(r"\[(\d{1,2})\]")
 
-# ADR-0067：本地资料「够答」的段数门槛。达到就不为「本地没该省官方文件」去联网。
-# 依据：问「广东采用什么选科模式」时本地检到 12 段选科模式对比/定义资料，
-# 足够把「广东 3+1+2、和北京 3+3 不同」讲清楚；只为补一条官方链接就把整题转去
-# 联网，等于把人工校准过的本地口径换成了网页面（Q10 档位漂移的教训）。
-LOCAL_ENOUGH_N = 6
+# ADR-0069：「本地资料够不够用」由挑证模型判（pick.province_ok），不再用数段数的
+# 代码规则。原 LOCAL_ENOUGH_N=6 只看段数、不看这些段讲的是哪个省——问广东时 12 段
+# 资料里 9 段的官方出处是「北京市招生工作规定」，代码规则判「够」，家长看到的却是
+# 北京的依据（2026-12-08 用户质疑）。
 
 # 正文里的 Markdown 链接（模型自己写出来的）。ADR-0062：白名单制——只有本轮证据
 # 里真实存在的官方 links 才允许出现在正文，其余整条删除。
@@ -345,6 +344,36 @@ def _intent_guard(question, cfg, child=None, agent=None):
     except Exception as exc:
         LOG.warning("T-00 类型前置判定异常：%s", exc)
         return None, "判定异常（%s）" % type(exc).__name__
+
+
+def _filter_evidence_by_province(evidence, question, rid="-"):
+    """问题点名省份时，丢掉**标题属于别的省**的本地证据（ADR-0068）。
+
+    2026-12-08 实测：问「河北采用什么模式」，本地 12 段证据里仍混着
+    「1.1 北京的制度定性」（04-029）——这次模型恰好没引用它，但只要引用了，
+    河北的答案里就会冒出北京的规则。挂链层（ADR-0061）已经挡了「他省链接」，
+    但证据层一直没挡「他省资料」，模型手里有就可能用。
+
+    判定口径：只按**标题**判归属，不看正文——「与3+1+2省份的硬对比」这类
+    全国对比资料标题不带省名，必须保留（它对广东/河北都是有用的）。
+    问多个省（双省对比）时取并集，各省的都留。
+    """
+    provs = set(websearch._provinces_in(question))
+    if not provs or not evidence:
+        return evidence or [], 0
+    kept, dropped = [], []
+    for e in evidence or []:
+        title = str(e.get("title") or "")
+        file_name = str(e.get("file_name") or "")
+        own = set(websearch._provinces_in(title + " " + file_name))
+        if own and not (own & provs):
+            dropped.append(title[:30] or file_name[:30])
+            continue
+        kept.append(e)
+    if dropped:
+        LOG.info("[%s] E-14 他省资料已剔除 %d 段（问 %s）| %s",
+                 rid, len(dropped), "、".join(sorted(provs)), "；".join(dropped[:3]))
+    return kept, len(dropped)
 
 
 def _province_gap(question, evidence):
@@ -1020,6 +1049,9 @@ class Handler(BaseHTTPRequestHandler):
             evidence, ev_src, coverage, pool = rag_search(
                 search_query, cfg, rid, top_k=pool_top_k, per_doc_cap=per_doc_cap,
                 agent=agent["id"])
+            # ADR-0068：问某省时剔掉「标题属于别的省」的本地资料（如问河北却混进
+            # 「1.1 北京的制度定性」）。放在 put_evidence 之前，缓存里也不留他省段。
+            evidence, _prov_dropped = _filter_evidence_by_province(evidence, search_query, rid)
             put_evidence(qid, evidence, ev_src, coverage, pool)
             LOG.info("[%s] E-04 候选池 %d 段（单文档≤%d 段）", rid, len(pool), per_doc_cap)
             # 职业字典：确定性查询，不走向量。命中就把大典原文顶到 [1]，
@@ -1256,24 +1288,26 @@ class Handler(BaseHTTPRequestHandler):
             if not web_trig and (cfg.get("web_search") or {}).get("on_province_gap"):
                 pmiss = _province_gap(search_query, evidence)
                 if pmiss:
-                    # ADR-0067：本地资料够答就不联网（用户口径「优先本地，再用搜索」）。
-                    # 原判据只看「证据标题里有没有这个省」——本地明明检到 12 段
-                    # 选科资料，只因标题没写「广东」就整题转去联网，本地资料被闲置。
-                    # 现在加一道闸：本地段数够 + 挑证没判 answerable=no → 不联网，
-                    # 只在答案里说明「本地无该省官方文件」（由 coverage 如实标注）。
-                    _n_local = sum(1 for e in (evidence or []) if not e.get("web"))
+                    # ADR-0069：够不够用**由挑证模型判**，不再用「本地段数 ≥6」这种
+                    # 数段数的代码规则。用户口径：这种判断要用 LLM。
+                    # 挑证模型已经在看全部候选，我们让它顺手判 province_ok——
+                    # 「这些资料讲的是不是家长问的那个省的规则」。问广东、候选全是
+                    # 北京制度文件（出处还挂着北京市招生规定）时它会判 false。
                     _pk = coverage.get("pick") or {}
-                    _enough = (_n_local >= LOCAL_ENOUGH_N
-                               and _pk.get("answerable") != "no")
-                    if _enough:
-                        LOG.info("[%s] W-06 本地资料够答，不触发省份联网 | 省=%s | 本地=%d 段 | 可答性=%s",
-                                 rid, "、".join(pmiss), _n_local, _pk.get("answerable") or "-")
+                    _prov_ok = _pk.get("province_ok")
+                    _prov_note = _pk.get("province_note") or ""
+                    if _prov_ok is True:
+                        LOG.info("[%s] W-06 模型判定本地资料可用（省籍匹配），不联网 | 省=%s | %s",
+                                 rid, "、".join(pmiss), _prov_note or "-")
                         trace.append({"code": "W-06",
-                                      "text": "本地资料 %d 段足够作答，未联网补充（本地无%s官方文件）"
-                                              % (_n_local, "、".join(pmiss))})
+                                      "text": "模型判定本地资料可用，未联网补充（本地无%s官方文件）"
+                                              % "、".join(pmiss)})
                     else:
                         web_trig = "province-gap"
                         web_query = search_query
+                        LOG.info("[%s] W-01 省份缺口联网 | 省=%s | 模型省籍判定=%s | %s",
+                                 rid, "、".join(pmiss),
+                                 "否" if _prov_ok is False else "无信号", _prov_note or "-")
             # 注：ADR-0063 的「追问补主语」段已退役——还原统一在上面的 resolve_context
             # 做（search_query 已是完整问句），这里再拼一次会把主语拼重复。
             if web_trig and websearch.enabled(cfg):
