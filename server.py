@@ -1232,6 +1232,16 @@ class Handler(BaseHTTPRequestHandler):
                 if pmiss:
                     web_trig = "province-gap"
                     web_query = question
+            # ADR-0063：追问轮的短问句补上文主语。「河北呢」原文零主题，联网搜到的
+            # 是「河北农业普查/河北大学新闻」（2026-12-08 14:13 实测），角标全挂在
+            # 无关内容上。只用上文里的主题词拼（不整句拼，否则把「北京」带进去）。
+            if ask_round > 0 and web_trig:
+                _prev_q = str(data.get("prev_question") or "").strip()
+                if _prev_q:
+                    _rewritten = websearch.followup_query(question, _prev_q)
+                    if _rewritten != question:
+                        LOG.info("[%s] W-04 追问轮查询补主语 | %s → %s", rid, question[:20], _rewritten[:60])
+                        web_query = _rewritten
             if web_trig and websearch.enabled(cfg):
                 _wcfg = cfg
                 if web_trig == "province-gap":

@@ -229,6 +229,37 @@ def main():
     check("流式守卫：正文首尾完整", "先说结论" in _streamed and "继续正文" in _streamed, _streamed)
 
     print("")
+    print("ADR-0063 追问轮查询补主语 + 官方域相关性门槛")
+    print("")
+
+    from core.websearch import is_short_followup, followup_query, _relevance_ok  # noqa: E402
+
+    # 2026-12-08 14:13 实测：先问「北京采用哪一种选科模式」，追问「河北呢」——
+    # 联网拿「河北呢」原文去搜，命中「河北省第四次全国农业普查」「河北大学新闻」，
+    # 角标 [4][5] 全挂在无关内容上。
+    check("短追问：「河北呢」判为需补主语", is_short_followup("河北呢"))
+    check("短追问：「那浙江呢」同样", is_short_followup("那浙江呢"))
+    check("短追问：自带主题的「河北选科怎么选」不补",
+          not is_short_followup("河北选科怎么选"))
+    check("短追问：带学科的完整问句不补（12 字那次误判）",
+          not is_short_followup("小学三四年级语文怎么规划"))
+    check("追问改写：「河北呢」+ 上文补出选科",
+          "选科" in followup_query("河北呢", "北京采用哪一种选科模式"))
+    check("追问改写：不带入上文省份（避免又搜回北京）",
+          "北京" not in followup_query("河北呢", "北京采用哪一种选科模式"))
+    check("追问改写：无上文时原样返回",
+          followup_query("河北呢", "") == "河北呢")
+
+    # 相关性门槛：官方域有结果但文不对题 → 判不相关，回落全网
+    _bad = [{"title": "河北省第四次全国农业普查", "content": "农业普查"},
+            {"title": "向新时代报告①河大百年", "content": "河北大学"}]
+    check("相关性：河北农普/河大 ≠ 选科主题", not _relevance_ok(_bad, "河北呢 选科"))
+    check("相关性：真选科内容通过",
+          _relevance_ok([{"title": "河北省公布高考改革实施方案", "content": "3+1+2 选科"}],
+                        "河北呢 选科"))
+    check("相关性：查询无主题词时放行（不误杀）", _relevance_ok(_bad, "河北呢"))
+
+    print("")
     if FAIL:
         print("未通过 %d 项：%s" % (len(FAIL), "、".join(FAIL)))
         return 1

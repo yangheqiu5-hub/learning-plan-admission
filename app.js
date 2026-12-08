@@ -1237,6 +1237,23 @@ function setBusy(busy) {
 }
 
 // 问诊模式的对话历史（ADR-0022）：只收有正文的消息，跳过被中断/占位/生成失败的；chat 侧与报告共用
+/* ADR-0063：取当前消息之前最近一条用户发言，作为追问轮的「上文主语」。
+   「北京采用哪一种选科模式」→「河北呢」时，服务端要用上文里的「选科」补查询，
+   否则「河北呢」零主题，联网会搜到「河北农业普查」这类无关官方页。
+   跳过空消息与被跳过的提示；找不到返回空串（服务端原样用当前问题）。 */
+function prevUserQuestion(m) {
+  const arr = S.msgs || [];
+  const i = arr.indexOf(m);
+  for (let k = (i < 0 ? arr.length : i) - 1; k >= 0; k--) {
+    const c = arr[k];
+    if (!c || c.role !== 'user') continue;
+    const t = String(c.text || '').trim();
+    if (!t || /^> (已跳过|已停止)/.test(t)) continue;
+    return t.slice(0, 120);
+  }
+  return '';
+}
+
 function consultMessages() {
   return (S.msgs || [])
     .filter(m => m.text && m.text.trim()
@@ -1290,6 +1307,8 @@ async function runTurn(m, question, extra, keepText, skipForm, touched, retry) {
       extra_slots: extra || {}, session_slots: (curConv() || {}).ctx || {},
       ask_round: askRound, force_answer: !!retry,
       prev_agent: prevAgent,
+      // ADR-0063：追问轮（「河北呢」）补上文主语用——取当前消息之前最近一条用户发言。
+      prev_question: prevUserQuestion(m),
       deep_plan: m.deepPlan || null,   // ADR-0052 详细规划轮：带原问题，服务端按它路由/检教材
     }, ctrl.signal);
   } catch (err) {

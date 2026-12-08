@@ -132,6 +132,71 @@ def _aspect_of(ref):
     return next((a for a in _ASPECTS if a in (ref or "")), "")
 
 
+# 追问轮补主语用的主题词（ADR-0063）。家长追问只会说「河北呢」「那浙江呢」
+# 「这个怎么算」，查询里没有任何主题——实测量子（2026-12-08 14:13）：
+# 「河北呢」联网搜到的是「河北省第四次全国农业普查」「河北大学新闻」，
+# 角标 [4][5] 全挂在无关内容上。所以短追问必须从上文借主语。
+_POLICY_TOPICS = ("选科", "选考", "高考", "赋分", "等级考", "合格考", "招生",
+                  "志愿", "录取", "分数线", "批次", "强基", "综合评价")
+# 学科名与年级：自带这些词的问句已经说清「问什么」，不是纯指代追问。
+# 实测踩坑：「小学三四年级语文怎么规划」12 字，长度阈值放 12 就被误判成追问，
+# 于是给它拼了上文的「选科」，查询被污染。
+_SUBJECT_WORDS = ("语文", "数学", "英语", "物理", "化学", "生物", "政治", "历史",
+                  "地理", "科学", "道法", "作文", "阅读")
+_GRADE_WORDS = ("幼儿", "小学", "初中", "高中", "一年级", "二年级", "三年级", "四年级",
+                "五年级", "六年级", "初一", "初二", "初三", "高一", "高二", "高三",
+                "七年级", "八年级", "九年级")
+_FOLLOWUP_MAX_LEN = 8           # 「河北呢」「那浙江呢」「这个怎么算」都 ≤6；再长就有主语了
+
+
+def is_short_followup(question):
+    """是不是「只有指代、没有主题」的短追问（ADR-0063）。
+
+    判据：去标点后 ≤8 字，且不含主题词（政策/选科类）、学科名、年级。
+    「河北呢」「那浙江呢」「这个怎么算」算；
+    「河北选科怎么选」「小学三四年级语文怎么规划」不算（自带主题，原样检索）。
+    """
+    q = re.sub(r"[\s，。？！?!、,.]+", "", str(question or ""))
+    if not q or len(q) > _FOLLOWUP_MAX_LEN:
+        return False
+    if any(t in q for t in _POLICY_TOPICS):
+        return False
+    if any(w in q for w in _SUBJECT_WORDS):
+        return False
+    if any(w in q for w in _GRADE_WORDS):
+        return False
+    if _aspect_of(q):
+        return False
+    return True
+
+
+def followup_query(question, prev_question):
+    """短追问补上文主语，拼成可检索的查询（ADR-0063）。
+
+    「河北呢」+ 上文「北京采用哪一种选科模式」→「河北呢 选科 高考 模式」。
+    做法是**抽上文里的主题词**再拼，不是整句拼接——整句会把「北京」带进去，
+    搜出来还是北京的资料（本次真凶之一）。取不到主题就原样返回，不瞎拼。
+    """
+    q = str(question or "").strip()
+    prev = str(prev_question or "")
+    if not is_short_followup(q) or not prev:
+        return q
+    topics = [t for t in _POLICY_TOPICS if t in prev]
+    if not topics:
+        asp = _aspect_of(prev)
+        if asp:
+            topics = [asp]
+    if not topics:
+        return q
+    # 去重且最多三个主题词，太多会把查询稀释
+    seen, picked = set(), []
+    for t in topics:
+        if t not in seen:
+            seen.add(t)
+            picked.append(t)
+    return "%s %s" % (q, " ".join(picked[:3]))
+
+
 def _subject_of(ref):
     """学科：先认原话里的学科名，认不出用板块反推（文言文→语文）。"""
     subj = next((s for s in ("语文", "数学", "英语", "外语") if s in (ref or "")), "")
@@ -401,14 +466,37 @@ def _fetch(q, w, rid, include_domains, timeout):
     return data.get("results") or []
 
 
+def _relevance_ok(results, query):
+    """官方域优先搜到的结果，是不是真的在讲查询的主题？（ADR-0063）
+
+    只看「主题词」不看省名：查询「河北呢 选科」里，省名（河北）能匹配到
+    「河北省第四次全国农业普查」「河北大学」，但真正的问题是选科——所以
+    拿主题词（选科/高考/赋分…）去核，一个都对不上就判定不相关、回落全网。
+    查询本身没有主题词时无从判断，一律放行（保持旧行为）。
+    """
+    q = str(query or "")
+    topics = [t for t in _POLICY_TOPICS if t in q]
+    asp = _aspect_of(q)
+    if asp:
+        topics.append(asp)
+    if not topics:
+        return True
+    for r in results or []:
+        hay = (str(r.get("title") or "") + " " + str(r.get("content") or ""))
+        if any(t in hay for t in topics):
+            return True
+    return False
+
+
 def search(question, cfg, rid="-"):
     """Tavily 检索，返回 [{title,url,content,domain,tier,official}]；失败返回 []。
 
     只取 max_results 条、content 原样（Tavily 已做正文抽取），域名按规则表
     打三档标签。问题原样作为查询词——编排层已保证只在「本地没有」时才来。
 
-    official_first 打开时先限定官方域搜一次（超时压到 6 秒），空手再放开
-    全网——把「官方优先」从提示词层前移到检索层，代价是最坏多等一段。
+    official_first 打开时先限定官方域搜一次（超时压到 6 秒），空手**或搜到的
+    官方页与查询主题不相关**（ADR-0063，如问河北选科却搜到河北农业普查）
+    再放开全网。
     """
     w = web_cfg(cfg)
     if not enabled(cfg):
@@ -425,7 +513,13 @@ def search(question, cfg, rid="-"):
     results = None
     if w.get("official_first") and official:
         results = _fetch(q, w, rid, official, min(timeout, 6))
-        if results:
+        if results and not _relevance_ok(results, q):
+            # 官方域有结果但文不对题：不能拿它当政策依据（家长点开是农业普查）。
+            # 回落全网再搜一轮，官方条目仍会优先排（其 tier 更高）。
+            LOG.warning("[%s] W-05 官方域结果与查询主题不相关，回落全网 | 查询=%s | 官方页标题=%s",
+                        rid, q[:40], str((results[0] or {}).get("title") or "")[:40])
+            results = None
+        elif results:
             LOG.info("[%s] W-03 官方域优先命中 %d 条", rid, len(results))
     if not results:
         results = _fetch(q, w, rid, None, timeout)
