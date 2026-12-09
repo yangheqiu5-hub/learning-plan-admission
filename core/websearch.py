@@ -703,7 +703,7 @@ def search(question, cfg, rid="-", provinces=None):
     provs = named or list(provinces or [])
     pdom = official_domains_for(provs)
     if pdom:
-        LOG.info("[%s] W-01 省级官方域 | 省=%s（%s）| 域=%s",
+        LOG.info("[%s] W-07 省级官方域 | 省=%s（%s）| 域=%s",
                  rid, "、".join(provs), "问题点名" if named else "档案兜底",
                  "、".join(pdom))
     t_all = time.time()

@@ -15,6 +15,8 @@ import re
 _LEN_CAP_ALL = str(os.environ.get("LEN_CAP_ALL", "1")).strip().lower() not in ("0", "false", "no")
 _LEN_ENFORCE = str(os.environ.get("LEN_ENFORCE", "0")).strip().lower() in ("1", "true", "yes")
 _LENGTH_POLICY = None  # None = server 未注入 config，按环境变量版语义走（放开 + 只记录）
+# 首句句式模板开关（ADR-0076）：None = 未注入 config，按缺省开。
+_OPENING_GATE = None
 import threading
 
 import qclog
@@ -42,6 +44,27 @@ def set_length_policy(cfg):
     except Exception:
         _LENGTH_POLICY = None
     return _LENGTH_POLICY
+
+
+def set_opening_gate(cfg):
+    """注入 config 的 intent.opening_gate（ADR-0076 首句句式模板开关）。
+
+    intent_block 是纯函数、拿不到 cfg，口径只能经这里取；缺段返回 None=开。
+    """
+    global _OPENING_GATE
+    try:
+        g = ((cfg or {}).get("intent") or {}).get("opening_gate")
+        _OPENING_GATE = None if g is None else bool(g)
+    except Exception:
+        _OPENING_GATE = None
+    return _OPENING_GATE
+
+
+def opening_enabled():
+    """首句句式模板是否启用：config 优先，缺段缺省开（ADR-0076 回退开关）。"""
+    if _OPENING_GATE is None:
+        return True
+    return _OPENING_GATE
 
 
 def length_enforce():
@@ -80,6 +103,8 @@ def pick_variant(t, cue):
         # 开关（ADR-0018）——变体有自己的区间（ADR-0013：400—700）
         merged.pop("strategy", None)
         merged.pop("no_length_cap", None)
+        # 资源推荐变体不套主类型的首句句式模板（ADR-0076）
+        merged.pop("opening", None)
         return merged
     return t
 
@@ -828,7 +853,8 @@ def intent_block(intent):
             + ["## 给您的提醒", "## 下一步可以问"]
         steps = "\n".join("%d. %s" % (i + 1, s) for i, s in enumerate(strategy))
         struct_block = (
-            "回答思路（不是章节结构——正文小节标题按内容自拟、按讲得清的方式组织，不许套固定句式）：\n"
+            "回答思路（不是章节结构——正文小节标题按内容自拟、按讲得清的方式组织，"
+            "不许套固定句式；首句句式模板是唯一例外）：\n"
             "%s\n"
             "无论怎么组织，上面各步的信息一个都不能丢。\n"
             "正文之后固定尾章（产品签名，必须出现）：\n%s\n"
@@ -856,23 +882,58 @@ def intent_block(intent):
                      "标题行必须是纯文字，不得出现任何字数说明、表情符号或括号注解；写完一节先数字数，超了就删解释句，只留结论和动作。\n"
                      % quota_lines)
         tail_rule = "全文硬上限 %d 字，目标 %d—%d 字。宁可少讲一个细节，也不许超。\n" % (hi_all, lo_all, hi_all)
+    # 首句句式模板（ADR-0076）：只给句式、不给可抄的内容例句——ADR-0074 实测
+    # 弱措辞无效、必须给逐字句式；但把具体答案例句写进规则会被模型抄进无关回答。
+    opening_txt = ""
+    if opening_enabled():
+        _op = str(intent.get("opening") or "").strip()
+        if _op:
+            # 放在 lead 之前（优先级更高）：lead 里常带大段判定/形态说明，
+            # 模型容易把首句写成 lead 的复述，模板必须先生效。
+            opening_txt = ("首句句式（ADR-0076，硬线，优先于下文所有首段说明）：%s\n"
+                           "首句写到句号为止；背景、条件、引用编号一律从第二句开始，"
+                           "禁止塞进首句。\n" % _op)
     return (
         "\n【本题类型】%s（%s）\n"
         "%s"
-        "%s（首段不超过 60 字，一句话说完，不讲背景）\n"
+        "%s"
+        "%s"
+        "首段不超过 60 字（含首句）；首句是答案、其余是补充，不讲背景。\n"
         "%s\n"
         "%s"
         "%s"
         "%s"
-        "「下一步可以问」只写 1—2 个建议家长接着问我们的问题：写成家长能直接发送的原句"
+        "「下一步可以问」固定写 3 个建议家长接着问我们的问题：写成家长能直接发送的原句"
         "（如「初一文言实词量要到多少才够中考？」），问出来要能推进这道题的下一步决策；"
         "禁止向家长索取信息的口吻（如「您孩子实词量是多少」——要信息走追问表单，不写进正文）；"
         "禁止「还有什么想问的吗」，也不许重复【本次已知信息】里家长已经确认过的内容。\n"
         "%s"
         % (intent.get("name"), intent.get("id"), role_txt,
-           intent.get("lead", ""),
+           opening_txt, intent.get("lead", ""),
            rule_txt, sec_rule, struct_block, hard_rule, tail_rule)
     )
+
+
+_OPENING_BANNED = ("这个问题问得好", "我们来分析一下", "取决于", "各有千秋", "因人而异",
+                   "希望对您有帮助", "综上所述")
+
+
+def opening_verdict(text, max_chars=30):
+    """首句口径判定（ADR-0076 纯函数，G-12 与 qc_opening_check 共用）。
+
+    返回 {"first": 首句, "len": 字数, "issues": [...]}；只在 opening_gate 开时
+    由 G-12 调用——模板没启用时不该拿 30 字线去告警。
+    """
+    s = re.split(r"[。！？\n]", str(text or "").strip())[0].strip()
+    issues = []
+    if not s:
+        issues.append("空回答")
+    else:
+        if len(s) > max_chars:
+            issues.append("%d 字>%d" % (len(s), max_chars))
+        if any(s.startswith(b) for b in _OPENING_BANNED):
+            issues.append("骑墙/过渡开头")
+    return {"first": s, "len": len(s), "issues": issues}
 
 
 def count_next_questions(text):
@@ -885,6 +946,29 @@ def count_next_questions(text):
     if not m:
         return -1
     return len(re.findall(r"[？?]", (text or "")[m.end():]))
+
+
+def tail_verdict(text, intent):
+    """尾章判定（ADR-0076 抽出纯函数，G-12 与 qc_opening_check 共用）。
+
+    返回 {"verdict": str, "missing": [...], "bold": [...], "nq": int}。
+    - missing：按 `## ` 二级标题抽取后，尾章名不在场的清单；
+    - bold：用 `**尾章名**` 冒充标题的清单（格式问题，单独报，不与内容缺失混谈）；
+    - nq：`## 下一步可以问` 章里的问号数（-1=标题缺失）。
+    """
+    text = str(text or "")
+    titles = [x.strip() for x in re.findall(r"(?m)^##\s*(.+)$", text)]
+    need = (["先做一件事"] if (intent or {}).get("action") else []) + ["给您的提醒", "下一步可以问"]
+    missing = [nm for nm in need if not any(nm in t for t in titles)]
+    verdict = "尾章齐全" if not missing else "尾章缺失（%s）" % "、".join(missing)
+    bold = [nm for nm in need
+            if re.search(r"(?m)^\*\*\s*%s\s*\*\*" % re.escape(nm), text)]
+    if bold:
+        verdict += " | 尾章未用二级标题（%s）" % "、".join(bold)
+    nq = count_next_questions(text)
+    if nq >= 0 and nq != 3:
+        verdict += " | 推荐问题 %d/3" % nq
+    return {"verdict": verdict, "missing": missing, "bold": bold, "nq": nq}
 
 
 def intent_postcheck(rid, intent, text, mode=None):
@@ -950,19 +1034,31 @@ def intent_postcheck(rid, intent, text, mode=None):
         # 策略模式（ADR-0018）：正文小节数不定，只核对尾章是否真的在场；字数纯记录。
         # 只数章节数不够：正文小节自拟后，两个自拟小节就能把「应 ≥2」凑够，
         # 尾章实际缺失也误报齐全（L4 冒烟抓到，L5 同代码路径一并修）。
-        titles = [x.strip() for x in re.findall(r"(?m)^##\s*(.+)$", text)]
-        need = (["先做一件事"] if intent.get("action") else []) + ["给您的提醒", "下一步可以问"]
-        missing_tail = [nm for nm in need if not any(nm in t for t in titles)]
-        verdict = "尾章齐全" if not missing_tail else "尾章缺失（%s）" % "、".join(missing_tail)
+        # ADR-0076：尾章必须用二级标题；`**尾章名**` 单独报「未用二级标题」，
+        # 不与内容缺失混谈（Q1 实测：内容都在，只是加粗，原来只报「缺失」）。
+        tv = tail_verdict(text, intent)
         # ADR-0050：「下一步可以问」固定 3 个。提示词只管写什么，条数在这里硬卡留痕——
         # 前端只渲染前 3 个，多写的也不会到家长眼前；少于 3 个不补（宁可少不要凑）。
-        nq = count_next_questions(text)
-        if nq >= 0 and nq != 3:
-            verdict += " | 推荐问题 %d/3" % nq
-            LOG.warning("[%s] G-12 推荐问题条数不符：%d（应 3，前端只渲染前 3 个）", rid, nq)
-        (LOG.info if not missing_tail else LOG.warning)(
+        if tv["nq"] >= 0 and tv["nq"] != 3:
+            LOG.warning("[%s] G-12 推荐问题条数不符：%d（应 3，前端只渲染前 3 个）",
+                        rid, tv["nq"])
+        # ADR-0076：首句口径留痕（模板启用时才判 30 字线；不阻断、不重试）
+        opening_issues = []
+        if opening_enabled():
+            try:
+                _omax = int(intent.get("opening_max") or 30)
+            except Exception:
+                _omax = 30
+            ov = opening_verdict(text, _omax)
+            opening_issues = ov["issues"]
+            if opening_issues:
+                LOG.warning("[%s] G-12 首句口径：%s（首句=%s）", rid,
+                            "、".join(opening_issues), ov["first"][:40])
+                tv["verdict"] += " | 首句%s" % "、".join(opening_issues)
+        ok = not tv["missing"] and not tv["bold"] and not opening_issues
+        (LOG.info if ok else LOG.warning)(
             "[%s] G-12 后验（strategy）| 章节 %d | 字数 %d | 最长节 %s | %s",
-            rid, heads, n, longest, verdict)
+            rid, heads, n, longest, tv["verdict"])
         return
     # 期望章节 = 正文章节 +（先做一件事）+ 给您的提醒 + 下一步可以问
     expect = len(secs) + (1 if intent.get("action") else 0) + 2

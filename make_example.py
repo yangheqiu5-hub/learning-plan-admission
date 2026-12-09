@@ -96,6 +96,10 @@ def main():
     # 省份缺口触发（ADR-0061）：问题点名省份而库里无该省政策文件才联网搜官方，
     # 与 on_entity_gap 同口径，模板恒关
     _ws["on_province_gap"] = False
+    # 挑证不可信即联网（ADR-0073）：实验开关，模板恒关
+    _ws["on_pick_rule"] = False
+    # 联网只服务「需要官方知识/政策」的题（ADR-0073 用户口径）：模板保持开
+    _ws["policy_only"] = True
     # 直答版报告重检索（ADR-0045）：报告生成前按主题多调一轮桥接，
     # 与 pick/category_recall 同属实验开关，模板恒关；补问条数/轮数上限
     # 是纪律参数（非开关），照原值进模板
@@ -114,7 +118,9 @@ def main():
         if k != "_comment":
             out[k] = v
 
-    with open(DST, "w", encoding="utf-8") as f:
+    # newline="\n"：Windows 默认会把换行写成 CRLF，模板是 JSON（仓库约定 UTF-8
+    # 无 BOM、LF），CRLF 会让 git 每次提示行尾转换（2026-12-09 重生成时踩到）。
+    with open(DST, "w", encoding="utf-8", newline="\n") as f:
         json.dump(out, f, ensure_ascii=False, indent=2)
         f.write("\n")  # 末尾留换行（code review 抓过缺行）
     print("已生成 %s（密钥已清空，llm/rag 已关闭）" % os.path.basename(DST))
