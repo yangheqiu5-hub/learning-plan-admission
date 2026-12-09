@@ -504,6 +504,36 @@ a.ref:hover{background:var(--brand);color:#fff}
   .doc{max-width:720px;margin:0 auto}
   @page{margin:18mm 16mm}
 }
+/* ---------- 资料溯源（2026-12-09） ---------- */
+.evp{margin:10px 14px 0;border:1px solid var(--line);border-radius:10px;background:#fafcfd;overflow:hidden}
+.evp summary{list-style:none;cursor:pointer;padding:9px 11px;font-size:12.5px;color:var(--sub);display:flex;align-items:center;gap:6px;flex-wrap:wrap;user-select:none}
+.evp summary::-webkit-details-marker{display:none}
+.evp summary b{font-weight:500;color:var(--ink);margin-right:2px}
+.evp[open] summary{border-bottom:1px solid var(--line)}
+.evp-chip{font-size:10.5px;line-height:1.7;padding:0 6px;border-radius:5px;background:#eef1f8;color:var(--sub);white-space:nowrap}
+.evp-chip.local{background:var(--brand-soft);color:var(--brand)}
+.evp-chip.web-on{background:var(--green-soft);color:var(--green)}
+.evp-chip.general{background:var(--amber-soft);color:var(--amber)}
+.evp-body{padding:8px 11px 10px}
+.evp-line{font-size:11.5px;color:var(--sub);line-height:1.6;margin:2px 0;word-break:break-word}
+.evp-line i{font-style:normal;color:var(--hint);margin-right:5px}
+.evp-list{margin-top:6px;display:flex;flex-direction:column;gap:6px}
+.evp-item{display:flex;gap:7px;font-size:11.5px;line-height:1.45}
+.evp-id{flex:none;width:17px;height:17px;border-radius:5px;background:#eef1f8;color:var(--sub);display:grid;place-items:center;font-size:10px;margin-top:1px}
+.evp-item.cited .evp-id{background:var(--brand);color:#fff}
+.evp-main{min-width:0;flex:1}
+.evp-t{color:var(--sub);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.evp-item.cited .evp-t{color:var(--ink)}
+.evp-m{display:flex;gap:6px;flex-wrap:wrap;color:var(--hint);font-size:10.5px;margin-top:1px}
+.evp-tag{padding:0 5px;border-radius:4px;background:#eef1f8}
+.evp-tag.local{background:var(--brand-soft);color:var(--brand)}
+.evp-tag.web-on{background:var(--green-soft);color:var(--green)}
+.evp-tag.web-off{background:var(--amber-soft);color:var(--amber)}
+.evp-tag.web-unk{background:#eef1f8;color:var(--sub)}
+.evp-st.ok{color:var(--green)}
+.evp-more{margin-top:8px;border-top:1px dashed var(--line);padding-top:7px}
+.evp-more>summary{list-style:none;cursor:pointer;font-size:11px;color:var(--hint);padding:0}
+.evp-more>summary::-webkit-details-marker{display:none}
 </style>
 </head>
 <body>

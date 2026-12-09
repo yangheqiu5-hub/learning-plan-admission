@@ -1052,6 +1052,127 @@ function deepChipWrap(chip, html) {
   return html + TAG + chip + '</div>';
 }
 
+/* ---------------- 资料溯源面板（2026-12-09） ---------------- */
+/* 家长端只读面板：这一题检索回了哪些资料、挑证判定相关与否、正文引用了几段，
+   以及本轮作答依据是本地知识库、联网检索还是模型通识。
+   数据全部来自 /api/prepare 已下发的 evidence / evidence_pool / coverage，
+   不重新检索、不改提示词、不进生成链路。 */
+function citedIdsIn(text) {
+  const out = {};
+  const re = /\[(\d+)\]/g;
+  const s = String(text || '');
+  let m;
+  while ((m = re.exec(s))) out[m[1]] = true;
+  return out;
+}
+
+function evKey(it) {
+  // evidence 是切片（title/file_name 是切片文件名），evidence_pool 是候选段；
+  // 两者 chunk_id 常为空，按文件归并才认得出「同一份资料」，也避免同一文档的多个段重复列。
+  if (!it) return '';
+  const file = String(it.file_name || it.source || '');
+  if (file) return 'f:' + file;
+  const cid = String(it.chunk_id || '');
+  if (cid) return 'c:' + cid;
+  return 't:' + String(it.title || '') + '|' + String(it.section_title || '');
+}
+
+function evSrcTag(e) {
+  if (!e || !e.web) return { cls: 'local', text: '本地库' };
+  if (e.tier === 'official') return { cls: 'web-on', text: '联网·官方' };
+  if (e.tier === 'unofficial') return { cls: 'web-off', text: '联网·非官方' };
+  return { cls: 'web-unk', text: '联网·未标来源' };
+}
+
+function evTitleOf(e) {
+  return String((e && (e.section_title || e.file_name || e.title)) || '未命名资料').trim();
+}
+
+function evRow(e, idx, state) {
+  const tag = evSrcTag(e);
+  const score = (e && e.score != null && isFinite(e.score)) ? Number(e.score).toFixed(2) : '—';
+  const cited = state === 'cited';
+  const stateText = cited ? '已引用' : (state === 'picked' ? '入选·未引用' : '未入选（低相关）');
+  return '<div class="evp-item' + (cited ? ' cited' : '') + '">'
+    + '<span class="evp-id">' + (e && e.id != null ? e.id : (idx + 1)) + '</span>'
+    + '<div class="evp-main"><div class="evp-t" title="' + esc(String((e && e.content) || '').slice(0, 160)) + '">'
+    + esc(evTitleOf(e)) + '</div>'
+    + '<div class="evp-m"><span class="evp-tag ' + tag.cls + '">' + tag.text + '</span>'
+    + '<span>匹配分 ' + score + '</span>'
+    + '<span class="evp-st' + (cited ? ' ok' : '') + '">' + stateText + '</span></div></div></div>';
+}
+
+function evPanel(m) {
+  if (!m || m.role !== 'ai' || m.gradeAsk || m.streaming) return '';
+  const ev = m.evidence || [];
+  const pool = m.pool || [];
+  const cov = m.coverage || {};
+  const pick = cov.pick || {};
+  const web = cov.web || {};
+  // server.py 的 coverage.web 形如 {trigger, n, official, unofficial, unknown}；兼容旧的 count 字段
+  const webN = (typeof web.n === 'number') ? web.n : (typeof web.count === 'number' ? web.count : 0);
+  // 报告/问诊收口等没有检索信息的气泡直接不展示
+  if (!ev.length && !pool.length && !webN && !pick.reason) return '';
+
+  const cited = citedIdsIn(m.text);
+  const citedEv = ev.filter(e => cited[String(e && e.id)]);
+  const localCited = citedEv.filter(e => !e.web).length;
+  const webCited = citedEv.filter(e => !!e.web).length;
+
+  // 相关性口径直接取挑证模型的 answerable；没判定就写未判定，不硬编
+  const relMap = { full: '可完整作答', partial: '部分相关', no: '不相关（资料撑不起这一问）' };
+  const rel = relMap[String(pick.answerable || '')] || (ev.length ? '未判定' : '无本地资料');
+
+  // 作答依据：正文角标落在本地/联网证据上；一段都没引用时区分通识与未标注
+  let src, srcCls, srcWhy = '';
+  if (localCited) { src = webCited ? '本地知识库 ＋ 联网补充' : '本地知识库'; srcCls = 'local'; }
+  else if (webCited) { src = '联网检索'; srcCls = 'web-on'; }
+  else if (!ev.length && (cov.status === 'none' || pick.answerable === 'no')) { src = '模型通识'; srcCls = 'general'; srcWhy = '检索资料不能支撑回答'; }
+  else if (webN) { src = '联网检索（正文未标注）'; srcCls = 'web-on'; }
+  else if (ev.length) { src = pick.answerable === 'no' ? '模型通识（资料不相关）' : '知识库资料（正文未标注）'; srcCls = 'general'; }
+  else { src = '模型通识'; srcCls = 'general'; }
+
+  // 联网触发原因（W-01 trace 里带「触发=…」）
+  const wTr = (m.trace || []).find(t => t && t.code === 'W-01');
+  const wTrig = wTr ? ((String(wTr.text).match(/触发=([^｜|]+)/) || [])[1] || '').trim() : '';
+
+  // 未入选候选：按文件归并去重（同一文档多个段只列一次），按匹配分从高到低，最多 12 份
+  const pickedKeys = {};
+  ev.forEach(e => { pickedKeys[evKey(e)] = true; });
+  const restMap = {};
+  pool.forEach(it => { const k = evKey(it); if (!pickedKeys[k] && !restMap[k]) restMap[k] = it; });
+  const rest = Object.keys(restMap).map(k => restMap[k])
+    .sort((a, b) => (Number(b.score) || 0) - (Number(a.score) || 0));
+  const poolRows = rest.slice(0, 12).map((it, i) => evRow(it, i, 'pool')).join('');
+  const more = rest.length > 12 ? '<div class="evp-line">…另有 ' + (rest.length - 12) + ' 份未展开</div>' : '';
+
+  const modeText = ({ model: '模型挑证', rule: '规则排序' })[String(pick.mode || '')] || String(pick.mode || '—');
+  const pickLine = (pick.mode || pick.n != null || pick.reason)
+    ? '<div class="evp-line"><i>挑证</i>' + esc(modeText) + '／' + (pick.n != null ? pick.n + ' 段' : '—')
+      + (pick.reason ? '　' + esc(String(pick.reason)) : '') + '</div>'
+    : '';
+  const missLine = pick.ans_missing ? '<div class="evp-line"><i>缺口</i>' + esc(String(pick.ans_missing)) + '</div>' : '';
+  const trig = String(web.trigger || wTrig || '');
+  const webLine = webN
+    ? '<div class="evp-line"><i>联网</i>' + webN + ' 条（官方 ' + (web.official || 0) + ' / 非官方 ' + (web.unofficial || 0) + ' / 未知 ' + (web.unknown || 0) + '）'
+      + (trig ? '　触发：' + esc(trig) : '') + '</div>'
+    : (trig ? '<div class="evp-line"><i>联网</i>触发：' + esc(trig) + '（未取回结果）</div>' : '');
+
+  return '<details class="evp"><summary>'
+    + '<b>资料溯源</b>'
+    + '<span class="evp-chip ' + srcCls + '">' + esc(src) + '</span>'
+    + '<span class="evp-chip">候选 ' + (pool.length + webN || ev.length) + ' 段</span>'
+    + '<span class="evp-chip">入选 ' + ev.length + ' 段</span>'
+    + (webN ? '<span class="evp-chip web-on">联网 ' + webN + ' 条</span>' : '')
+    + '<span class="evp-chip">引用 ' + citedEv.length + ' 段</span>'
+    + '</summary><div class="evp-body">'
+    + '<div class="evp-line"><i>相关性</i>' + esc(rel) + (srcWhy ? '　→ ' + esc(srcWhy) : '') + '</div>'
+    + pickLine + webLine + missLine
+    + (ev.length ? '<div class="evp-list">' + ev.map((e, i) => evRow(e, i, cited[String(e.id)] ? 'cited' : 'picked')).join('') + '</div>' : '')
+    + (rest.length ? '<details class="evp-more"><summary>未入选候选资料 ' + rest.length + ' 份（挑证未选，相关性较低）</summary><div class="evp-list">' + poolRows + '</div>' + more + '</details>' : '')
+    + '</div></details>';
+}
+
 /* ---------------- 消息渲染 ---------------- */
 function renderMsgs() {
   const box = $('#msgs');
@@ -1165,7 +1286,9 @@ function aiEl(m) {
     }
   }
 
-  d.innerHTML = head + think + gate + body + (m.done && m.kind !== 'MEDICAL' ? '' : '') + ev + actions;
+  // 资料溯源（2026-12-09）：回答完成后展开可见；生成中不占位
+  const evp = (m.done && !m.streaming) ? evPanel(m) : '';
+  d.innerHTML = head + think + gate + body + evp + (m.done && m.kind !== 'MEDICAL' ? '' : '') + ev + actions;
   $$('button[data-act]', d).forEach(b => b.onclick = () => {
     if (b.dataset.act === 'report') makeReport(m);
     if (b.dataset.act === 'reportSkip') skipReportAsks();
@@ -1353,6 +1476,8 @@ async function runTurn(m, question, extra, keepText, skipForm, touched, retry) {
   m.trace = prep.trace || [];
   m.gate = prep.gate || {};
   m.evidence = prep.evidence || [];
+  // 资料溯源面板（2026-12-09）：候选池随 prepare 下发，只做展示，不参与生成。
+  m.pool = prep.evidence_pool || [];
   m.coverage = prep.coverage || {};
   m.slots = prep.slots || {};
   m.kind = prep.kind || 'GENERAL';
