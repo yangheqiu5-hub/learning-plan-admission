@@ -29,6 +29,9 @@ data/*
 # git 不进被排除的目录，所以必须先放行目录再放行 json，单文件白名单穿不透。
 !data/curriculum/
 !data/curriculum/*.json
+# 例外：pca 是省-市-区县三级表（2026-12-09 档案下拉用，源 modood 行政区划；
+# 纯公开行政区划名，无密钥），必须进版本控制——漏了就 clone 下来省下拉是空的。
+!data/pca.json
 
 # ---- Python ----
 __pycache__/

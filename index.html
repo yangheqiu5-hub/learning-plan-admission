@@ -4,12 +4,15 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <meta name="color-scheme" content="light only">
-<title>启程 · 学业规划助手</title>
+<title>成长罗盘 · 高中选科规划助手</title>
+<link rel="icon" type="image/png" href="/assets/favicon.png">
 <style>
 :root{
   --ink:#22263a; --sub:#5c6178; --hint:#9298ad;
   --line:#e6e6f0; --bg:#f5f5fc; --card:#fff;
-  --brand:#6b5ce7; --brand-soft:#efedfd;
+  /* 品牌色 = 高科智链 logo 深红 #B5001E（2026-12-09 换标，原紫蓝 #6b5ce7）。
+     --brand-soft 是浅一档的红底，用于选中态/角标背景 */
+  --brand:#b5001e; --brand-soft:#fdeef0;
   --green:#0f6e56; --green-soft:#e6f4ef;
   --amber:#8a5a12; --amber-soft:#fdf3e2;
   --red:#b03a35; --red-soft:#fbeceb;
@@ -26,7 +29,7 @@ body{
 .app{
   position:relative;display:flex;flex-direction:column;
   width:100%;max-width:440px;height:100dvh;margin:0 auto;
-  background:linear-gradient(180deg,#f3f3ff 0%,var(--bg) 240px);overflow:hidden;
+  background:linear-gradient(180deg,#fdf2f3 0%,var(--bg) 240px);overflow:hidden;
 }
 @media(min-width:700px){
   body{padding:0}
@@ -38,9 +41,9 @@ body{
   padding:14px 16px 12px;background:var(--card);border-bottom:1px solid var(--line);
 }
 .brand{display:flex;align-items:center;gap:9px;min-width:0}
+/* 品牌标：高科智链圆形印章（assets/logo96.png，透明底），不再用文字方块 */
 .logo{
-  width:30px;height:30px;border-radius:9px;background:var(--brand);color:#fff;
-  display:grid;place-items:center;font-size:16.5px;font-weight:500;flex:none;
+  width:30px;height:30px;border-radius:50%;object-fit:contain;flex:none;display:block;
 }
 .brand b{font-size:16.5px;font-weight:500;line-height:1.2;white-space:nowrap}
 .topnav{display:flex;gap:2px;align-items:center;flex:1;justify-content:center;min-width:0}
@@ -137,6 +140,8 @@ main::-webkit-scrollbar,.msgs::-webkit-scrollbar{width:0}
 .msg-ai{background:var(--card);border:1px solid var(--line);border-radius:4px 14px 14px 14px;box-shadow:var(--shadow);overflow:hidden}
 .ai-head{display:flex;align-items:center;gap:9px;padding:12px 14px 0}
 .avatar{width:26px;height:26px;border-radius:8px;background:var(--brand-soft);color:var(--brand);display:grid;place-items:center;font-size:13px;font-weight:500;flex:none}
+/* 欢迎语头像用品牌标（2026-12-09）：图本身红底白圈，不要再叠底色，圆形裁切即可 */
+.avatar-logo{background:none;object-fit:contain;border-radius:50%;display:block}
 .ai-head .who{min-width:0}
 .ai-head .who b{display:block;font-size:14px;font-weight:500;line-height:1.3}
 .ai-head .who small{display:block;font-size:12px;color:var(--hint);line-height:1.4;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
@@ -318,7 +323,7 @@ a.ref:hover{background:var(--brand);color:#fff}
 .pf-editbox{display:flex;flex-direction:column;gap:11px}
 /* 兴趣方向多选：复用澄清表单的 .opt 标签，只补一层换行布局 */
 .pf-opts{display:flex;flex-wrap:wrap;gap:7px}
-.tc{display:flex;gap:12px;align-items:center;background:#f6f5fd;border-radius:14px;padding:13px 14px}
+.tc{display:flex;gap:12px;align-items:center;background:#fdf2f4;border-radius:14px;padding:13px 14px}
 .tc-main{flex:1;min-width:0}
 .tc-main b{display:block;font-size:15px;font-weight:500;margin-bottom:3px}
 .tc-meta{font-size:12.5px;color:var(--hint);line-height:1.5;margin-bottom:9px}
@@ -448,6 +453,8 @@ a.ref:hover{background:var(--brand);color:#fff}
   display:flex;flex-direction:column;gap:10px;box-shadow:0 18px 50px rgba(0,0,0,.25);
 }
 .login-card b{font-size:18.5px}
+/* 登录页品牌组合标（logo + 高科智链 + 英文），居中压在标题上方 */
+.login-logo{width:100%;max-width:220px;height:auto;align-self:center;margin:-4px 0 2px;display:block}
 .login-tip{margin:0 0 4px;font-size:13.5px;color:#6b7a88;line-height:1.55}
 .login-err{margin:2px 0 0;font-size:13.5px;color:#c0392b;min-height:16px;line-height:1.4}
 .login-card input{
@@ -541,12 +548,12 @@ a.ref:hover{background:var(--brand);color:#fff}
 
   <header class="topbar">
     <div class="brand">
-      <span class="logo">启</span>
-      <b id="appName">启程</b>
+      <img class="logo" src="/assets/logo96.png" alt="高科智链" width="30" height="30">
+      <b id="appName">成长罗盘</b>
     </div>
     <nav class="topnav">
-      <button data-tab="chat" class="on">咨询</button>
       <button data-tab="profile">档案</button>
+      <button data-tab="chat" class="on">咨询</button>
       <button data-tab="report">报告</button>
       <button data-tab="career">职业</button>
     </nav>
@@ -577,9 +584,9 @@ a.ref:hover{background:var(--brand);color:#fff}
         <p class="hero-note">不用自己挑专家，把情况说清楚就行</p>
       </div>
       <div class="greet">
-        <span class="avatar">启</span>
+        <img class="avatar avatar-logo" src="/assets/logo96.png" alt="成长罗盘" width="26" height="26">
         <div class="greet-body">
-          <small>启程规划助手</small>
+          <small>成长罗盘规划助手</small>
           <p id="emptyHint">你好，欢迎来到咨询室。</p>
           <p class="greet-demo hidden" id="demoHint">当前是示例档案，可在「档案」改成真实信息</p>
         </div>
@@ -635,8 +642,9 @@ a.ref:hover{background:var(--brand);color:#fff}
 
   <div class="login-mask hidden" id="loginMask">
     <form class="login-card" id="loginForm">
-      <b>启程 · 登录</b>
-      <p class="login-tip">输入手机号和姓名，用同事群里发的口令登录；第一次登录会自动建号，你的档案会跟着账号走。</p>
+      <img class="login-logo" src="/assets/logo-full.png" alt="高科智链">
+      <b>成长罗盘 · 登录</b>
+      <p class="login-tip" id="loginTip">输入手机号和姓名即可登录；第一次登录会自动建号，你的档案会跟着账号走。</p>
       <input id="loginPhone" type="tel" inputmode="numeric" placeholder="手机号" maxlength="15" autocomplete="tel" required>
       <input id="loginName" type="text" placeholder="姓名" maxlength="20" required>
       <input id="loginPin" type="password" placeholder="口令（同事群里发）" maxlength="32" autocomplete="off" required>

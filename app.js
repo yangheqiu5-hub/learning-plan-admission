@@ -1,4 +1,4 @@
-/* 启程 · 学业规划助手 —— 前端逻辑
+/* 成长罗盘 · 高中选科规划助手 —— 前端逻辑
    与 server.py 通过同源 /api 通信；未起服务时给出明确引导。 */
 
 const $ = (s, r) => (r || document).querySelector(s);
@@ -382,7 +382,12 @@ function applyHealth(h) {
   else if (ragOn) { badge.textContent = '知识库'; badge.title = '仅连接知识库，未接入模型'; badge.className = 'badge mock'; }
   else { badge.textContent = '模拟'; badge.title = '未接入模型与知识库，使用内置示例'; badge.className = 'badge mock'; }
   if (h.app) {
-    if (h.app.name) { $('#appName').textContent = h.app.name; document.title = h.app.name + ' · 学业规划助手'; }
+    // 品牌名一律来自 config.app（name + subtitle），副标题不在前端写死：
+    // 否则改 config 只改了页面里的名字，窗口标题还留着旧副标题。
+    if (h.app.name) {
+      $('#appName').textContent = h.app.name;
+      document.title = h.app.name + (h.app.subtitle ? ' · ' + h.app.subtitle : '');
+    }
     const sub = $('#appSub');
     if (sub && h.app.subtitle) sub.textContent = h.app.subtitle;
   }
@@ -531,6 +536,23 @@ function showLogin() {
   const m = $('#loginMask');
   if (!m) return;
   m.classList.remove('hidden');
+  // 登录方式由 /api/health 的 auth_mode 决定（2026-12-09 需求 7）：
+  //   pin  = 旧口径，要口令；open = 只要手机号+姓名，口令框整块隐藏
+  const open = (S.health && S.health.auth_mode === 'open');
+  const pinEl = $('#loginPin');
+  const tipEl = $('#loginTip');
+  if (pinEl) {
+    // 注意：项目里 .hidden 是按组件单独定义的（.login-mask.hidden 等），
+    // 没有全局 .hidden 类，给 input 加 class 不生效——这里必须直接控制 display。
+    pinEl.style.display = open ? 'none' : '';
+    pinEl.required = !open;
+    if (open) pinEl.value = '';
+  }
+  if (tipEl) {
+    tipEl.textContent = open
+      ? '输入手机号和姓名即可登录；第一次登录会自动建号，你的档案会跟着账号走。'
+      : '输入手机号和姓名，用同事群里发的口令登录；第一次登录会自动建号，你的档案会跟着账号走。';
+  }
   const f = $('#loginForm');
   if (f && !f._bound) {
     f._bound = true;
@@ -542,10 +564,11 @@ function showLogin() {
       btn.disabled = true;
       btn.textContent = '登录中…';
       try {
+        const isOpen = (S.health && S.health.auth_mode === 'open');
         const res = await api('/api/auth/login', {
           phone: $('#loginPhone').value.trim(),
           name: $('#loginName').value.trim(),
-          pin: $('#loginPin').value.trim(),
+          pin: isOpen ? '' : $('#loginPin').value.trim(),
         });
         S.token = res.token;
         S.phone = res.phone;
@@ -647,7 +670,7 @@ async function renderCareer(cluster) {
   const cards = d.cards || [];
   const chips = (d.clusters || []).map(c =>
     '<button data-cl="' + esc(c.id) + '" style="margin:0 6px 6px 0;padding:6px 12px;border:1px solid #ddd;'
-    + 'border-radius:14px;background:' + (c.id === d.cluster ? '#eef3ff' : '#fff') + ';cursor:pointer;font-size:14px">'
+    + 'border-radius:14px;background:' + (c.id === d.cluster ? '#fdeef0' : '#fff') + ';cursor:pointer;font-size:14px">'
     + esc(c.name) + '</button>').join('');
   const grid = cards.map(c =>
     '<div style="border:1px solid #eee;border-radius:10px;padding:12px">'
@@ -1200,11 +1223,12 @@ function aiEl(m) {
   d.className = 'msg-ai';
   d.dataset.id = m.id;
   const color = AGENT_COLOR[m.agent ? m.agent.id : 'general'] || '#5e6e7e';
-  const initial = m.agent ? m.agent.name.slice(0, 1) : '启';
+  // 没有专家归属时用平台身份（2026-12-09 改名：原「启程」已停用）
+  const initial = m.agent ? m.agent.name.slice(0, 1) : '罗';
 
   let head = '<div class="ai-head">'
     + '<span class="avatar" style="color:' + color + ';background:' + color + '14">' + esc(initial) + '</span>'
-    + '<div class="who"><b>' + esc(m.agent ? m.agent.name : '启程规划助手') + '</b>'
+    + '<div class="who"><b>' + esc(m.agent ? m.agent.name : '成长罗盘规划助手') + '</b>'
     + '<small>' + (m.consult && !m.consultClosed
         ? '对话式问诊 · 第 ' + m.consult.round + '/' + m.consult.max_rounds + ' 轮'
         : '本轮回答将结合' + esc(m.childBrief || '孩子') + '的档案数据') + '</small></div></div>';
@@ -1782,6 +1806,10 @@ const ROLES = ['爸爸', '妈妈', '爷爷', '奶奶', '姥姥', '姥爷', '其�
 /* 家庭意向（2026-12-03 用户口径）：升学目标期待与兴趣培养目标都改多选；
    「兴趣方向」（体育/艺术/科技…）退役，不再显示也不编辑，旧档案里的值保留不动。 */
 const SCHOOL_TYPE_OPTS = ['公办', '民办', '国际学校'];
+/* 目标院校层次（2026-12-09 用户需求）：与「升学目标期待」（学校性质）是两组不同的事，
+   单独一组多选。选项按国内主流层次说法排，最后留「还没确定」兜底。 */
+const TIER_OPTS = ['清华北大', '985', '211', '双一流', '国际名校（藤校 / 牛津剑桥等）',
+                   '港澳高校', '普通本科', '高职专科', '还没确定'];
 const GOAL_OPTS = ['丰富课外生活', '为特长升学做准备', '缓解课内的学业压力，调节情绪',
                    '综合能力培养', '身边其他孩子都在学，不想孩子落后', '其他'];
 const INVEST_OPTS = ['1万以内', '1-3万', '3-6万', '6-10万', '10万以上'];
@@ -1793,6 +1821,7 @@ const INVEST_ALIAS = { '1 万以内': '1万以内', '1—3 万': '1-3万', '3—
    同理必须归一化，否则选过旧第一项的档案读档点不亮，进一次编辑态存回就被清空 */
 const MULTI_ALIAS = {
   schoolType: {},
+  tier: {},          // 新增组，暂无旧文案需要归一化
   goal: { '丰富课外生活，培养孩子爱好': '丰富课外生活' },
 };
 
@@ -1811,6 +1840,91 @@ const PF_SEGS = [
   { key: 'intent', name: '家庭意向' },
   { key: 'potential', name: '兴趣潜能' },
 ];
+
+/* 基本信息必填校验（2026-12-09 用户需求 4）：除「姓名」外全部必选。
+   姓名按用户要求不设必填（可以是昵称，也可能家长暂时不想填），其余六项缺一不可。
+   优先读编辑态 DOM 的实时值（用户可能刚选完还没落内存），拿不到再退回 c。
+   返回缺失项的中文名（顿号连接），全部齐了返回空串。 */
+function checkBasicRequired() {
+  const c = activeChild();
+  if (!c) return '';
+  const dom = (sel) => {
+    const el = document.querySelector(sel);
+    return el ? String(el.value || '').trim() : '';
+  };
+  const req = [
+    ['性别', dom('select[data-f="gender"]') || c.gender],
+    ['您的身份', dom('select[data-f="role"]') || roleVal(c)],
+    ['就读年级', dom('select[data-f="grade"]') || c.grade],
+    ['省份', dom('#pfProvince') || c.province],
+    ['市区', dom('#pfCity') || c.city],
+    ['区 / 县', dom('#pfDistrict') || c.district],
+  ];
+  const miss = req.filter(p => !String(p[1] || '').trim()).map(p => p[0]);
+  return miss.join('、');
+}
+
+/* 省-市-区县三级下拉（2026-12-09 用户需求 4） ----------------
+   数据来自 data/pca.json（31 省 / 342 市 / 3056 区县，源 modood 行政区划）。
+   首次进档案编辑态时异步加载；未加载完先只给「请选择」，加载完自动重渲染。
+   直辖市在数据里多一层「市辖区」，这里保持与普通省同构、前端不做分支判断。 */
+let PCA = null;          // { provinces: [{name, cities: [{name, districts: []}]}] }
+let PCAState = 0;        // 0 未加载 / 1 加载中 / 2 已就绪 / -1 失败
+
+function pcaLoad(cb) {
+  if (PCAState === 2) { if (cb) cb(); return; }
+  if (PCAState === 1) return;              // 在途，等它回来的那次 render
+  if (PCAState === -1) return;             // 失败过就不再反复打
+  PCAState = 1;
+  fetch('/data/pca.json', { signal: undefined })
+    .then(r => { if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); })
+    .then(d => { PCA = d; PCAState = 2; if (cb) cb(); })
+    .catch(() => { PCAState = -1; if (cb) cb(); });
+}
+
+/* 三级下拉的 <option> 生成。level=province 只要省；city 需要已选省；district 需要省市。 */
+function pcaSelectHtml(level, cur, province, city) {
+  const head = '<option value="">请选择</option>';
+  if (!PCA) return head;
+  if (level === 'province') {
+    return head + PCA.provinces.map(p =>
+      '<option' + (p.name === (cur || '') ? ' selected' : '') + '>' + esc(p.name) + '</option>').join('');
+  }
+  const p = PCA.provinces.find(x => x.name === (province || ''));
+  if (!p) return head;
+  if (level === 'city') {
+    return head + p.cities.map(c =>
+      '<option' + (c.name === (cur || '') ? ' selected' : '') + '>' + esc(c.name) + '</option>').join('');
+  }
+  const ct = p.cities.find(x => x.name === (city || ''));
+  if (!ct) return head;
+  return head + ct.districts.map(d =>
+    '<option' + (d === (cur || '') ? ' selected' : '') + '>' + esc(d) + '</option>').join('');
+}
+
+/* 选省 → 重算市；选市 → 重算区县。用整段重渲染保证 option 与当前值一致。
+   注意：改上级必须清空下级，否则会留下「广东省 / 杭州市」这种脏组合。 */
+function bindPcaSelects() {
+  const pv = $('#pfProvince'), ct = $('#pfCity'), dt = $('#pfDistrict');
+  if (!pv) return;
+  const c = activeChild();
+  if (!c) return;
+  // 这里才是真正的「编辑态已渲染」信号，加载要挂在这儿：引导弹窗等路径会
+  // 直接把 profEdit.basic 置 true 再渲染，绕过了点「编辑」按钮那段，
+  // 只在按钮里调 pcaLoad 会让省下拉永远是空的（2026-12-09 实测踩到）。
+  if (PCAState === 0) {
+    pcaLoad(() => { if (profEdit.basic) renderProfile(); });
+  }
+  pv.onchange = () => {
+    c.province = pv.value; c.city = ''; c.district = '';
+    renderProfile();
+  };
+  if (ct) ct.onchange = () => {
+    c.city = ct.value; c.district = '';
+    renderProfile();
+  };
+  if (dt) dt.onchange = () => { c.district = dt.value; };
+}
 
 /* 阅读态的一格：标签在上、值在下，空值显示横杠 */
 function pfItem(label, value) {
@@ -1899,34 +2013,38 @@ function renderProfile() {
         + '</div>';
     }
     body = pfCard('basic', '基本信息', basicRead,
-      field('姓名', '<input data-f="name" value="' + esc(c.name) + '" placeholder="可以是昵称">')
+      field('姓名 / 昵称', '<input data-f="name" value="' + esc(c.name) + '" placeholder="可以是昵称">')
       + field('性别', select('gender', ['男', '女'], c.gender))
       + field('您的身份', select('role', ROLES, roleVal(c)))
       + field('就读年级', select('grade', GRADES, c.grade))
-      + field('省份', '<input data-f="province" value="' + esc(c.province) + '">')
-      + field('市区', '<input data-f="city" value="' + esc(c.city) + '">')
-      + field('区 / 县', '<input data-f="district" value="' + esc(c.district) + '" placeholder="政策按区县执行，建议填写">')
+      + field('省份', '<select data-f="province" id="pfProvince">' + pcaSelectHtml('province', c.province) + '</select>')
+      + field('市区', '<select data-f="city" id="pfCity">' + pcaSelectHtml('city', c.city, c.province) + '</select>')
+      + field('区 / 县', '<select data-f="district" id="pfDistrict">' + pcaSelectHtml('district', c.district, c.province, c.city) + '</select>')
+      + '<p class="pf-note" id="pfReqNote">以上全部为必选项，填完才能保存。</p>'
     );
   }
 
   if (profSec === 'intent') {
-    /* 2026-12-03 用户口径：5 项——升学目标期待（多选）、目标学校（自由填）、
-       兴趣培养方向主要目标（多选，选「其他」可自由填）、赛事奖项（自由填）、资金投入（选择）。
+    /* 2026-12-09 用户口径：5 项——升学目标期待（学校性质，多选）、目标院校层次（多选，
+       985/211/双一流/清北/国际名校等）、目标学校（自由填）、兴趣培养方向主要目标
+       （多选，选「其他」可自由填）、资金投入（选择）。
+       「省级以上赛事奖项」按要求删除（2026-12-09），旧档案里的 awards 值保留不动、
+       不再显示也不再写回——避免老档案被清掉。
        「其他」是唯一带自由文本的选项：勾上才展开输入框，读档时显示填的文字而不是「其他」两个字。 */
     body = pfCard('intent', '家庭意向',
       '<div class="pf-grid">'
-      + pfItem('升学目标期待', it.schoolType) + pfItem('目标学校', it.school)
-      + pfItem('兴趣培养主要目标', goalText(it))
-      + pfItem('赛事奖项', it.awards) + pfItem('资金投入', it.invest)
+      + pfItem('升学目标期待', it.schoolType) + pfItem('目标院校层次', it.tier)
+      + pfItem('目标学校', it.school)
+      + pfItem('兴趣培养主要目标', goalText(it)) + pfItem('资金投入', it.invest)
       + '</div>'
       + '<p class="pf-note">这部分决定回答的取向，没想好可以留空，之后随时补。</p>',
       field('升学目标期待（可多选）', multiChips('schoolType', 'pfSchoolType', SCHOOL_TYPE_OPTS, it.schoolType), true)
+      + field('目标院校层次（可多选）', multiChips('tier', 'pfTier', TIER_OPTS, it.tier), true)
       + field('目标学校名称', '<input data-i="school" value="' + esc(it.school) + '" placeholder="下一阶段准备冲刺的学校">')
       + field('兴趣培养方向主要目标（可多选）', multiChips('goal', 'pfGoal', GOAL_OPTS, it.goal), true)
       + (hasOther(it.goal)
           ? field('其他目标', '<input data-i="goalOther" value="' + esc(it.goalOther) + '" placeholder="请填写您的目标">')
           : '')
-      + field('省级以上赛事奖项', '<input data-i="awards" value="' + esc(it.awards) + '" placeholder="多项用顿号隔开">')
       + field('近一年课外教育投入', select('i.invest', INVEST_OPTS, it.invest))
     );
   }
@@ -1978,7 +2096,22 @@ function renderProfile() {
   /* 编辑 / 完成：点完成才写盘并同步服务端 */
   $$('#view-profile [data-pfedit]').forEach(b => b.onclick = async () => {
     const key = b.dataset.pfedit;
-    if (!profEdit[key]) { profEdit[key] = true; renderProfile(); return; }
+    if (!profEdit[key]) {
+      profEdit[key] = true;
+      // 进基本信息编辑态要省市下拉数据；没就绪先渲染占位、加载完再重渲染一次
+      if (key === 'basic' && PCAState !== 2) {
+        pcaLoad(() => { if (profEdit.basic) renderProfile(); });
+      }
+      renderProfile(); return;
+    }
+    // 基本信息全项必填（2026-12-09 用户需求 4）：缺一项就不让保存，并指出是哪一项。
+    // 顺序很重要：先把 DOM 里用户刚改的值收回 c 再校验——否则下拉刚选完还没
+    // 落内存就校验，会拿旧值判成「没填」（2026-12-09 实测踩到）。
+    if (key === 'basic') {
+      collectProfile();
+      const miss = checkBasicRequired();
+      if (miss) { toast('请补全：' + miss); return; }
+    }
     collectProfile();
     profEdit[key] = false;
     if (S.online) { try { await api('/api/profile', S.profile); } catch (e) {} }
@@ -1986,8 +2119,10 @@ function renderProfile() {
     renderKidChip();
     renderProfile();
     toast('已保存');
-    if (!activeChild().district) setTimeout(() => toast('建议补全区县，政策类问题会用到'), 900);
   });
+
+  // 省市联动：编辑态才有这三个 select，绑定要放在渲染之后
+  bindPcaSelects();
 
   const mt = $('#mockTest');
   if (mt) mt.onclick = () => {
@@ -2009,9 +2144,12 @@ function renderProfile() {
     if (key === 'goal') renderProfile();
   });
 
-  /* 输入即时落内存，避免切段丢改动；其余 input/select 直接收集即可 */
-  $$('#view-profile input, #view-profile select').forEach(el => el.onchange = () => {
-    collectProfile();
+  /* 输入即时落内存，避免切段丢改动；其余 input/select 直接收集即可。
+     省市县三个下拉必须排除：它们有自己的联动处理器（bindPcaSelects 里挂的），
+     这里无条件覆盖会把联动冲掉——改省后市/区县不跟着变（2026-12-09 实测踩到）。 */
+  $$('#view-profile input, #view-profile select').forEach(el => {
+    if (el.id === 'pfProvince' || el.id === 'pfCity' || el.id === 'pfDistrict') return;
+    el.onchange = () => { collectProfile(); };
   });
 }
 
@@ -2028,7 +2166,7 @@ function multiChips(key, id, opts, val) {
   ).join('') + '</div>';
 }
 /* 意向里的多选组：id ↔ 写回键。收集按整组重算，没勾就是空串（要能清掉旧值）。 */
-const INTENT_MULTI = [['pfSchoolType', 'schoolType'], ['pfGoal', 'goal']];
+const INTENT_MULTI = [['pfSchoolType', 'schoolType'], ['pfTier', 'tier'], ['pfGoal', 'goal']];
 function chipsOn(val) {
   return String(val || '').split(/[、,，]/).map(s => s.trim()).filter(Boolean);
 }
@@ -2365,7 +2503,7 @@ function openReader(rep) {
     + (rep.summary ? '<p style="color:#5e6e7e">' + esc(rep.summary) + '</p>' : '')
     + gate + secs + plan + (rep.first_step ? '<h2>先做一件事</h2><p>' + esc(rep.first_step) + '</p>' : '')
     + ev
-    + '<div class="foot">' + esc(rep.disclaimer || '') + '<br>' + esc(rep.watermark || '') + ' · 本报告由启程生成，仅供家庭内部参考。</div>'
+    + '<div class="foot">' + esc(rep.disclaimer || '') + '<br>' + esc(rep.watermark || '') + ' · 本报告由成长罗盘生成，仅供家庭内部参考。</div>'
     + '</div>';
   $('#reader').classList.remove('hidden');
   readerRepId = rep.id || null;
@@ -2389,7 +2527,7 @@ function openConsultReader(rep) {
     + gate
     + '<div class="md">' + md2html(rep.md_body, refs) + '</div>'
     + ev
-    + '<div class="foot">' + esc(rep.disclaimer || '') + '<br>' + esc(rep.watermark || '') + ' · 本报告由启程生成，仅供家庭内部参考。</div>'
+    + '<div class="foot">' + esc(rep.disclaimer || '') + '<br>' + esc(rep.watermark || '') + ' · 本报告由成长罗盘生成，仅供家庭内部参考。</div>'
     + '</div>';
   $('#reader').classList.remove('hidden');
   readerRepId = rep.id || null;

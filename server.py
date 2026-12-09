@@ -204,6 +204,14 @@ _STATIC_FILES = {
     "/index.html": "index.html",
     "/app.js": "app.js",
     "/admin": "admin.html",
+    # 省-市-区县三级表（2026-12-09 档案下拉用）：纯公开行政区划，无隐私无密钥。
+    # 必须在这里登记——白名单之外一律 404，漏登记档案的省市下拉就是空的。
+    "/data/pca.json": "data/pca.json",
+    # 品牌 logo（2026-12-09）：图片本身无敏感信息，漏登记页面就是裂图。
+    "/assets/logo96.png": "assets/logo96.png",
+    "/assets/logo192.png": "assets/logo192.png",
+    "/assets/logo-full.png": "assets/logo-full.png",
+    "/assets/favicon.png": "assets/favicon.png",
 }
 
 
@@ -615,9 +623,12 @@ class Handler(BaseHTTPRequestHandler):
     AUTH_EXEMPT = ("/api/health", "/api/auth/login", "/api/ui/ping")
 
     def _check_auth(self, path, cfg):
-        """share_pin 配置了才启用：豁免口之外的 /api/* 一律要令牌（X-QC-Token 头）。
+        """账号模式启用后：豁免口之外的 /api/* 一律要令牌（X-QC-Token 头）。
 
-        未配置 → 账号系统整体关闭，行为与单人本地模式完全一致（回退=清口令）。
+        启用条件由 accounts.auth_enabled 决定：
+          · 旧口径 = 配了 app.share_pin（口令模式）
+          · 新口径 = app.auth_mode="open"（2026-12-09 需求 7，只要手机号+姓名）
+        未启用 → 账号系统整体关闭，行为与单人本地模式完全一致。
         静态白名单页不需要令牌——登录页本身要先能打开。通过后 qc_phone 记住
         当前请求归属的账号，供档案槽与日志归因用。
         """
@@ -626,17 +637,14 @@ class Handler(BaseHTTPRequestHandler):
             return True
         if path in self.AUTH_EXEMPT or not path.startswith("/api/"):
             return True
-        # 先认令牌，再按来源放行（2026-11-27 本机免登录）。
-        # 顺序很重要：带了有效令牌就一律按照令牌归属账号走（本机登录过的账号档案仍生效，
-        # 不会被「本机免登录」顶掉）；没令牌时，回环请求放行（本机主人），qc_phone 为 None
-        # → 档案走共享 data/profile.json 单人口径；非回环（同事内网 IP）仍要令牌 401。
-        # 注意：本机用局域网 IP 打开自己（如 10.x.x.x）来源不是回环，按同事口径要令牌
-        # ——本机请用 127.0.0.1；管理台另有 _local_admin 二次校验（lan-share 03）。
         phone = accounts.check_token(self.headers.get("X-QC-Token"))
         if phone:
             self.qc_phone = phone
             return True
-        if self._local_admin(cfg):
+        # 本机回环免登录（2026-11-27）只属于旧的「内网分享」场景：那时本机就是主人，
+        # 档案走共享 data/profile.json。open 模式下账号=身份、档案要跟账号走，
+        # 回环旁路会让本机永远见不到登录页（等于功能不存在），所以 open 模式关掉它。
+        if accounts.auth_mode(cfg) == "pin" and self._local_admin(cfg):
             return True
         self._json({"error": "unauthorized", "message": "请先登录"}, 401)
         return False
@@ -715,9 +723,11 @@ class Handler(BaseHTTPRequestHandler):
                 # （2026-11-26 实测 8777 可未登录读到 share_pin，一并修）
                 "app": {k: v for k, v in (cfg.get("app") or {}).items() if k != "share_pin"},
                 # 前端据此决定要不要弹登录页（lan-share 02）；
-                # local=本机回环（2026-11-27）：本机免登录直接进，同事从内网 IP 进来才弹
+                # local=本机回环（2026-11-27）：本机免登录直接进，同事从内网 IP 进来才弹。
+                # open 模式（需求 7）取消回环免登录——账号=身份，本机也要登录，故 local 恒 false。
                 "auth": accounts.auth_enabled(cfg),
-                "local": self._local_admin(cfg),
+                "auth_mode": accounts.auth_mode(cfg),
+                "local": False if accounts.auth_mode(cfg) == "open" else self._local_admin(cfg),
                 "mode": "real" if (llm_ready(cfg) or cfg["rag"].get("enabled")) else "mock",
             })
         if path == "/api/ui/ping":
@@ -2797,10 +2807,18 @@ def main():
             time.sleep(0.6)
 
     print("=" * 52)
-    print("  启程 · 学业规划助手（本地体验版）")
+    print("  %s · %s（本地体验版）" % ((cfg.get("app") or {}).get("name") or "成长罗盘",
+                                      (cfg.get("app") or {}).get("subtitle") or "高中选科规划助手"))
     print("  地址：%s" % url)
     if lan_url:
         print("  内网：%s（发给同事测试用这个）" % lan_url)
+    # open 登录（需求 7）：手机号+姓名即身份，没有任何凭证校验。
+    # 这在公网/内网共享环境等于「谁都能读写别人档案」，必须每次启动都显式警告。
+    if accounts.auth_mode(cfg) == "open":
+        print("  登录：open 模式——只要手机号+姓名，不校验口令")
+        if host not in ("127.0.0.1", "::1", "localhost"):
+            print("  ⚠️  注意：host=%s 对外可访问 + 无口令 = 任何人可读写任一手机号的档案！" % host)
+            print("        仅限本机试用；对外部署请把 app.auth_mode 改回 pin 并设置 share_pin")
     print("  模型：%s" % ("已接入 " + cfg["llm"]["model"] if llm_ready(cfg) else "未配置 → 模拟模式"))
     st = bridge_status(cfg)
     print("  RAG ：%s" % (("桥接" + st + " " + cfg["rag"]["url"]) if st else "未配置 → 模拟检索"))

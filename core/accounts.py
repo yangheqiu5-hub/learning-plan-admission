@@ -40,8 +40,29 @@ def auth_pin(cfg):
     return str(((cfg or {}).get("app") or {}).get("share_pin") or "").strip()
 
 
+def auth_mode(cfg):
+    """登录方式：`pin`（要口令，旧口径）/ `open`（只要手机号+姓名，2026-12-09 需求 7）。
+
+    open 只在明确写 `app.auth_mode="open"` 时生效，且**必须同时没有 share_pin 以外的
+    额外约束**——不写就是 pin，老配置行为一字不变（云端继续保持口令）。
+    安全边界：open 模式等价于「谁都能凭手机号读写该账号档案」，只能用于
+    本机/内网试用；公网部署务必保持 pin。这里不替使用者做判断，但会在
+    server 启动横幅里打一行警告。
+    """
+    mode = str(((cfg or {}).get("app") or {}).get("auth_mode") or "").strip().lower()
+    return "open" if mode == "open" else "pin"
+
+
 def auth_enabled(cfg):
-    """口令配置了才启用账号系统；空 = 本地单人模式（现状不变）。"""
+    """账号系统是否启用。
+
+    旧口径：配了口令才启用（空 = 本地单人模式，行为一字不变）。
+    新口径（2026-12-09 需求 7）：auth_mode=open 时即使没有 share_pin 也启用账号系统——
+    这时「手机号+姓名」就是身份，档案要跟账号走，所以必须有账号体系，
+    只是不再校验口令。
+    """
+    if auth_mode(cfg) == "open":
+        return True
     return bool(auth_pin(cfg))
 
 
@@ -58,11 +79,13 @@ def list_accounts():
 
 
 def login(phone, name, pin, cfg):
-    """登录/建号一体：口令对 → 已有号登录、没有号建号，签发新令牌。
+    """登录/建号一体：手机号+姓名 → 已有号登录、没有号建号，签发新令牌。
 
+    口令是否校验由 app.auth_mode 决定（ADR 前的旧行为 = pin）：
+      · pin  ：必须与 app.share_pin 一致，连续错递增延迟（P2-7 节流）
+      · open ：不校验口令（2026-12-09 需求 7），只要手机号+姓名
     返回 (ok, payload)；失败时 payload 带 error 与 code（400 格式错 / 403 口令错），
-    成功时带 ok/token/phone/name。口令连续错时按失败次数递增延迟（P2-7 节流），
-    内网 4-6 位数字口令不至于被分钟级爆破。
+    成功时带 ok/token/phone/name。
     """
     global _PIN_FAILS
     phone = str(phone or "").strip()
@@ -71,7 +94,7 @@ def login(phone, name, pin, cfg):
         return False, {"error": "手机号格式不对（纯数字 6-15 位）", "code": 400}
     if not name or len(name) > _NAME_MAX:
         return False, {"error": "请填写姓名（20 字内）", "code": 400}
-    if str(pin or "").strip() != auth_pin(cfg):
+    if auth_mode(cfg) == "pin" and str(pin or "").strip() != auth_pin(cfg):
         _PIN_FAILS += 1
         time.sleep(min(0.3 * _PIN_FAILS, 3.0))
         return False, {"error": "口令不对", "code": 403}

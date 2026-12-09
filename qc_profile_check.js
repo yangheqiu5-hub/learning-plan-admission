@@ -137,11 +137,13 @@ setTimeout(() => {
   const intent = render('intent');
   ok('阅读态显示填写的「其他」文本而不是「其他」二字',
     intent.indexOf('想走科技竞赛') >= 0 && intent.indexOf('>其他<') < 0);
-  ok('阅读态含赛事奖项与资金投入（旧档位文案原样显示）',
-    intent.indexOf('省级机器人一等奖') >= 0 && intent.indexOf('3—6 万') >= 0);
+  // 2026-12-09 用户需求 6：省级以上赛事奖项已删除——旧档案里的值保留在数据里但不显示
+  ok('阅读态不再显示赛事奖项（需求 6）',
+    intent.indexOf('省级机器人一等奖') < 0 && intent.indexOf('赛事奖项') < 0);
+  ok('阅读态资金投入旧档位文案原样显示', intent.indexOf('3—6 万') >= 0);
   ok('阅读态不再展示「兴趣方向」', intent.indexOf('兴趣方向') < 0 && intent.indexOf('体育类') < 0);
-  ok('阅读态 5 项标签齐全',
-    ['升学目标期待', '目标学校', '兴趣培养主要目标', '赛事奖项', '资金投入']
+  ok('阅读态 6 项标签齐全（新增目标院校层次）',
+    ['升学目标期待', '目标院校层次', '目标学校', '兴趣培养主要目标', '资金投入']
       .every(t => intent.indexOf(t) >= 0));
 
   const intentEdit = render('intent', true);
