@@ -190,6 +190,9 @@ def sanitize_links(text, evidence):
         return block if "http" in block else ""
 
     out = _FAKE_SECTION_RE.sub(_sec_repl, out)
+
+    # 模型自写的「政策原文」标题若下面没有可点链接，整段删掉，不留空标题给家长看。
+    out = re.sub(r"\n*(?:---\s*\n+)?\s*\*\*政策原文[^\n]*\*\*[^\n]*\s*$", "", out)
     return out, len(dropped)
 
 # 静态白名单（lan-share 01）：URL → 仓库内文件。整仓可下载是内网分享的泄密洞
@@ -211,7 +214,15 @@ def _link_host(url):
         return ""
 
 
-def append_official_links(text, evidence, question=""):
+def _profile_province_list(child):
+    """档案省份归一（ADR-0075）：从 child.province 抽，供挂链过滤与联网兜底。
+
+    没有档案省份返回空列表，维持旧口径（不过滤、不限定）。
+    """
+    return child_explicit_province(str((child or {}).get("province") or ""))
+
+
+def append_official_links(text, evidence, question="", profile_province=None):
     """正文没自带官方链接时，在末尾补一份「政策原文」清单。
 
     只列正文真正引用到的编号，不把检索结果全倒出来；模型已经写出链接的不重复列。
@@ -229,6 +240,11 @@ def append_official_links(text, evidence, question=""):
     if not cited:
         return ""
     provs = child_explicit_province(question)
+    if not provs:
+        # ADR-0075：问题没点名省份时用档案省份兜底过滤。否则本地题（本校资源）
+        # 会挂上他省考试院的官方链接，家长点开发现答非所问（2026-12-09 实测
+        # 北京题挂湖南/河南文件）。档案也没有就维持旧口径（不过滤）。
+        provs = list(profile_province or [])
     rows, seen = [], set()
     for e in evidence or []:
         try:
@@ -879,7 +895,7 @@ class Handler(BaseHTTPRequestHandler):
                     LOG.info("[%s] G-14 数字溯源 | %d 个数字全部能在资料里对上",
                              rid, _nc["numbers"])
             closed = consult.is_closed(text)
-            tail = append_official_links(text, evidence, question)
+            tail = append_official_links(text, evidence, question, _profile_province_list(child_for_prompt))
             if tail:
                 out.append(tail)
                 self._sse_send({"t": tail})
@@ -1422,6 +1438,8 @@ class Handler(BaseHTTPRequestHandler):
                 LOG.info("[%s] W-01 非政策题不联网 | 触发=%s | 问题=%s",
                          rid, web_trig, str(search_query or "")[:40])
                 web_trig = ""
+            # ADR-0075：档案省份归一，供联网官方域限定与挂链兜底使用。
+            _pprov = _profile_province_list(child)
             if web_trig and websearch.enabled(cfg):
                 _wcfg = cfg
                 if web_trig == "province-gap":
@@ -1431,7 +1449,7 @@ class Handler(BaseHTTPRequestHandler):
                     _wcfg = dict(cfg)
                     _wcfg["web_search"] = dict(cfg.get("web_search") or {})
                     _wcfg["web_search"]["official_first"] = True
-                web_res = websearch.search(web_query, _wcfg, rid)
+                web_res = websearch.search(web_query, _wcfg, rid, _pprov)
                 if web_res:
                     base = len(evidence or [])
                     # 三档来源（2026-11-24）：官方 / 已知非官方平台 / 未标注。
@@ -1535,7 +1553,7 @@ class Handler(BaseHTTPRequestHandler):
                         _wq = str(_qi.get("query") or "")
                         _qkind = str(_qi.get("kind") or "plan")
                         _part = websearch.filter_by_span(
-                            websearch.search(_wq, _wc, rid), dp_tgt["span"], rid)
+                            websearch.search(_wq, _wc, rid, _pprov), dp_tgt["span"], rid)
                         _got = 0
                         for _it in _part:
                             _key = str(_it.get("url") or "")
@@ -1907,6 +1925,13 @@ class Handler(BaseHTTPRequestHandler):
             # 冲突裁决的口径说明（ADR-0015/0055）：裁决发生在 prepare，生成侧只执行这份 note。
             # mask 里的 "*" 表示整档案不进上下文（举例/别家孩子）。
             answer_note = ""
+            # ADR-0075：检索服务降级时显式压一道，禁止使用示例/模拟资料、禁止编引用
+            # 编号与具体名词。coverage=degraded 已进提示词，这里再兜一次，避免模型
+            # 在长提示词末尾把它漏掉（启动窗口内 503 曾静默拿示例资料硬答）。
+            if ev_src == "rag-degraded":
+                answer_note = ("本轮检索服务暂不可用：不得使用任何示例或模拟资料，"
+                               "不得编造引用编号、书名、人名等具体名词，"
+                               "只给家长通用判断方法与需要自行核实的信息清单。")
             cmode = (ctx or {}).get("_conflict")
             if cmode == "grade":
                 gv = str((ctx or {}).get("grade") or sess_grade or "").strip()
@@ -2300,7 +2325,7 @@ class Handler(BaseHTTPRequestHandler):
                     for i in range(0, len(text), 8):
                         self._sse_send({"t": text[i:i + 8]})
                         time.sleep(0 if FAST else 0.014)
-                tail = append_official_links("".join(out_text), evidence, question)
+                tail = append_official_links("".join(out_text), evidence, question, _profile_province_list(child_for_prompt))
                 if tail:
                     out_chars[0] += len(tail)
                     out_text.append(tail)
