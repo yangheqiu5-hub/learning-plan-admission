@@ -15,7 +15,7 @@
 为什么不是按天一个文件：一次问答的链路有二十来条记录，几轮之后按天那个文件里
 全是交错的内容，grep 出来还要自己排序。一个文件对应一问，直接打开就是完整链路。
 
-两个进程（启程 + 检索桥接）各自的日志互不影响，桥接仍写 logs/rag-YYYYMMDD.log。
+两个进程（成长罗盘 + 检索桥接）各自的日志互不影响，桥接仍写 logs/rag-YYYYMMDD.log。
 """
 import logging
 import os
@@ -104,7 +104,7 @@ class _PerQuestionHandler(logging.Handler):
                 fresh = not os.path.exists(path) or os.path.getsize(path) == 0
                 with open(path, "a", encoding="utf-8") as f:
                     if fresh:
-                        f.write("# 启程日志 · %s\n" % time.strftime("%Y-%m-%d %H:%M:%S"))
+                        f.write("# 成长罗盘日志 · %s\n" % time.strftime("%Y-%m-%d %H:%M:%S"))
                         if qid:
                             f.write("# 问题：%s\n" % (_META.get(qid, ("", "", ""))[2] or "（未记录）"))
                         f.write("#" + "-" * 60 + "\n")
