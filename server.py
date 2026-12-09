@@ -352,6 +352,28 @@ def _entity_gap(question, evidence):
     return sorted(x for x in ents if x not in hay)
 
 
+def _policy_need(question, evidence):
+    """本题是不是「需要官方知识/政策」的题（2026-12-09 用户口径）。
+
+    教养/习惯类问题（自制力差、叛逆、要不要报班）在官方域里根本没有答案，
+    联网只会搜回「少年班神童」这类泛新闻；用户口径是这类交模型通识回答，
+    只有需要官方知识/政策时才联网。判据只有三个锚点，任一命中即算：
+      ①政策主题词（选科/高考/志愿/录取… → websearch._POLICY_TOPICS）
+      ②点名院校/专业且证据里没有（_entity_gap）
+      ③点名省份（websearch._provinces_in）
+    只看问题本身，不看任何后拼的背景词——背景是自己塞的，不能自己给自己放行。
+    """
+    q = str(question or "")
+    if any(t in q for t in getattr(websearch, "_POLICY_TOPICS", ())):
+        return True
+    if _entity_gap(q, evidence):
+        return True
+    try:
+        return bool(websearch._provinces_in(q))
+    except Exception:
+        return False
+
+
 def _intent_guard(question, cfg, child=None, agent=None):
     """判题型，异常不外抛（ADR-0067 意图前置用）。
 
@@ -1302,10 +1324,42 @@ class Handler(BaseHTTPRequestHandler):
                         and str(fp.get("reason") or "").startswith("挑选 0 份"))
             pk = coverage.get("pick") or {}
             ans_no = (pk.get("mode") == "model" and pk.get("answerable") == "no")
+            # ③.5 挑证不可信（2026-12-09）：挑证模型失败/未配置 → 回退规则序，
+            # 此时没有 answerable，无法判断「本地够不够」。规则序只能保证话题沾边，
+            # 常是「资料全在但正文一句都没引用」。用户口径：这种要开放联网检索。
+            # 开关 web_search.on_pick_rule（缺省开）；关掉即回到旧行为。
+            if pk.get("mode") == "model":
+                ans_missing = not pk.get("answerable")
+            else:
+                # mode=rule 是实验对照开关（reason 为空），不算「不可信」不联网；
+                # 只有回退口径（reason 写明「规则序回退（…）」）才补。
+                ans_missing = bool(str(pk.get("reason") or ""))
             if coverage.get("status") == "none" or llm_zero:
                 web_trig = "kb-none"
             elif ans_no and (cfg.get("web_search") or {}).get("on_answer_no"):
                 web_trig = "answer-no"
+            elif ans_missing and (cfg.get("web_search") or {}).get("on_pick_rule", True):
+                # 挑证不可信要不要补网，按「本题需不需要官方知识」判（_policy_need：
+                # 政策字眼/院校/省份）。教养类补上也只会搜回「少年班神童」这类泛新闻，
+                # 交模型通识更诚实。闸门只看原问题，不看下面拼的背景。
+                if not _policy_need(search_query, evidence):
+                    trace.append({"code": "W-01",
+                                  "text": "挑证不可信，但本题不需要官方知识/政策，交模型通识（未联网）"})
+                    LOG.info("[%s] W-01 挑证不可信但不联网 | 非政策题 | 问题=%s",
+                             rid, str(search_query or "")[:40])
+                else:
+                    # 带学段背景去搜（2026-12-09 用户口径）：问题常是半截话
+                    # （「固定班和走班有什么区别」），裸搜落进学前班/民族预科班；
+                    # 拼上「高中选科」后落到「选课走班」「新高考改革」。学段取
+                    # dp_tgt 的 span（问题明说优先、档案兜底），高中拼「高中选科」，
+                    # 初中/小学/幼儿园拼学段词。
+                    _span = str((dp_tgt or {}).get("span") or dp_span or "")
+                    _bg = "高中选科" if _span in ("", "高中") else _span
+                    web_trig = "pick-rule"
+                    if _bg not in search_query:
+                        web_query = "%s，%s" % (_bg, search_query)
+                    LOG.info("[%s] W-01 联网背景=%s | 学段=%s | 查询=%s",
+                             rid, _bg, _span or "-", str(web_query or "")[:60])
             elif gate.get("status") == "blocked":
                 web_trig = "stale"
             elif (cfg.get("web_search") or {}).get("on_entity_gap"):
@@ -1355,6 +1409,19 @@ class Handler(BaseHTTPRequestHandler):
                                  _prov_ans, _prov_note or "-")
             # 注：ADR-0063 的「追问补主语」段已退役——还原统一在上面的 resolve_context
             # 做（search_query 已是完整问句），这里再拼一次会把主语拼重复。
+            # 用户口径（2026-12-09）：联网只服务于「需要官方知识/政策」的问题。
+            # 教养/习惯类即使本地没料也不补网——官方域没有答案，补上只有噪声，
+            # 这类直接交模型通识（提示词本就允许通识作答，且不得假装有据）。
+            # pick-rule 在上面的分支里已自带同一判据；entity-gap / province-gap
+            # 天然是政策/官方知识，不在此列。开关 web_search.policy_only 可关回去。
+            if (web_trig in ("kb-none", "answer-no", "stale")
+                    and (cfg.get("web_search") or {}).get("policy_only", True)
+                    and not _policy_need(search_query, evidence)):
+                trace.append({"code": "W-01",
+                              "text": "本题不需要官方知识/政策，交模型通识（未联网）"})
+                LOG.info("[%s] W-01 非政策题不联网 | 触发=%s | 问题=%s",
+                         rid, web_trig, str(search_query or "")[:40])
+                web_trig = ""
             if web_trig and websearch.enabled(cfg):
                 _wcfg = cfg
                 if web_trig == "province-gap":
