@@ -1851,3 +1851,31 @@ doc/企微问答知识库.xlsx  394 条阿留/e生涯实测问答（字数基准
 [2026-12-09] ADR-0076 回答首句句式与联网实体判据收口（四题日志审查修复）：①实体缺口判据收窄——院校改后缀两段+循环剥前置语，专业名 2—6 字且剥后不得以动词/否定/指代开头、不含泛义词（Q1「考分数高就能报考目标专业」、Q4「不确定未来专业」不再触发联网）；_policy_need 实体锚点只看院校（majors=False）。②entity-gap 查询词新增纯函数 entity_gap_query：省名只取问题点名省、绝不硬编码，删掉「选考科目要求 北京」；entity-gap 从 elif 改为独立 if 并放到 province-gap 之后（省缺口优先）。③日志拆码：省级官方域 W-07、决定不联网 W-08，W-01 只留真实联网与条数。④config L1/L2/L4 加 opening 首句句式模板（intent_block 渲染在 lead 之前、pick_variant pop、开关 intent.opening_gate 缺省开；L1/L2 ≤30 字、L4 ≤40 字且分档只许资料档位词——30 字硬压实测把「少数院校要生物」写成「生物多数院校也要求」，与正文矛盾）；prompt 第 11 条要求尾章必须写 ##，G-12 抽出 tail_verdict 纯函数、`**尾章**` 单独报「未用二级标题」。⑤路由加第三对边界「出现选科→admission」+ persona（admission 加选科与升学路径，career 注明不含高中选科）。⑥config 补 on_pick_rule/policy_only 显式键；district 槽位缺失文案标注「问题未提区县（档案：…）」。验收：qc_refs 27 项全过（新增 9 条）、qc_opening_check.py 18/18（新脚本）、qc_type_flow_check 27/27、qc_route_check 10/10、qc_llm_conf 11/11、qc_deep_plan_check 全过。坑：运行中的 8779 是 WorkBuddy 的 python 起的（非项目 .venv），本轮先起独立端口 8799 做真链路验收，未动在用实例。
 
 [2026-12-09] ADR-0076 云端发布 b8057d1（push.sh，16 文件，重启+健康通过）：四题日志审查修复整批上云——首句句式模板（L1/L2≤30、L4≤40 分档只许资料档位词）、实体判据收窄+查询词去硬编码省、W-07/W-08 拆码、尾章强制二级标题、路由选科边界与 persona、on_pick_rule/policy_only 显式键。云端 config 已含全部新键（17:05 那次全量同步已把本地改动带上，校验一致：opening_gate/L4.opening_max=40/on_pick_rule/policy_only），无需再动 config；云端实测 Q4 路由回 admission、检索 12 段正常。备注：本批在 qicheng-consult（feat/deep-mode）提交，双仓 main 尚未合并。
+
+[2026-12-09] 七条需求落地 + 换标改名上云（用户 7 条反馈，本地验完再发）：
+  ①导航改「档案/咨询/报告/职业」（档案前置，仍默认进咨询）；②改名「成长罗盘-高中选科规划助手」；
+  ③接入高科智链 logo（源图在 WXWork 缓存，主色 #B5001E 深红）；④基本信息除姓名外全下拉 + 省-市-区县
+  三级联动 + 全项必填；⑤家庭意向新增「目标院校层次」9 项（清北/985/211/双一流/国际名校/港澳/普通本科/
+  高职专科/还没确定）；⑥删「省级以上赛事奖项」；⑦去口令。
+  关键口径（用户逐条拍板）：⑤是**新增一组**不是替换「公办/民办/国际学校」；①只调顺序不默认进档案；
+  ⑦**只本地去口令，云端不变**；logo 按用户提供图片文件而非自画。
+  实现要点：品牌名走 config.app（name/subtitle/watermark），前端不再硬编码副标题；主题色变量
+  --brand #6b5ce7→#b5001e、--brand-soft→#fdeef0（白字对比度 7.04 优于原 4.87），另改 3 处紫色底
+  （#f3f3ff 渐变/#f6f5fd/#eef3ff）；logo 生成 assets/{logo96,logo192,logo-full,favicon}.png，
+  静态白名单必须登记（漏登记=裂图）；省市区数据 data/pca.json（31 省/342 市/3056 区县，源 modood），
+  **被 .gitignore 的 data/* 挡住过，要加 !data/pca.json 白名单**（同课程地图坑）；去口令用新增开关
+  app.auth_mode="open"（缺省=pin，老配置一字不变），open 时 auth_enabled 恒真、关掉回环免登录旁路
+  （否则本机永远见不到登录页=功能不存在）、启动横幅红字警告 host!=127.0.0.1 时谁都能读写任一账号档案。
+  实测抓出的三个 bug：(a) .hidden 不是全局类（按组件分别定义），隐藏口令框必须用 style.display；
+  (b) 引导弹窗直接进编辑态绕过 pcaLoad 入口，加载要挂在 bindPcaSelects；(c) 第 2133 行「所有 select
+  都挂 collectProfile」的兜底把省市联动 onchange 覆盖了——必须排除 pfProvince/pfCity/pfDistrict；
+  (d) 家庭意向改多选下拉后 collectProfile 仍按 .opt.on 收集（新控件 .ms-opt.on）→ 界面勾上但存空串。
+  家庭意向最终形态：升学目标期待/目标院校层次/兴趣培养主要目标 = 多选下拉（保留多选语义，2026-12-03
+  用户拍板不能降级单选；值仍是顿号串，与旧数据兼容），「其他」仍展开自填框（MS_REOPEN 让面板重开不中断）；
+  **目标学校名称仍是自由输入**——本地无院校名单、github/wiki/baidu 源全部取不到，不凭记忆编校名，
+  待用户给名单文件。
+  云端发布 7b305db（push.sh 113 文件 + 重启）：**release_files 原先漏 assets/ 前缀**（会导致 logo 全 404），
+  已修；云端 config 只改 name/subtitle/watermark，share_pin 与 auth_mode 未动（health 回 auth_mode=pin），
+  备份 config-backups/config.json.20261209-175622。验收：云端 health ok、静态资源 4 个 200、LLM 主备 0.5s、
+  RAG 12 段、未登录 401、错口令 403、页面快照确认 logo/导航/口令框都在。
+  本批在 qicheng-consult（feat/deep-mode），main 未合并。

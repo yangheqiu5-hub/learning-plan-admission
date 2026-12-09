@@ -41,8 +41,9 @@ const q = (sel) => {
   return nodes.get(sel);
 };
 const qa = (sel) => {
-  if (sel.indexOf('.pf-chips') >= 0) {
-    // 家庭意向多选标签（2026-12-03）：`#view-profile .pf-chips .opt` 返回全部多选按钮
+  // 家庭意向多选下拉（2026-12-09 由 chips 改成下拉）：选项按钮选择器是 .ms-opt。
+  // 旧选择器 .pf-chips 保留兼容，防止别处还有引用。
+  if (sel.indexOf('.ms-opt') >= 0 || sel.indexOf('.pf-chips') >= 0) {
     return registry.chips;
   }
   if (sel.indexOf('data-f') >= 0) return registry.f;
@@ -175,10 +176,10 @@ setTimeout(() => {
   c.intention.schoolType = '公办、民办';
   const intentEdit3 = render('intent', true);
   ok('多选的目标都点亮',
-    intentEdit3.indexOf('class="opt on" data-k="goal" data-iv="为特长升学做准备"') >= 0
-    && intentEdit3.indexOf('class="opt on" data-k="goal" data-iv="综合能力培养"') >= 0);
+    intentEdit3.indexOf('class="ms-opt on" data-k="goal" data-iv="为特长升学做准备"') >= 0
+    && intentEdit3.indexOf('class="ms-opt on" data-k="goal" data-iv="综合能力培养"') >= 0);
   ok('多选未选的项不点亮',
-    intentEdit3.indexOf('class="opt on" data-k="goal" data-iv="丰富课外生活"') < 0);
+    intentEdit3.indexOf('class="ms-opt on" data-k="goal" data-iv="丰富课外生活"') < 0);
   ok('阅读态多选目标用顿号连读', T.goalText(c.intention) === '为特长升学做准备、综合能力培养',
     T.goalText(c.intention));
   ok('「其他」+填写文本时读档显示填写内容',
@@ -192,7 +193,7 @@ setTimeout(() => {
   c.intention.goal = '丰富课外生活，培养孩子爱好';
   const intentEdit4 = render('intent', true);
   ok('旧文案「丰富课外生活，培养孩子爱好」归一化点亮新选项',
-    intentEdit4.indexOf('class="opt on" data-k="goal" data-iv="丰富课外生活"') >= 0,
+    intentEdit4.indexOf('class="ms-opt on" data-k="goal" data-iv="丰富课外生活"') >= 0,
     intentEdit4.indexOf('丰富课外生活') >= 0 ? '（有出现）' : '（没出现）');
   ok('阅读态旧文案也按新口径显示',
     T.goalText({ goal: '丰富课外生活，培养孩子爱好' }) === '丰富课外生活',

@@ -29,9 +29,10 @@ SSH_OPTS=(-o BatchMode=yes -o StrictHostKeyChecking=accept-new -i "$SSH_KEY")
 
 # 发布清单：只发代码；文档/实验/测试脚本/草稿/Windows 端脚本/归档一律不发。
 # grep -E 里反斜杠是字面量（不是转义引导），点号直接写 .
+# assets/ 是品牌 logo 图片（2026-12-09 换标）：静态白名单里有登记，漏发就是裂图。
 release_files() {
   git ls-files \
-    | grep -E '^(server\.py|watchdog\.py|qclog\.py|make_example\.py|share_info\.py|config\.example\.json|requirements\.txt)$|^(core|layers|plugins|tools|data|deploy/systemd)/|^(app\.js|index\.html|admin\.html)$|^deploy/(log_retention|hc_probe)\.py$|^qc_answer_audit\.py$|^qc_tunnel_check\.py$|^qc_ops_check\.py$|^qc_grade_check\.py$|^qc_llm_conf\.py$|^qc_empty_retry\.py$' \
+    | grep -E '^(server\.py|watchdog\.py|qclog\.py|make_example\.py|share_info\.py|config\.example\.json|requirements\.txt)$|^(core|layers|plugins|tools|data|deploy/systemd|assets)/|^(app\.js|index\.html|admin\.html)$|^deploy/(log_retention|hc_probe)\.py$|^qc_answer_audit\.py$|^qc_tunnel_check\.py$|^qc_ops_check\.py$|^qc_grade_check\.py$|^qc_llm_conf\.py$|^qc_empty_retry\.py$' \
     | grep -vE '^data/(accounts|tokens)'
 }
 

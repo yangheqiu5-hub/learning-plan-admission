@@ -323,6 +323,33 @@ a.ref:hover{background:var(--brand);color:#fff}
 .pf-editbox{display:flex;flex-direction:column;gap:11px}
 /* 兴趣方向多选：复用澄清表单的 .opt 标签，只补一层换行布局 */
 .pf-opts{display:flex;flex-wrap:wrap;gap:7px}
+/* ---------- 家庭意向多选下拉（2026-12-09） ----------
+   收起时是一行「请选择（可多选）」，点开弹出选项面板可勾多项；
+   取值仍是顿号串，与旧数据与 collectProfile 完全兼容。 */
+.ms{position:relative}
+.ms-trigger{
+  width:100%;display:flex;align-items:center;justify-content:space-between;gap:8px;
+  font:inherit;font-size:13.5px;text-align:left;padding:9px 11px;border-radius:9px;
+  border:1px solid var(--line);background:#fafcfd;color:var(--ink);cursor:pointer;
+}
+.ms-trigger.empty{color:var(--hint)}
+.ms-trigger svg{flex:none;color:var(--hint);transition:transform .15s}
+.ms-trigger:focus-visible{outline:2px solid var(--brand);outline-offset:1px}
+.ms-label{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.ms-panel{
+  position:absolute;z-index:20;left:0;right:0;top:calc(100% + 4px);
+  background:#fff;border:1px solid var(--line);border-radius:10px;padding:5px;
+  box-shadow:0 10px 28px -8px rgba(27,39,51,.28);max-height:216px;overflow:auto;
+}
+.ms-opt{
+  display:flex;align-items:center;gap:7px;width:100%;text-align:left;
+  font:inherit;font-size:13.5px;padding:8px 9px;border:none;border-radius:7px;
+  background:none;color:var(--ink);cursor:pointer;
+}
+.ms-opt:hover{background:#f5f7fa}
+.ms-opt .ms-tick{flex:none;width:14px;color:var(--brand);opacity:0;font-weight:600}
+.ms-opt.on{background:var(--brand-soft);color:var(--brand)}
+.ms-opt.on .ms-tick{opacity:1}
 .tc{display:flex;gap:12px;align-items:center;background:#fdf2f4;border-radius:14px;padding:13px 14px}
 .tc-main{flex:1;min-width:0}
 .tc-main b{display:block;font-size:15px;font-weight:500;margin-bottom:3px}
