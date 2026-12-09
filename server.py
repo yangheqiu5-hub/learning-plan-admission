@@ -2634,22 +2634,23 @@ def _ui_alive(window=UI_BEAT_WINDOW):
 
 
 def _ui_title_parts(cfg):
-    """页面的窗口标题特征：app.name + app.subtitle（如「启程」「学业规划助手」）。
+    """页面的窗口标题特征：app.name + app.subtitle（如「成长罗盘」「高中选科规划助手」）。
 
-    主页面标题是 `启程 · 学业规划助手`（index.html 的 <title>，applyHealth 也会写一段
-    同样的），管理台是 `启程 · 管理台`——因为要求两段都在，管理台不会误判成主页。
+    主页面标题是 `成长罗盘 · 高中选科规划助手`（index.html 的 <title>，applyHealth
+    也会写一段同样的），管理台是 `成长罗盘 · 管理台`——因为要求两段都在，
+    管理台不会误判成主页。改名只改 config.app 即可，这里不写死品牌名。
     """
     a = (cfg or {}).get("app") or {}
     parts = [str(a.get(k) or "").strip() for k in ("name", "subtitle")]
     parts = [p for p in parts if p]
-    return parts or ["启程"]
+    return parts or ["成长罗盘"]
 
 
 def _title_matches(title, cfg):
     """窗口标题是否就是主页面：要求特征串全部出现。
 
-    管理台标题是 `启程 · 管理台`，不含「学业规划助手」→ 不算主页面（否则重启时
-    会把管理台窗口当成主页提上来，而那一页不会自己刷新）。
+    管理台标题是 `成长罗盘 · 管理台`，不含「高中选科规划助手」→ 不算主页面
+    （否则重启时会把管理台窗口当成主页提上来，而那一页不会自己刷新）。
     """
     return all(p in (title or "") for p in _ui_title_parts(cfg))
 
