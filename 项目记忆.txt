@@ -1839,3 +1839,11 @@ doc/企微问答知识库.xlsx  394 条阿留/e生涯实测问答（字数基准
 [2026-12-09] ADR-0073 补三收口：pick-rule 闸门只看原问题（政策词/院校/省份），不看拼接背景；学段背景取自 plan_target 的 span（问题优先、档案兜底，高二→高中选科），初中/小学拼学段词。实测 gate-a 无锚点 web 0、gate-c 有锚点 web 4 官方（浙江选课走班制等）。遗留：pick-rule 结果 1/4 噪声，考虑逐条主题过滤。
 
 [2026-12-09] ADR-0073 补四（用户拍板）：联网只服务需要官方知识/政策的题。server.py 新增 _policy_need（政策主题词/点名院校专业/点名省份三锚点），pick-rule 复用，另加闸门 kb-none/answer-no/stale 判否不联网、交模型通识；开关 web_search.policy_only 缺省 true。实测：空调加氟(none) 不联网、内蒙古2028(stale) web 4、自制力走班题交通识。遗留：教养题本地偏题证据仍进提示词，待降为仅背景。
+
+[2026-12-09] ADR-0074 回答通用规律优先（用户 8 题批改 5/6/7）：prompt.py 统一要求 17 学校开班类首句必须写全国通用规律模板句、本地例外只作补充（弱措辞实测无效，必须给句式）；18 本校资源先看往届稳定开班与班额、再看本届人数分层；19 固定班=行政班建制、走班=学科教室固定。server.py sanitize_links 剥「政策原文」空标题。8779 实测 ⑤⑥⑦ 均达标，qc_refs 通过。
+
+
+[2026-12-09] ADR-0075 检索降级显式化 + 档案省兜底挂链：layers/rag.py 桥接异常兜底不再返回 mock_evidence，改为 [] / "rag-degraded" / {"status":"degraded"}；server.py ev_label 落到「检索服务异常（向量库不可用，本次按无资料作答）」，answer_note 在 rag-degraded 时加「不得使用示例资料、不得编造具体名词，只给通用判断与核实清单」。append_official_links(text, evidence, question, profile_province=None)：问题无省份时用档案省过滤他省链接；core/websearch.search 新增 provinces 参数，问题未点名省时用档案省限定官方域。server.py 新增 _profile_province_list(child)，问诊流/直答流挂链与两处联网调用均传档案省。回归：py_compile 通过、qc_refs 全过（新增「无省份问题+档案北京不挂河北」断言）、qc_llm_conf 11 项通过、离线桩验证降级返回空证据。
+
+
+[2026-12-09] ADR-0075 补强与回归：websearch.search 的 official_first 分两口径——问题点名省只搜该省域；档案省兜底时通用官方域必须一起搜（gov.cn/moe.gov.cn + 省域），否则「强基计划」这类全国题被限死在北京考试院，并恢复 _relevance_ok 主题词校验（日志 W-01 标注「问题点名/档案兜底」）。qc_deep_plan_check.py 的 _fake_search 替身签名补 provinces 参数（编排层多传一个位置参）。全量回归：qc_refs 全过、qc_llm_conf 11 项、qc_deep_plan_check 91 项、qc_route_check 10 项、qc_tunnel_check 21 项、qc_empty_retry 6 项、qc_type_flow_check 22 项全绿。降级端到端（rag.url 指死端口，进程内 8796）：coverage=degraded、证据 0 段、trace 记 E-04「检索服务异常（向量库不可用，本次按无资料作答）」、回答 0 引用 0 链接 0「政策原文」段。8779 实测 Q6（不点名省份、档案北京）只挂北京文件，无外省链接。
