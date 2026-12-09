@@ -30,7 +30,7 @@ def write_log(root, day, fname, qid, question, account, agent, elapsed, evid, cl
     import json
     d = os.path.join(root, day)
     os.makedirs(d, exist_ok=True)
-    rows = ["# 启程日志 · " + day, "# 问题：" + question,
+    rows = ["# 成长罗盘日志 · " + day, "# 问题：" + question,
             "09:00:01 | INFO  | [" + qid + "] ─────── 新问题"]
     if account:
         rows.append("09:00:02 | INFO  | 账号：" + account + "（86138000001）")

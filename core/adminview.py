@@ -372,7 +372,7 @@ def feedback_markdown(day_from=None, day_to=None, account="", limit=200):
     回答全文按需解析（with_text=True），所以条数钳到 limit（默认 200）。
     """
     res = search_questions(day_from, day_to, account=account, limit=limit)
-    out = ["# 启程 · 反馈清单 %s — %s" % (res["from"], res["to"]), ""]
+    out = ["# 成长罗盘 · 反馈清单 %s — %s" % (res["from"], res["to"]), ""]
     out.append("共 %d 题%s。" % (len(res["items"]), "（已截断，请缩小日期区间）" if res["truncated"] else ""))
     for it in res["items"]:
         one = parse_one(it["day"], it["file"], with_text=True) or it

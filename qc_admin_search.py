@@ -29,7 +29,7 @@ def check(name, cond, detail=""):
 
 def log_text(qid, question, account=None, warn=False, answer=None):
     lines = [
-        "# 启程日志 · 2026-11-30 12:00:00",
+        "# 成长罗盘日志 · 2026-11-30 12:00:00",
         "# 问题：" + question,
         "#------------------------------------------------------------",
         "12:00:00 | INFO  | [%s] ─────── 新问题：%s" % (qid, question),
