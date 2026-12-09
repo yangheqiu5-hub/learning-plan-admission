@@ -177,6 +177,13 @@ def main():
           "bjeea.cn" in append_official_links(links_body, ev_links, "北京和河北哪个是3+3"))
     check("挂链过滤：无省份问题不过滤",
           "bjeea.cn" in append_official_links(links_body, ev_links, "孩子选科怎么选"))
+    # ⑳ADR-0075：问题没点名省份时，用档案省份兜底过滤他省官方链接。
+    #   实测 2026-12-09 北京题挂到湖南/河南考试院文件（本地题没提省份）。
+    check("挂链过滤：问题无省份但档案北京，不挂河北文件、放行北京与国家文件",
+          "hebei.gov.cn" not in append_official_links(links_body, ev_links,
+                                                     "孩子选科怎么选", ["北京"])
+          and "bjeea.cn" in append_official_links(links_body, ev_links,
+                                                 "孩子选科怎么选", ["北京"]))
 
     # ⑲G-14 链接豁免：挂链清单（URL 与标题文号）不算政策数字；正文自造数字照报
     linky = ("河北省实行3+1+2，共12种组合[4]。\n\n---\n\n**政策原文**\n"

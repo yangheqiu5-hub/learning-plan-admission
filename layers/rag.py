@@ -773,8 +773,13 @@ def rag_search(question, cfg, rid=None, hint=None, skip_coverage=False,
         final_ev = _pick_diverse(kept, final_k, final_per_doc)
         return _ensure_types(question, final_ev, kept, dict(rag, final_k=final_k), rid, coverage), "rag", coverage, items
     except Exception as exc:
-        LOG.warning("[%s] [rag] 调用失败：%s: %s | 已降级为内置示例资料", rid or "-", type(exc).__name__, exc)
-        return mock_evidence(question), "mock-fallback", {"status": "skipped"}, []
+        # ADR-0075：桥接未就绪/调用失败时**不再**返回内置示例资料。示例资料与问题
+        # 无关（注意力/作业拖拉/错题），模型照它作答会零引用、还给出看似有据的
+        # 具体名词——家长无从察觉是降级（2026-12-09 启动窗口 503 实测）。
+        # 改为空证据 + coverage=degraded：提示词走「本次没有拿到可用参考资料」
+        # 分支，只给方法与问题清单，不得编引用编号、不得用示例资料冒充依据。
+        LOG.warning("[%s] [rag] 调用失败：%s: %s | 检索不可用，本轮按无资料作答", rid or "-", type(exc).__name__, exc)
+        return [], "rag-degraded", {"status": "degraded", "missing": []}, []
 
 
 # 制度类词根：判「这句话在问规则还是问方法」。缺一个词，时效闸门就整条失效
