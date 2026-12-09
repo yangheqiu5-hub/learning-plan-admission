@@ -1828,6 +1828,9 @@ const MULTI_ALIAS = {
 /* ---------------- 成长档案 ---------------- */
 let profSec = 'basic';
 const profEdit = {};
+/* 勾「其他」会触发整段重渲染（要展开自填框），面板会跟着收起；
+   记下要重新展开的面板 id，渲染完再打开，交互上不打断家长。 */
+let MS_REOPEN = '';
 
 const PF_ICON = {
   basic: '<svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><circle cx="12" cy="8" r="3.6"/><path d="M5 20c0-3.7 3.1-6.2 7-6.2s7 2.5 7 6.2"/></svg>',
@@ -2038,10 +2041,10 @@ function renderProfile() {
       + pfItem('兴趣培养主要目标', goalText(it)) + pfItem('资金投入', it.invest)
       + '</div>'
       + '<p class="pf-note">这部分决定回答的取向，没想好可以留空，之后随时补。</p>',
-      field('升学目标期待（可多选）', multiChips('schoolType', 'pfSchoolType', SCHOOL_TYPE_OPTS, it.schoolType), true)
-      + field('目标院校层次（可多选）', multiChips('tier', 'pfTier', TIER_OPTS, it.tier), true)
+      field('升学目标期待（可多选）', multiSelect('schoolType', 'pfSchoolType', SCHOOL_TYPE_OPTS, it.schoolType, '请选择学校性质'), true)
+      + field('目标院校层次（可多选）', multiSelect('tier', 'pfTier', TIER_OPTS, it.tier, '请选择院校层次'), true)
       + field('目标学校名称', '<input data-i="school" value="' + esc(it.school) + '" placeholder="下一阶段准备冲刺的学校">')
-      + field('兴趣培养方向主要目标（可多选）', multiChips('goal', 'pfGoal', GOAL_OPTS, it.goal), true)
+      + field('兴趣培养方向主要目标（可多选）', multiSelect('goal', 'pfGoal', GOAL_OPTS, it.goal, '请选择培养目标'), true)
       + (hasOther(it.goal)
           ? field('其他目标', '<input data-i="goalOther" value="' + esc(it.goalOther) + '" placeholder="请填写您的目标">')
           : '')
@@ -2135,14 +2138,36 @@ function renderProfile() {
     toast('已回填到档案');
   };
 
-  /* 家庭意向多选标签：点一下切换选中并落内存；「主要目标」变化要重渲染，
-     才能按「其他」是否勾选展开/收起自由填写框 */
-  $$('#view-profile .pf-chips .opt').forEach(b => b.onclick = () => {
+  /* 家庭意向多选下拉：点选项切换勾选，面板保持展开（连着勾多项不用反复点开）；
+     触发器文字与「其他」自填框要跟着变，所以每次都重渲染。
+     重渲染后面板会收起，这里记下当前打开的面板，渲染完再展开回去。 */
+  $$('#view-profile .ms-opt').forEach(b => b.onclick = (e) => {
+    e.stopPropagation();
     b.classList.toggle('on');
     const key = b.dataset.k || '';
+    const msId = b.closest('.ms') ? b.closest('.ms').id : '';
     collectProfile();
-    if (key === 'goal') renderProfile();
+    if (key === 'goal') {
+      MS_REOPEN = msId;
+      renderProfile();
+    } else {
+      // 只更新触发器文字，不整段重渲染（避免面板闪一下又收起）
+      const box = b.closest('.ms');
+      const trig = box && box.querySelector('.ms-label');
+      const picked = Array.from(box.querySelectorAll('.ms-opt.on')).map(x => x.dataset.iv);
+      if (trig) {
+        trig.textContent = picked.length ? picked.join('、') : '请选择（可多选）';
+        box.querySelector('[data-mstrigger]').classList.toggle('empty', !picked.length);
+      }
+    }
   });
+  bindMultiSelects();
+  // 上一步因勾「其他」触发的重渲染：把原来那个面板重新展开
+  if (MS_REOPEN) {
+    const rb = $('#' + MS_REOPEN);
+    if (rb) { const p = rb.querySelector('[data-mspanel]'); if (p) p.hidden = false; }
+    MS_REOPEN = '';
+  }
 
   /* 输入即时落内存，避免切段丢改动；其余 input/select 直接收集即可。
      省市县三个下拉必须排除：它们有自己的联动处理器（bindPcaSelects 里挂的），
@@ -2156,15 +2181,55 @@ function renderProfile() {
 function field(label, inner, wide) {
   return '<div class="field' + (wide ? ' wide' : '') + '"><label>' + esc(label) + '</label>' + inner + '</div>';
 }
-/* 家庭意向多选标签：存成「公办、民办」一个字符串（与旧单选值天然兼容——单值按顿号切也是它自己）。
-   每个按钮带 data-k（写回 intention 的哪个键），容器带 id 供 collectProfile 整组收集。 */
-function multiChips(key, id, opts, val) {
+/* 家庭意向多选下拉（2026-12-09 用户要求「家庭意向都要改成下拉选择」）：
+   视觉/交互是下拉——收起时只显示一行「已选：公办、民办」或占位文字，点开弹出选项面板，
+   可勾多项；点面板外或再点触发器收起。取值仍存成「公办、民办」顿号串，与旧数据、
+   collectProfile 的 INTENT_MULTI 整组收集完全兼容（换的是控件，不是数据格式）。
+   id 保持在容器上（pfSchoolType 等），collectProfile 靠它读 .opt.on。 */
+function multiSelect(key, id, opts, val, placeholder) {
   const on = normMulti(key, val);
-  return '<div class="pf-opts pf-chips" id="' + id + '">' + opts.map(o =>
-    '<button type="button" class="opt' + (on.indexOf(o) >= 0 ? ' on' : '') + '"'
-    + ' data-k="' + key + '" data-iv="' + esc(o) + '">' + esc(o) + '</button>'
-  ).join('') + '</div>';
+  // 档案里可能有旧文案/自填值不在选项表里：补进选项列表，否则一编辑就丢
+  const all = opts.slice();
+  on.forEach(v => { if (v && all.indexOf(v) < 0) all.push(v); });
+  const picked = on.filter(Boolean);
+  const label = picked.length ? picked.join('、') : (placeholder || '请选择（可多选）');
+  return '<div class="ms" id="' + id + '" data-mskey="' + key + '">'
+    + '<button type="button" class="ms-trigger' + (picked.length ? '' : ' empty') + '" data-mstrigger>'
+    + '<span class="ms-label">' + esc(label) + '</span>'
+    + '<svg viewBox="0 0 12 12" width="10" height="10" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M2.5 4.5 6 8l3.5-3.5"/></svg>'
+    + '</button>'
+    + '<div class="ms-panel" data-mspanel hidden>' + all.map(o =>
+        '<button type="button" class="ms-opt' + (on.indexOf(o) >= 0 ? ' on' : '') + '"'
+        + ' data-k="' + key + '" data-iv="' + esc(o) + '">'
+        + '<span class="ms-tick">✓</span>' + esc(o) + '</button>'
+      ).join('') + '</div>'
+    + '</div>';
 }
+
+/* 多选下拉的展开/收起与勾选。渲染后统一挂一次。 */
+function bindMultiSelects() {
+  $$('#view-profile .ms').forEach(box => {
+    const trigger = box.querySelector('[data-mstrigger]');
+    const panel = box.querySelector('[data-mspanel]');
+    if (!trigger || !panel) return;
+    trigger.onclick = (e) => {
+      e.stopPropagation();
+      const open = !panel.hidden;
+      // 同一时间只开一个，避免多个面板叠在一起互相遮挡
+      $$('#view-profile .ms-panel').forEach(p => { p.hidden = true; });
+      panel.hidden = open;
+    };
+    // 点面板内部不冒泡到 document 的「点外面关闭」
+    panel.onclick = (e) => e.stopPropagation();
+  });
+  if (!bindMultiSelects._docBound) {
+    bindMultiSelects._docBound = true;
+    document.addEventListener('click', () => {
+      $$('#view-profile .ms-panel').forEach(p => { p.hidden = true; });
+    });
+  }
+}
+
 /* 意向里的多选组：id ↔ 写回键。收集按整组重算，没勾就是空串（要能清掉旧值）。 */
 const INTENT_MULTI = [['pfSchoolType', 'schoolType'], ['pfTier', 'tier'], ['pfGoal', 'goal']];
 function chipsOn(val) {
@@ -2214,13 +2279,20 @@ function collectProfile() {
   $$('#view-profile input[data-i],#view-profile select[data-i]').forEach(el => {
     c.intention = c.intention || {}; c.intention[el.dataset.i] = el.value.trim();
   });
-  /* 多选组（升学目标期待 / 兴趣培养主要目标）：整组重算，没勾就是空串。
-     只在编辑态（元素在页面上）才动，切到别的分段不能顺手清掉。 */
+  /* 多选组（升学目标期待 / 院校层次 / 兴趣培养主要目标）：整组重算，没勾就是空串。
+     只在编辑态（元素在页面上）才动，切到别的分段不能顺手清掉。
+     选择器兼容两套控件：.ms-opt 是 2026-12-09 起的多选下拉，
+     .opt 是改造前的 chips（桩测试与旧页面缓存都可能还在用）。 */
   INTENT_MULTI.forEach(pair => {
     const box = $('#' + pair[0]);
     if (!box || typeof box.querySelectorAll !== 'function') return;
     c.intention = c.intention || {};
-    c.intention[pair[1]] = Array.from(box.querySelectorAll('.opt.on')).map(b => b.dataset.iv).join('、');
+    let on = box.querySelectorAll('.ms-opt.on');
+    if (!on || !on.length) {
+      const legacy = box.querySelectorAll('.opt.on');
+      if (legacy && legacy.length) on = legacy;
+    }
+    c.intention[pair[1]] = Array.from(on || []).map(b => b.dataset.iv).join('、');
   });
   if (c.demo && c.name !== '示例孩子') c.demo = false;
   save(LS.profile, S.profile);
