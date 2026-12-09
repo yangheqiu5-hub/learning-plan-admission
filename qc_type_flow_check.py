@@ -225,6 +225,20 @@ def main():
         check("chat off L1 consult 剧本进 prompt", ok and "时机五律" in sysmsg,
               "done=%s 剧本=%s" % (ok, "时机五律" in sysmsg))
 
+        # ── ADR-0076：首句句式模板与尾章强制二级标题进 prompt ──────────
+        print("\n── ADR-0076 首句句式 / 尾章二级标题 ──")
+        for tid in ("L1", "L2", "L4"):
+            fake = FakeLLM()
+            ok, sysmsg = chat("孩子英语一直掉队，怎么补", stub_intent(tid, MODEL % tid), fake)
+            check("chat %s 首句句式进 prompt" % tid,
+                  ok and "首句句式（ADR-0076" in sysmsg, "done=%s" % ok)
+        fake = FakeLLM()
+        ok, sysmsg = chat("孩子英语一直掉队，怎么补", stub_intent("L5", MODEL % "L5"), fake)
+        check("chat L5 不套首句句式（本批不改）",
+              ok and "首句句式（ADR-0076" not in sysmsg, "done=%s" % ok)
+        check("chat 尾章强制二级标题规则进 prompt",
+              ok and "三个尾章标题必须写成 Markdown 二级标题" in sysmsg)
+
         # ── M1b：auto 老口径回退（ADR-0045）────────────────────────
         print("\n── auto 老口径：问诊官×题型门自动判（可回退） ──")
         prep_cfg("auto")

@@ -313,7 +313,9 @@ def main():
     _orig_ws_search = server.websearch.search
     _orig_ws_filter = server.websearch.filter_by_span
 
-    def _fake_search(q, c, rid="-"):
+    def _fake_search(q, c, rid="-", provinces=None):
+        # ADR-0075：编排层多传了档案省份一个位置参，替身签名要跟上
+        del provinces
         # 并行线的查询构造会写「3年级」（阿拉伯数字），这里两种写法都认
         _small = q.startswith("三年级") or q.startswith("3年级")
         if "具体安排" in q:      # 规划层查询：按目标学段返回，另带一条错年级模板

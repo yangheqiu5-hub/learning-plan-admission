@@ -1,4 +1,4 @@
-/* 启程 · 学业规划助手 —— 前端逻辑
+/* 成长罗盘 · 高中选科规划助手 —— 前端逻辑
    与 server.py 通过同源 /api 通信；未起服务时给出明确引导。 */
 
 const $ = (s, r) => (r || document).querySelector(s);
@@ -382,7 +382,12 @@ function applyHealth(h) {
   else if (ragOn) { badge.textContent = '知识库'; badge.title = '仅连接知识库，未接入模型'; badge.className = 'badge mock'; }
   else { badge.textContent = '模拟'; badge.title = '未接入模型与知识库，使用内置示例'; badge.className = 'badge mock'; }
   if (h.app) {
-    if (h.app.name) { $('#appName').textContent = h.app.name; document.title = h.app.name + ' · 学业规划助手'; }
+    // 品牌名一律来自 config.app（name + subtitle），副标题不在前端写死：
+    // 否则改 config 只改了页面里的名字，窗口标题还留着旧副标题。
+    if (h.app.name) {
+      $('#appName').textContent = h.app.name;
+      document.title = h.app.name + (h.app.subtitle ? ' · ' + h.app.subtitle : '');
+    }
     const sub = $('#appSub');
     if (sub && h.app.subtitle) sub.textContent = h.app.subtitle;
   }
@@ -531,6 +536,23 @@ function showLogin() {
   const m = $('#loginMask');
   if (!m) return;
   m.classList.remove('hidden');
+  // 登录方式由 /api/health 的 auth_mode 决定（2026-12-09 需求 7）：
+  //   pin  = 旧口径，要口令；open = 只要手机号+姓名，口令框整块隐藏
+  const open = (S.health && S.health.auth_mode === 'open');
+  const pinEl = $('#loginPin');
+  const tipEl = $('#loginTip');
+  if (pinEl) {
+    // 注意：项目里 .hidden 是按组件单独定义的（.login-mask.hidden 等），
+    // 没有全局 .hidden 类，给 input 加 class 不生效——这里必须直接控制 display。
+    pinEl.style.display = open ? 'none' : '';
+    pinEl.required = !open;
+    if (open) pinEl.value = '';
+  }
+  if (tipEl) {
+    tipEl.textContent = open
+      ? '输入手机号和姓名即可登录；第一次登录会自动建号，你的档案会跟着账号走。'
+      : '输入手机号和姓名，用同事群里发的口令登录；第一次登录会自动建号，你的档案会跟着账号走。';
+  }
   const f = $('#loginForm');
   if (f && !f._bound) {
     f._bound = true;
@@ -542,10 +564,11 @@ function showLogin() {
       btn.disabled = true;
       btn.textContent = '登录中…';
       try {
+        const isOpen = (S.health && S.health.auth_mode === 'open');
         const res = await api('/api/auth/login', {
           phone: $('#loginPhone').value.trim(),
           name: $('#loginName').value.trim(),
-          pin: $('#loginPin').value.trim(),
+          pin: isOpen ? '' : $('#loginPin').value.trim(),
         });
         S.token = res.token;
         S.phone = res.phone;
@@ -647,22 +670,22 @@ async function renderCareer(cluster) {
   const cards = d.cards || [];
   const chips = (d.clusters || []).map(c =>
     '<button data-cl="' + esc(c.id) + '" style="margin:0 6px 6px 0;padding:6px 12px;border:1px solid #ddd;'
-    + 'border-radius:14px;background:' + (c.id === d.cluster ? '#eef3ff' : '#fff') + ';cursor:pointer;font-size:13px">'
+    + 'border-radius:14px;background:' + (c.id === d.cluster ? '#fdeef0' : '#fff') + ';cursor:pointer;font-size:14px">'
     + esc(c.name) + '</button>').join('');
   const grid = cards.map(c =>
     '<div style="border:1px solid #eee;border-radius:10px;padding:12px">'
     + '<div style="font-weight:600">' + esc(c.name)
-    + (c.mark ? ' <span style="font-size:11px;color:#0a7;font-weight:400">' + esc(c.mark) + '</span>' : '') + '</div>'
-    + '<div style="font-size:12px;color:#999;margin:2px 0 6px">' + esc(c.code || '') + (c.zhong_name ? ' · ' + esc(c.zhong_name) : '') + '</div>'
-    + '<div style="font-size:13px;line-height:1.6">' + esc(c.one_line || '') + '</div>'
-    + ((c.majors && c.majors.length) ? '<div style="font-size:12px;margin-top:6px;color:#555">对口专业类：'
+    + (c.mark ? ' <span style="font-size:12px;color:#0a7;font-weight:400">' + esc(c.mark) + '</span>' : '') + '</div>'
+    + '<div style="font-size:13px;color:#999;margin:2px 0 6px">' + esc(c.code || '') + (c.zhong_name ? ' · ' + esc(c.zhong_name) : '') + '</div>'
+    + '<div style="font-size:14px;line-height:1.6">' + esc(c.one_line || '') + '</div>'
+    + ((c.majors && c.majors.length) ? '<div style="font-size:13px;margin-top:6px;color:#555">对口专业类：'
         + esc(c.majors.join('、')) + (c.selection ? '（' + esc(c.selection) + '）' : '') + '</div>' : '')
     + '<button data-ask="' + esc(c.name) + '" style="margin-top:9px;padding:4px 10px;border:1px solid #ddd;'
-    + 'border-radius:12px;background:#fff;cursor:pointer;font-size:12px">问这个职业</button>'
+    + 'border-radius:12px;background:#fff;cursor:pointer;font-size:13px">问这个职业</button>'
     + '</div>').join('');
   box.innerHTML = '<div style="padding:20px 24px;max-width:1000px;margin:0 auto">'
     + '<h3 style="margin:0 0 4px">职业探索</h3>'
-    + '<div style="font-size:12px;color:#888;margin-bottom:12px">数据来自《中华人民共和国职业分类大典（2022 年版）》共 1636 个职业；这里按方向聚成 12 组，只列面向升学的主推与常见职业。</div>'
+    + '<div style="font-size:13px;color:#888;margin-bottom:12px">数据来自《中华人民共和国职业分类大典（2022 年版）》共 1636 个职业；这里按方向聚成 12 组，只列面向升学的主推与常见职业。</div>'
     + '<div style="margin-bottom:14px">' + chips + '</div>'
     + '<div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(300px,1fr));gap:10px">' + grid + '</div></div>';
   box.querySelectorAll('[data-cl]').forEach(b => b.onclick = () => renderCareer(b.dataset.cl));
@@ -1052,6 +1075,127 @@ function deepChipWrap(chip, html) {
   return html + TAG + chip + '</div>';
 }
 
+/* ---------------- 资料溯源面板（2026-12-09） ---------------- */
+/* 家长端只读面板：这一题检索回了哪些资料、挑证判定相关与否、正文引用了几段，
+   以及本轮作答依据是本地知识库、联网检索还是模型通识。
+   数据全部来自 /api/prepare 已下发的 evidence / evidence_pool / coverage，
+   不重新检索、不改提示词、不进生成链路。 */
+function citedIdsIn(text) {
+  const out = {};
+  const re = /\[(\d+)\]/g;
+  const s = String(text || '');
+  let m;
+  while ((m = re.exec(s))) out[m[1]] = true;
+  return out;
+}
+
+function evKey(it) {
+  // evidence 是切片（title/file_name 是切片文件名），evidence_pool 是候选段；
+  // 两者 chunk_id 常为空，按文件归并才认得出「同一份资料」，也避免同一文档的多个段重复列。
+  if (!it) return '';
+  const file = String(it.file_name || it.source || '');
+  if (file) return 'f:' + file;
+  const cid = String(it.chunk_id || '');
+  if (cid) return 'c:' + cid;
+  return 't:' + String(it.title || '') + '|' + String(it.section_title || '');
+}
+
+function evSrcTag(e) {
+  if (!e || !e.web) return { cls: 'local', text: '本地库' };
+  if (e.tier === 'official') return { cls: 'web-on', text: '联网·官方' };
+  if (e.tier === 'unofficial') return { cls: 'web-off', text: '联网·非官方' };
+  return { cls: 'web-unk', text: '联网·未标来源' };
+}
+
+function evTitleOf(e) {
+  return String((e && (e.section_title || e.file_name || e.title)) || '未命名资料').trim();
+}
+
+function evRow(e, idx, state) {
+  const tag = evSrcTag(e);
+  const score = (e && e.score != null && isFinite(e.score)) ? Number(e.score).toFixed(2) : '—';
+  const cited = state === 'cited';
+  const stateText = cited ? '已引用' : (state === 'picked' ? '入选·未引用' : '未入选（低相关）');
+  return '<div class="evp-item' + (cited ? ' cited' : '') + '">'
+    + '<span class="evp-id">' + (e && e.id != null ? e.id : (idx + 1)) + '</span>'
+    + '<div class="evp-main"><div class="evp-t" title="' + esc(String((e && e.content) || '').slice(0, 160)) + '">'
+    + esc(evTitleOf(e)) + '</div>'
+    + '<div class="evp-m"><span class="evp-tag ' + tag.cls + '">' + tag.text + '</span>'
+    + '<span>匹配分 ' + score + '</span>'
+    + '<span class="evp-st' + (cited ? ' ok' : '') + '">' + stateText + '</span></div></div></div>';
+}
+
+function evPanel(m) {
+  if (!m || m.role !== 'ai' || m.gradeAsk || m.streaming) return '';
+  const ev = m.evidence || [];
+  const pool = m.pool || [];
+  const cov = m.coverage || {};
+  const pick = cov.pick || {};
+  const web = cov.web || {};
+  // server.py 的 coverage.web 形如 {trigger, n, official, unofficial, unknown}；兼容旧的 count 字段
+  const webN = (typeof web.n === 'number') ? web.n : (typeof web.count === 'number' ? web.count : 0);
+  // 报告/问诊收口等没有检索信息的气泡直接不展示
+  if (!ev.length && !pool.length && !webN && !pick.reason) return '';
+
+  const cited = citedIdsIn(m.text);
+  const citedEv = ev.filter(e => cited[String(e && e.id)]);
+  const localCited = citedEv.filter(e => !e.web).length;
+  const webCited = citedEv.filter(e => !!e.web).length;
+
+  // 相关性口径直接取挑证模型的 answerable；没判定就写未判定，不硬编
+  const relMap = { full: '可完整作答', partial: '部分相关', no: '不相关（资料撑不起这一问）' };
+  const rel = relMap[String(pick.answerable || '')] || (ev.length ? '未判定' : '无本地资料');
+
+  // 作答依据：正文角标落在本地/联网证据上；一段都没引用时区分通识与未标注
+  let src, srcCls, srcWhy = '';
+  if (localCited) { src = webCited ? '本地知识库 ＋ 联网补充' : '本地知识库'; srcCls = 'local'; }
+  else if (webCited) { src = '联网检索'; srcCls = 'web-on'; }
+  else if (!ev.length && (cov.status === 'none' || pick.answerable === 'no')) { src = '模型通识'; srcCls = 'general'; srcWhy = '检索资料不能支撑回答'; }
+  else if (webN) { src = '联网检索（正文未标注）'; srcCls = 'web-on'; }
+  else if (ev.length) { src = pick.answerable === 'no' ? '模型通识（资料不相关）' : '知识库资料（正文未标注）'; srcCls = 'general'; }
+  else { src = '模型通识'; srcCls = 'general'; }
+
+  // 联网触发原因（W-01 trace 里带「触发=…」）
+  const wTr = (m.trace || []).find(t => t && t.code === 'W-01');
+  const wTrig = wTr ? ((String(wTr.text).match(/触发=([^｜|]+)/) || [])[1] || '').trim() : '';
+
+  // 未入选候选：按文件归并去重（同一文档多个段只列一次），按匹配分从高到低，最多 12 份
+  const pickedKeys = {};
+  ev.forEach(e => { pickedKeys[evKey(e)] = true; });
+  const restMap = {};
+  pool.forEach(it => { const k = evKey(it); if (!pickedKeys[k] && !restMap[k]) restMap[k] = it; });
+  const rest = Object.keys(restMap).map(k => restMap[k])
+    .sort((a, b) => (Number(b.score) || 0) - (Number(a.score) || 0));
+  const poolRows = rest.slice(0, 12).map((it, i) => evRow(it, i, 'pool')).join('');
+  const more = rest.length > 12 ? '<div class="evp-line">…另有 ' + (rest.length - 12) + ' 份未展开</div>' : '';
+
+  const modeText = ({ model: '模型挑证', rule: '规则排序' })[String(pick.mode || '')] || String(pick.mode || '—');
+  const pickLine = (pick.mode || pick.n != null || pick.reason)
+    ? '<div class="evp-line"><i>挑证</i>' + esc(modeText) + '／' + (pick.n != null ? pick.n + ' 段' : '—')
+      + (pick.reason ? '　' + esc(String(pick.reason)) : '') + '</div>'
+    : '';
+  const missLine = pick.ans_missing ? '<div class="evp-line"><i>缺口</i>' + esc(String(pick.ans_missing)) + '</div>' : '';
+  const trig = String(web.trigger || wTrig || '');
+  const webLine = webN
+    ? '<div class="evp-line"><i>联网</i>' + webN + ' 条（官方 ' + (web.official || 0) + ' / 非官方 ' + (web.unofficial || 0) + ' / 未知 ' + (web.unknown || 0) + '）'
+      + (trig ? '　触发：' + esc(trig) : '') + '</div>'
+    : (trig ? '<div class="evp-line"><i>联网</i>触发：' + esc(trig) + '（未取回结果）</div>' : '');
+
+  return '<details class="evp"><summary>'
+    + '<b>资料溯源</b>'
+    + '<span class="evp-chip ' + srcCls + '">' + esc(src) + '</span>'
+    + '<span class="evp-chip">候选 ' + (pool.length + webN || ev.length) + ' 段</span>'
+    + '<span class="evp-chip">入选 ' + ev.length + ' 段</span>'
+    + (webN ? '<span class="evp-chip web-on">联网 ' + webN + ' 条</span>' : '')
+    + '<span class="evp-chip">引用 ' + citedEv.length + ' 段</span>'
+    + '</summary><div class="evp-body">'
+    + '<div class="evp-line"><i>相关性</i>' + esc(rel) + (srcWhy ? '　→ ' + esc(srcWhy) : '') + '</div>'
+    + pickLine + webLine + missLine
+    + (ev.length ? '<div class="evp-list">' + ev.map((e, i) => evRow(e, i, cited[String(e.id)] ? 'cited' : 'picked')).join('') + '</div>' : '')
+    + (rest.length ? '<details class="evp-more"><summary>未入选候选资料 ' + rest.length + ' 份（挑证未选，相关性较低）</summary><div class="evp-list">' + poolRows + '</div>' + more + '</details>' : '')
+    + '</div></details>';
+}
+
 /* ---------------- 消息渲染 ---------------- */
 function renderMsgs() {
   const box = $('#msgs');
@@ -1079,11 +1223,12 @@ function aiEl(m) {
   d.className = 'msg-ai';
   d.dataset.id = m.id;
   const color = AGENT_COLOR[m.agent ? m.agent.id : 'general'] || '#5e6e7e';
-  const initial = m.agent ? m.agent.name.slice(0, 1) : '启';
+  // 没有专家归属时用平台身份（2026-12-09 改名：原「启程」已停用）
+  const initial = m.agent ? m.agent.name.slice(0, 1) : '罗';
 
   let head = '<div class="ai-head">'
     + '<span class="avatar" style="color:' + color + ';background:' + color + '14">' + esc(initial) + '</span>'
-    + '<div class="who"><b>' + esc(m.agent ? m.agent.name : '启程规划助手') + '</b>'
+    + '<div class="who"><b>' + esc(m.agent ? m.agent.name : '成长罗盘规划助手') + '</b>'
     + '<small>' + (m.consult && !m.consultClosed
         ? '对话式问诊 · 第 ' + m.consult.round + '/' + m.consult.max_rounds + ' 轮'
         : '本轮回答将结合' + esc(m.childBrief || '孩子') + '的档案数据') + '</small></div></div>';
@@ -1165,7 +1310,9 @@ function aiEl(m) {
     }
   }
 
-  d.innerHTML = head + think + gate + body + (m.done && m.kind !== 'MEDICAL' ? '' : '') + ev + actions;
+  // 资料溯源（2026-12-09）：回答完成后展开可见；生成中不占位
+  const evp = (m.done && !m.streaming) ? evPanel(m) : '';
+  d.innerHTML = head + think + gate + body + evp + (m.done && m.kind !== 'MEDICAL' ? '' : '') + ev + actions;
   $$('button[data-act]', d).forEach(b => b.onclick = () => {
     if (b.dataset.act === 'report') makeReport(m);
     if (b.dataset.act === 'reportSkip') skipReportAsks();
@@ -1353,6 +1500,8 @@ async function runTurn(m, question, extra, keepText, skipForm, touched, retry) {
   m.trace = prep.trace || [];
   m.gate = prep.gate || {};
   m.evidence = prep.evidence || [];
+  // 资料溯源面板（2026-12-09）：候选池随 prepare 下发，只做展示，不参与生成。
+  m.pool = prep.evidence_pool || [];
   m.coverage = prep.coverage || {};
   m.slots = prep.slots || {};
   m.kind = prep.kind || 'GENERAL';
@@ -1657,6 +1806,10 @@ const ROLES = ['爸爸', '妈妈', '爷爷', '奶奶', '姥姥', '姥爷', '其�
 /* 家庭意向（2026-12-03 用户口径）：升学目标期待与兴趣培养目标都改多选；
    「兴趣方向」（体育/艺术/科技…）退役，不再显示也不编辑，旧档案里的值保留不动。 */
 const SCHOOL_TYPE_OPTS = ['公办', '民办', '国际学校'];
+/* 目标院校层次（2026-12-09 用户需求）：与「升学目标期待」（学校性质）是两组不同的事，
+   单独一组多选。选项按国内主流层次说法排，最后留「还没确定」兜底。 */
+const TIER_OPTS = ['清华北大', '985', '211', '双一流', '国际名校（藤校 / 牛津剑桥等）',
+                   '港澳高校', '普通本科', '高职专科', '还没确定'];
 const GOAL_OPTS = ['丰富课外生活', '为特长升学做准备', '缓解课内的学业压力，调节情绪',
                    '综合能力培养', '身边其他孩子都在学，不想孩子落后', '其他'];
 const INVEST_OPTS = ['1万以内', '1-3万', '3-6万', '6-10万', '10万以上'];
@@ -1668,6 +1821,7 @@ const INVEST_ALIAS = { '1 万以内': '1万以内', '1—3 万': '1-3万', '3—
    同理必须归一化，否则选过旧第一项的档案读档点不亮，进一次编辑态存回就被清空 */
 const MULTI_ALIAS = {
   schoolType: {},
+  tier: {},          // 新增组，暂无旧文案需要归一化
   goal: { '丰富课外生活，培养孩子爱好': '丰富课外生活' },
 };
 
@@ -1686,6 +1840,91 @@ const PF_SEGS = [
   { key: 'intent', name: '家庭意向' },
   { key: 'potential', name: '兴趣潜能' },
 ];
+
+/* 基本信息必填校验（2026-12-09 用户需求 4）：除「姓名」外全部必选。
+   姓名按用户要求不设必填（可以是昵称，也可能家长暂时不想填），其余六项缺一不可。
+   优先读编辑态 DOM 的实时值（用户可能刚选完还没落内存），拿不到再退回 c。
+   返回缺失项的中文名（顿号连接），全部齐了返回空串。 */
+function checkBasicRequired() {
+  const c = activeChild();
+  if (!c) return '';
+  const dom = (sel) => {
+    const el = document.querySelector(sel);
+    return el ? String(el.value || '').trim() : '';
+  };
+  const req = [
+    ['性别', dom('select[data-f="gender"]') || c.gender],
+    ['您的身份', dom('select[data-f="role"]') || roleVal(c)],
+    ['就读年级', dom('select[data-f="grade"]') || c.grade],
+    ['省份', dom('#pfProvince') || c.province],
+    ['市区', dom('#pfCity') || c.city],
+    ['区 / 县', dom('#pfDistrict') || c.district],
+  ];
+  const miss = req.filter(p => !String(p[1] || '').trim()).map(p => p[0]);
+  return miss.join('、');
+}
+
+/* 省-市-区县三级下拉（2026-12-09 用户需求 4） ----------------
+   数据来自 data/pca.json（31 省 / 342 市 / 3056 区县，源 modood 行政区划）。
+   首次进档案编辑态时异步加载；未加载完先只给「请选择」，加载完自动重渲染。
+   直辖市在数据里多一层「市辖区」，这里保持与普通省同构、前端不做分支判断。 */
+let PCA = null;          // { provinces: [{name, cities: [{name, districts: []}]}] }
+let PCAState = 0;        // 0 未加载 / 1 加载中 / 2 已就绪 / -1 失败
+
+function pcaLoad(cb) {
+  if (PCAState === 2) { if (cb) cb(); return; }
+  if (PCAState === 1) return;              // 在途，等它回来的那次 render
+  if (PCAState === -1) return;             // 失败过就不再反复打
+  PCAState = 1;
+  fetch('/data/pca.json', { signal: undefined })
+    .then(r => { if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); })
+    .then(d => { PCA = d; PCAState = 2; if (cb) cb(); })
+    .catch(() => { PCAState = -1; if (cb) cb(); });
+}
+
+/* 三级下拉的 <option> 生成。level=province 只要省；city 需要已选省；district 需要省市。 */
+function pcaSelectHtml(level, cur, province, city) {
+  const head = '<option value="">请选择</option>';
+  if (!PCA) return head;
+  if (level === 'province') {
+    return head + PCA.provinces.map(p =>
+      '<option' + (p.name === (cur || '') ? ' selected' : '') + '>' + esc(p.name) + '</option>').join('');
+  }
+  const p = PCA.provinces.find(x => x.name === (province || ''));
+  if (!p) return head;
+  if (level === 'city') {
+    return head + p.cities.map(c =>
+      '<option' + (c.name === (cur || '') ? ' selected' : '') + '>' + esc(c.name) + '</option>').join('');
+  }
+  const ct = p.cities.find(x => x.name === (city || ''));
+  if (!ct) return head;
+  return head + ct.districts.map(d =>
+    '<option' + (d === (cur || '') ? ' selected' : '') + '>' + esc(d) + '</option>').join('');
+}
+
+/* 选省 → 重算市；选市 → 重算区县。用整段重渲染保证 option 与当前值一致。
+   注意：改上级必须清空下级，否则会留下「广东省 / 杭州市」这种脏组合。 */
+function bindPcaSelects() {
+  const pv = $('#pfProvince'), ct = $('#pfCity'), dt = $('#pfDistrict');
+  if (!pv) return;
+  const c = activeChild();
+  if (!c) return;
+  // 这里才是真正的「编辑态已渲染」信号，加载要挂在这儿：引导弹窗等路径会
+  // 直接把 profEdit.basic 置 true 再渲染，绕过了点「编辑」按钮那段，
+  // 只在按钮里调 pcaLoad 会让省下拉永远是空的（2026-12-09 实测踩到）。
+  if (PCAState === 0) {
+    pcaLoad(() => { if (profEdit.basic) renderProfile(); });
+  }
+  pv.onchange = () => {
+    c.province = pv.value; c.city = ''; c.district = '';
+    renderProfile();
+  };
+  if (ct) ct.onchange = () => {
+    c.city = ct.value; c.district = '';
+    renderProfile();
+  };
+  if (dt) dt.onchange = () => { c.district = dt.value; };
+}
 
 /* 阅读态的一格：标签在上、值在下，空值显示横杠 */
 function pfItem(label, value) {
@@ -1752,7 +1991,7 @@ function renderProfile() {
 
   const demo = c.demo
     ? '<div class="pf-card" style="background:#fdf3e2;box-shadow:none;padding:11px 14px 12px">'
-      + '<span style="font-size:12px;color:#6f4708;line-height:1.65">当前是示例档案，改成真实信息回答会更贴合，'
+      + '<span style="font-size:13px;color:#6f4708;line-height:1.65">当前是示例档案，改成真实信息回答会更贴合，'
       + '尤其是「区 / 县」——政策按区县执行。</span></div>'
     : '';
 
@@ -1774,34 +2013,38 @@ function renderProfile() {
         + '</div>';
     }
     body = pfCard('basic', '基本信息', basicRead,
-      field('姓名', '<input data-f="name" value="' + esc(c.name) + '" placeholder="可以是昵称">')
+      field('姓名 / 昵称', '<input data-f="name" value="' + esc(c.name) + '" placeholder="可以是昵称">')
       + field('性别', select('gender', ['男', '女'], c.gender))
       + field('您的身份', select('role', ROLES, roleVal(c)))
       + field('就读年级', select('grade', GRADES, c.grade))
-      + field('省份', '<input data-f="province" value="' + esc(c.province) + '">')
-      + field('市区', '<input data-f="city" value="' + esc(c.city) + '">')
-      + field('区 / 县', '<input data-f="district" value="' + esc(c.district) + '" placeholder="政策按区县执行，建议填写">')
+      + field('省份', '<select data-f="province" id="pfProvince">' + pcaSelectHtml('province', c.province) + '</select>')
+      + field('市区', '<select data-f="city" id="pfCity">' + pcaSelectHtml('city', c.city, c.province) + '</select>')
+      + field('区 / 县', '<select data-f="district" id="pfDistrict">' + pcaSelectHtml('district', c.district, c.province, c.city) + '</select>')
+      + '<p class="pf-note" id="pfReqNote">以上全部为必选项，填完才能保存。</p>'
     );
   }
 
   if (profSec === 'intent') {
-    /* 2026-12-03 用户口径：5 项——升学目标期待（多选）、目标学校（自由填）、
-       兴趣培养方向主要目标（多选，选「其他」可自由填）、赛事奖项（自由填）、资金投入（选择）。
+    /* 2026-12-09 用户口径：5 项——升学目标期待（学校性质，多选）、目标院校层次（多选，
+       985/211/双一流/清北/国际名校等）、目标学校（自由填）、兴趣培养方向主要目标
+       （多选，选「其他」可自由填）、资金投入（选择）。
+       「省级以上赛事奖项」按要求删除（2026-12-09），旧档案里的 awards 值保留不动、
+       不再显示也不再写回——避免老档案被清掉。
        「其他」是唯一带自由文本的选项：勾上才展开输入框，读档时显示填的文字而不是「其他」两个字。 */
     body = pfCard('intent', '家庭意向',
       '<div class="pf-grid">'
-      + pfItem('升学目标期待', it.schoolType) + pfItem('目标学校', it.school)
-      + pfItem('兴趣培养主要目标', goalText(it))
-      + pfItem('赛事奖项', it.awards) + pfItem('资金投入', it.invest)
+      + pfItem('升学目标期待', it.schoolType) + pfItem('目标院校层次', it.tier)
+      + pfItem('目标学校', it.school)
+      + pfItem('兴趣培养主要目标', goalText(it)) + pfItem('资金投入', it.invest)
       + '</div>'
       + '<p class="pf-note">这部分决定回答的取向，没想好可以留空，之后随时补。</p>',
       field('升学目标期待（可多选）', multiChips('schoolType', 'pfSchoolType', SCHOOL_TYPE_OPTS, it.schoolType), true)
+      + field('目标院校层次（可多选）', multiChips('tier', 'pfTier', TIER_OPTS, it.tier), true)
       + field('目标学校名称', '<input data-i="school" value="' + esc(it.school) + '" placeholder="下一阶段准备冲刺的学校">')
       + field('兴趣培养方向主要目标（可多选）', multiChips('goal', 'pfGoal', GOAL_OPTS, it.goal), true)
       + (hasOther(it.goal)
           ? field('其他目标', '<input data-i="goalOther" value="' + esc(it.goalOther) + '" placeholder="请填写您的目标">')
           : '')
-      + field('省级以上赛事奖项', '<input data-i="awards" value="' + esc(it.awards) + '" placeholder="多项用顿号隔开">')
       + field('近一年课外教育投入', select('i.invest', INVEST_OPTS, it.invest))
     );
   }
@@ -1853,7 +2096,22 @@ function renderProfile() {
   /* 编辑 / 完成：点完成才写盘并同步服务端 */
   $$('#view-profile [data-pfedit]').forEach(b => b.onclick = async () => {
     const key = b.dataset.pfedit;
-    if (!profEdit[key]) { profEdit[key] = true; renderProfile(); return; }
+    if (!profEdit[key]) {
+      profEdit[key] = true;
+      // 进基本信息编辑态要省市下拉数据；没就绪先渲染占位、加载完再重渲染一次
+      if (key === 'basic' && PCAState !== 2) {
+        pcaLoad(() => { if (profEdit.basic) renderProfile(); });
+      }
+      renderProfile(); return;
+    }
+    // 基本信息全项必填（2026-12-09 用户需求 4）：缺一项就不让保存，并指出是哪一项。
+    // 顺序很重要：先把 DOM 里用户刚改的值收回 c 再校验——否则下拉刚选完还没
+    // 落内存就校验，会拿旧值判成「没填」（2026-12-09 实测踩到）。
+    if (key === 'basic') {
+      collectProfile();
+      const miss = checkBasicRequired();
+      if (miss) { toast('请补全：' + miss); return; }
+    }
     collectProfile();
     profEdit[key] = false;
     if (S.online) { try { await api('/api/profile', S.profile); } catch (e) {} }
@@ -1861,8 +2119,10 @@ function renderProfile() {
     renderKidChip();
     renderProfile();
     toast('已保存');
-    if (!activeChild().district) setTimeout(() => toast('建议补全区县，政策类问题会用到'), 900);
   });
+
+  // 省市联动：编辑态才有这三个 select，绑定要放在渲染之后
+  bindPcaSelects();
 
   const mt = $('#mockTest');
   if (mt) mt.onclick = () => {
@@ -1884,9 +2144,12 @@ function renderProfile() {
     if (key === 'goal') renderProfile();
   });
 
-  /* 输入即时落内存，避免切段丢改动；其余 input/select 直接收集即可 */
-  $$('#view-profile input, #view-profile select').forEach(el => el.onchange = () => {
-    collectProfile();
+  /* 输入即时落内存，避免切段丢改动；其余 input/select 直接收集即可。
+     省市县三个下拉必须排除：它们有自己的联动处理器（bindPcaSelects 里挂的），
+     这里无条件覆盖会把联动冲掉——改省后市/区县不跟着变（2026-12-09 实测踩到）。 */
+  $$('#view-profile input, #view-profile select').forEach(el => {
+    if (el.id === 'pfProvince' || el.id === 'pfCity' || el.id === 'pfDistrict') return;
+    el.onchange = () => { collectProfile(); };
   });
 }
 
@@ -1903,7 +2166,7 @@ function multiChips(key, id, opts, val) {
   ).join('') + '</div>';
 }
 /* 意向里的多选组：id ↔ 写回键。收集按整组重算，没勾就是空串（要能清掉旧值）。 */
-const INTENT_MULTI = [['pfSchoolType', 'schoolType'], ['pfGoal', 'goal']];
+const INTENT_MULTI = [['pfSchoolType', 'schoolType'], ['pfTier', 'tier'], ['pfGoal', 'goal']];
 function chipsOn(val) {
   return String(val || '').split(/[、,，]/).map(s => s.trim()).filter(Boolean);
 }
@@ -2216,7 +2479,7 @@ function refList(evidence) {
   return '<h2>参考资料</h2>' + items.map(it => {
     const tip = it.title && it.title !== it.docNo ? ' title="' + esc(it.title) + '"' : '';
     const label = it.docNo || it.title || '查看原文';
-    return '<p style="font-size:12.5px;color:#5e6e7e">[' + it.no + '] <a class="lnk" href="' + esc(it.url) + '" target="_blank" rel="noopener"' + tip + '>' + esc(label) + '</a>'
+    return '<p style="font-size:13.5px;color:#5e6e7e">[' + it.no + '] <a class="lnk" href="' + esc(it.url) + '" target="_blank" rel="noopener"' + tip + '>' + esc(label) + '</a>'
       + (it.org ? '\u3000机关：' + esc(it.org) : '') + (it.date ? '\u3000发布：' + esc(it.date) : '') + '</p>';
   }).join('');
 }
@@ -2232,7 +2495,7 @@ function openReader(rep) {
   // 只展示有官方公开链接的依据，内部无链接资料不进清单、不暗示有来源（详见 refList）；日志里完整保留 rep.evidence。
   const ev = refList(rep.evidence);
   const gate = rep.gate && rep.gate.status === 'blocked'
-    ? '<p style="background:#fbeceb;color:#8a2b26;padding:8px 10px;border-radius:8px;font-size:12.5px">时效提示：目标年份 ' + rep.gate.target + ' 年，检索资料最新至 ' + (rep.gate.newest || '—') + ' 年，本报告未包含该年度政策。</p>' : '';
+    ? '<p style="background:#fbeceb;color:#8a2b26;padding:8px 10px;border-radius:8px;font-size:13.5px">时效提示：目标年份 ' + rep.gate.target + ' 年，检索资料最新至 ' + (rep.gate.newest || '—') + ' 年，本报告未包含该年度政策。</p>' : '';
 
   $('#readerBody').innerHTML = '<div class="wm">' + esc(rep.watermark || '') + '</div>'
     + '<div class="doc"><h1>' + esc(rep.title) + '</h1>'
@@ -2240,7 +2503,7 @@ function openReader(rep) {
     + (rep.summary ? '<p style="color:#5e6e7e">' + esc(rep.summary) + '</p>' : '')
     + gate + secs + plan + (rep.first_step ? '<h2>先做一件事</h2><p>' + esc(rep.first_step) + '</p>' : '')
     + ev
-    + '<div class="foot">' + esc(rep.disclaimer || '') + '<br>' + esc(rep.watermark || '') + ' · 本报告由启程生成，仅供家庭内部参考。</div>'
+    + '<div class="foot">' + esc(rep.disclaimer || '') + '<br>' + esc(rep.watermark || '') + ' · 本报告由成长罗盘生成，仅供家庭内部参考。</div>'
     + '</div>';
   $('#reader').classList.remove('hidden');
   readerRepId = rep.id || null;
@@ -2255,7 +2518,7 @@ function openConsultReader(rep) {
     if (u) refs[e.id] = u;
   });
   const gate = rep.gate && rep.gate.status === 'blocked'
-    ? '<p style="background:#fbeceb;color:#8a2b26;padding:8px 10px;border-radius:8px;font-size:12.5px">时效提示：目标年份 ' + rep.gate.target + ' 年，检索资料最新至 ' + (rep.gate.newest || '—') + ' 年，本报告未包含该年度政策。</p>' : '';
+    ? '<p style="background:#fbeceb;color:#8a2b26;padding:8px 10px;border-radius:8px;font-size:13.5px">时效提示：目标年份 ' + rep.gate.target + ' 年，检索资料最新至 ' + (rep.gate.newest || '—') + ' 年，本报告未包含该年度政策。</p>' : '';
   // 正文角标 [n] 仍逐条指回原文件（refs 映射不变）；末尾清单按文件合并，见 refList。
   const ev = refList(rep.evidence);
   $('#readerBody').innerHTML = '<div class="wm">' + esc(rep.watermark || '') + '</div>'
@@ -2264,7 +2527,7 @@ function openConsultReader(rep) {
     + gate
     + '<div class="md">' + md2html(rep.md_body, refs) + '</div>'
     + ev
-    + '<div class="foot">' + esc(rep.disclaimer || '') + '<br>' + esc(rep.watermark || '') + ' · 本报告由启程生成，仅供家庭内部参考。</div>'
+    + '<div class="foot">' + esc(rep.disclaimer || '') + '<br>' + esc(rep.watermark || '') + ' · 本报告由成长罗盘生成，仅供家庭内部参考。</div>'
     + '</div>';
   $('#reader').classList.remove('hidden');
   readerRepId = rep.id || null;

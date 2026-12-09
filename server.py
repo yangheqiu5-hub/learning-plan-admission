@@ -45,7 +45,8 @@ from layers.compose.report import build_report_consult, build_report_direct, pla
 from layers.dispatch import route_agent
 from layers.intake import consult
 from layers.intake.conditions import checklist_from_model, condition_mode
-from layers.intake.intent import ask_next, detect_intent, intent_postcheck, set_length_policy
+from layers.intake.intent import (ask_next, detect_intent, intent_postcheck,
+                                  set_length_policy, set_opening_gate)
 from core import accounts, adminview, opsview, refcheck
 from core import curriculum as curriculum_map
 from core import dsh_planner, plan_brief, plan_check, plan_pipeline, plan_queries
@@ -190,6 +191,9 @@ def sanitize_links(text, evidence):
         return block if "http" in block else ""
 
     out = _FAKE_SECTION_RE.sub(_sec_repl, out)
+
+    # 模型自写的「政策原文」标题若下面没有可点链接，整段删掉，不留空标题给家长看。
+    out = re.sub(r"\n*(?:---\s*\n+)?\s*\*\*政策原文[^\n]*\*\*[^\n]*\s*$", "", out)
     return out, len(dropped)
 
 # 静态白名单（lan-share 01）：URL → 仓库内文件。整仓可下载是内网分享的泄密洞
@@ -200,6 +204,14 @@ _STATIC_FILES = {
     "/index.html": "index.html",
     "/app.js": "app.js",
     "/admin": "admin.html",
+    # 省-市-区县三级表（2026-12-09 档案下拉用）：纯公开行政区划，无隐私无密钥。
+    # 必须在这里登记——白名单之外一律 404，漏登记档案的省市下拉就是空的。
+    "/data/pca.json": "data/pca.json",
+    # 品牌 logo（2026-12-09）：图片本身无敏感信息，漏登记页面就是裂图。
+    "/assets/logo96.png": "assets/logo96.png",
+    "/assets/logo192.png": "assets/logo192.png",
+    "/assets/logo-full.png": "assets/logo-full.png",
+    "/assets/favicon.png": "assets/favicon.png",
 }
 
 
@@ -211,7 +223,15 @@ def _link_host(url):
         return ""
 
 
-def append_official_links(text, evidence, question=""):
+def _profile_province_list(child):
+    """档案省份归一（ADR-0075）：从 child.province 抽，供挂链过滤与联网兜底。
+
+    没有档案省份返回空列表，维持旧口径（不过滤、不限定）。
+    """
+    return child_explicit_province(str((child or {}).get("province") or ""))
+
+
+def append_official_links(text, evidence, question="", profile_province=None):
     """正文没自带官方链接时，在末尾补一份「政策原文」清单。
 
     只列正文真正引用到的编号，不把检索结果全倒出来；模型已经写出链接的不重复列。
@@ -229,6 +249,11 @@ def append_official_links(text, evidence, question=""):
     if not cited:
         return ""
     provs = child_explicit_province(question)
+    if not provs:
+        # ADR-0075：问题没点名省份时用档案省份兜底过滤。否则本地题（本校资源）
+        # 会挂上他省考试院的官方链接，家长点开发现答非所问（2026-12-09 实测
+        # 北京题挂湖南/河南文件）。档案也没有就维持旧口径（不过滤）。
+        provs = list(profile_province or [])
     rows, seen = [], set()
     for e in evidence or []:
         try:
@@ -327,29 +352,115 @@ def kb_files_status(cfg):
 
 # 实体缺口检测（2026-11-25）：问题点名「某校/某专业」，本次证据里又没出现该名称
 # ——机器可判的缺口，触发定向联网（官方域优先），而不是让家长自己去查。
-# 只认带院校后缀的全名（≥4 字）与「××专业」；「哪所大学」「一所大学」这类
-# 泛称先剥掉。词表外的实体宁可多搜一次，也不漏。
-_ENTITY_SCHOOL = re.compile(r"[\u4e00-\u9fa5A-Za-z]{2,12}(?:大学|学院|中学|附中|学校)")
-_ENTITY_MAJOR = re.compile(r"([\u4e00-\u9fa5]{2,10})专业")
-_ENTITY_NOISE = re.compile(
-    r"^(?:孩子|我家|他家|小孩|想报|报考|考上|考进|目标是|目标|哪所|一所|这所|那所|某所|什么|哪个|哪家|的|是|去|读|进|上|在|到|问|想|要|报)+")
+# 2026-12-09 审查收窄（ADR-0076）：原来的正则把「考分数高就能报考目标专业」
+# 「不确定未来专业」当成实体，垃圾实体一路触发联网，还污染 _policy_need。
+# 判据改成「先剥噪声、剥完必须像专有名词」：宁可少搜一次，也不拿垃圾实体去搜
+# （定律四 安全侧）。院校必须带后缀、剥后 ≥2 字；专业名剥后 2—8 字、不含泛义词、
+# 不以动词/否定词开头。
+_ENTITY_SCHOOL = re.compile(r"([\u4e00-\u9fa5A-Za-z]{2,12})(大学|学院|中学|附中|学校)")
+_ENTITY_MAJOR = re.compile(r"([\u4e00-\u9fa5]{2,6})专业")
+# 只剥「明确的前置语」，不剥单字动词做命名（「考古学」会被剥成「古学」）——
+# 剥不动的单字动词/否定词交给 _ENTITY_BAD_HEAD 直接拒。
+_SCHOOL_PREAMBLE = ("孩子", "我家", "他家", "小孩", "目标是", "想报", "报考",
+                    "考上", "考进", "想", "要", "报", "考")
+_SCHOOL_BAD_HEAD = ("在", "到", "去", "读", "进", "上", "是", "的")
+_MAJOR_PREAMBLE = ("孩子", "我家", "他家", "小孩", "目标是", "想报", "报考",
+                   "考上", "考进", "不确定", "某个", "这个", "那个",
+                   "想", "读", "要")
+# 剥完仍含这些词 = 泛义短语，不是专有名词（「高就能报考目标」里藏着「报考/目标」）
+_ENTITY_GENERIC = ("目标", "未来", "将来", "不确定", "热门", "冷门", "其他", "其它",
+                   "相关", "所有", "任何", "任意", "报考", "想报", "考上", "考进",
+                   "哪所", "一所", "这所", "那所", "某所", "什么", "哪个", "哪家")
+# 开头是动词/否定/指代的一律不当专业名（宁可少搜，不拿垃圾实体联网）
+_ENTITY_BAD_HEAD = ("考", "报", "想", "读", "选", "填", "挑", "看", "找", "要",
+                    "不", "无", "未", "该", "这", "那", "本", "个", "类",
+                    "在", "到", "去", "上", "进")
 
 
-def _entity_gap(question, evidence):
-    """返回问题点名、但本次证据里没有出现的院校/专业名（可能为空）。"""
+def _strip_entity_prefix(name, words):
+    """从实体名头部循环剥前置语，剥不动就停。"""
+    n = name
+    changed = True
+    while changed and n:
+        changed = False
+        for w in words:
+            if w and n.startswith(w):
+                n = n[len(w):]
+                changed = True
+                break
+    return n
+
+
+def _entity_gap(question, evidence, majors=True):
+    """返回问题点名、但本次证据里没有出现的院校/专业名（可能为空）。
+
+    majors=False 只认院校全名——_policy_need 用这个口径，避免专业泛词
+    （「报考目标专业」）把「这题需要官方知识」的闸门打开。
+    """
     q = str(question or "")
     ents = set()
     for m in _ENTITY_SCHOOL.finditer(q):
-        name = _ENTITY_NOISE.sub("", m.group(0))
-        if len(name) >= 4:
-            ents.add(name)
-    for m in _ENTITY_MAJOR.finditer(q):
-        name = _ENTITY_NOISE.sub("", m.group(1))
-        if len(name) >= 2:
-            ents.add(name + "专业")
+        cap = _strip_entity_prefix(m.group(1), _SCHOOL_PREAMBLE)
+        if len(cap) < 2 or cap.startswith(_SCHOOL_BAD_HEAD):
+            continue
+        if any(w in cap for w in _ENTITY_GENERIC):
+            continue
+        ents.add(cap + m.group(2))
+    if majors:
+        for m in _ENTITY_MAJOR.finditer(q):
+            cap = _strip_entity_prefix(m.group(1), _MAJOR_PREAMBLE)
+            # 「学临床医学」剥成「临床医学」；但「学前教育」不能剥（剥完只剩
+            # 「前教育」）——只有剩 ≥4 字才按动词剥「学」。
+            if cap.startswith("学") and len(cap) - 1 >= 4:
+                cap = cap[1:]
+            if not (2 <= len(cap) <= 8):
+                continue
+            if cap.startswith(_ENTITY_BAD_HEAD) or any(w in cap for w in _ENTITY_GENERIC):
+                continue
+            ents.add(cap + "专业")
     hay = "\n".join((e.get("file_name") or "") + "\n" + (e.get("content") or "")
                     for e in evidence or [])
     return sorted(x for x in ents if x not in hay)
+
+
+def entity_gap_query(search_query, miss):
+    """实体缺口的联网查询词（ADR-0076）。
+
+    省名只取**问题点名**的省，绝不硬编码：问题没点名省时不拼省名——官方域
+    由 websearch.search 的 provinces 参数按档案省限定（ADR-0075）；查询词里
+    再拼一次会让 search 把代码拼的省当成「问题点名」（日志与域限定双错）。
+    """
+    ents = " ".join(miss[:2])
+    try:
+        named = websearch._provinces_in(search_query)
+    except Exception:
+        named = []
+    if named:
+        return "%s %s 选考科目要求" % ("、".join(named), ents)
+    return "%s 选考科目要求" % ents
+
+
+def _policy_need(question, evidence):
+    """本题是不是「需要官方知识/政策」的题（2026-12-09 用户口径）。
+
+    教养/习惯类问题（自制力差、叛逆、要不要报班）在官方域里根本没有答案，
+    联网只会搜回「少年班神童」这类泛新闻；用户口径是这类交模型通识回答，
+    只有需要官方知识/政策时才联网。判据只有三个锚点，任一命中即算：
+      ①政策主题词（选科/高考/志愿/录取… → websearch._POLICY_TOPICS）
+      ②点名院校且证据里没有（_entity_gap 只看院校：专业名判据会被「报考目标专业」
+        这类泛词污染，2026-12-09 ADR-0076）
+      ③点名省份（websearch._provinces_in）
+    只看问题本身，不看任何后拼的背景词——背景是自己塞的，不能自己给自己放行。
+    """
+    q = str(question or "")
+    if any(t in q for t in getattr(websearch, "_POLICY_TOPICS", ())):
+        return True
+    if _entity_gap(q, evidence, majors=False):
+        return True
+    try:
+        return bool(websearch._provinces_in(q))
+    except Exception:
+        return False
 
 
 def _intent_guard(question, cfg, child=None, agent=None):
@@ -512,9 +623,12 @@ class Handler(BaseHTTPRequestHandler):
     AUTH_EXEMPT = ("/api/health", "/api/auth/login", "/api/ui/ping")
 
     def _check_auth(self, path, cfg):
-        """share_pin 配置了才启用：豁免口之外的 /api/* 一律要令牌（X-QC-Token 头）。
+        """账号模式启用后：豁免口之外的 /api/* 一律要令牌（X-QC-Token 头）。
 
-        未配置 → 账号系统整体关闭，行为与单人本地模式完全一致（回退=清口令）。
+        启用条件由 accounts.auth_enabled 决定：
+          · 旧口径 = 配了 app.share_pin（口令模式）
+          · 新口径 = app.auth_mode="open"（2026-12-09 需求 7，只要手机号+姓名）
+        未启用 → 账号系统整体关闭，行为与单人本地模式完全一致。
         静态白名单页不需要令牌——登录页本身要先能打开。通过后 qc_phone 记住
         当前请求归属的账号，供档案槽与日志归因用。
         """
@@ -523,17 +637,14 @@ class Handler(BaseHTTPRequestHandler):
             return True
         if path in self.AUTH_EXEMPT or not path.startswith("/api/"):
             return True
-        # 先认令牌，再按来源放行（2026-11-27 本机免登录）。
-        # 顺序很重要：带了有效令牌就一律按照令牌归属账号走（本机登录过的账号档案仍生效，
-        # 不会被「本机免登录」顶掉）；没令牌时，回环请求放行（本机主人），qc_phone 为 None
-        # → 档案走共享 data/profile.json 单人口径；非回环（同事内网 IP）仍要令牌 401。
-        # 注意：本机用局域网 IP 打开自己（如 10.x.x.x）来源不是回环，按同事口径要令牌
-        # ——本机请用 127.0.0.1；管理台另有 _local_admin 二次校验（lan-share 03）。
         phone = accounts.check_token(self.headers.get("X-QC-Token"))
         if phone:
             self.qc_phone = phone
             return True
-        if self._local_admin(cfg):
+        # 本机回环免登录（2026-11-27）只属于旧的「内网分享」场景：那时本机就是主人，
+        # 档案走共享 data/profile.json。open 模式下账号=身份、档案要跟账号走，
+        # 回环旁路会让本机永远见不到登录页（等于功能不存在），所以 open 模式关掉它。
+        if accounts.auth_mode(cfg) == "pin" and self._local_admin(cfg):
             return True
         self._json({"error": "unauthorized", "message": "请先登录"}, 401)
         return False
@@ -612,9 +723,11 @@ class Handler(BaseHTTPRequestHandler):
                 # （2026-11-26 实测 8777 可未登录读到 share_pin，一并修）
                 "app": {k: v for k, v in (cfg.get("app") or {}).items() if k != "share_pin"},
                 # 前端据此决定要不要弹登录页（lan-share 02）；
-                # local=本机回环（2026-11-27）：本机免登录直接进，同事从内网 IP 进来才弹
+                # local=本机回环（2026-11-27）：本机免登录直接进，同事从内网 IP 进来才弹。
+                # open 模式（需求 7）取消回环免登录——账号=身份，本机也要登录，故 local 恒 false。
                 "auth": accounts.auth_enabled(cfg),
-                "local": self._local_admin(cfg),
+                "auth_mode": accounts.auth_mode(cfg),
+                "local": False if accounts.auth_mode(cfg) == "open" else self._local_admin(cfg),
                 "mode": "real" if (llm_ready(cfg) or cfg["rag"].get("enabled")) else "mock",
             })
         if path == "/api/ui/ping":
@@ -857,7 +970,7 @@ class Handler(BaseHTTPRequestHandler):
                     LOG.info("[%s] G-14 数字溯源 | %d 个数字全部能在资料里对上",
                              rid, _nc["numbers"])
             closed = consult.is_closed(text)
-            tail = append_official_links(text, evidence, question)
+            tail = append_official_links(text, evidence, question, _profile_province_list(child_for_prompt))
             if tail:
                 out.append(tail)
                 self._sse_send({"t": tail})
@@ -884,6 +997,8 @@ class Handler(BaseHTTPRequestHandler):
         # R6 字数开关：intent_block / intent_postcheck（含 prompt.py 的 criteria/gap 分支）
         # 是纯函数拿不到 cfg，随每次请求热注入；缺 length_policy 段时回落环境变量版语义。
         set_length_policy(cfg)
+        # ADR-0076 首句句式模板开关，同样随请求热注入（缺段缺省开）
+        set_opening_gate(cfg)
 
         # 轻账号闸门（lan-share 02）：登录口豁免，其余 /api/* 过门
         if not self._check_auth(path, cfg):
@@ -1302,30 +1417,52 @@ class Handler(BaseHTTPRequestHandler):
                         and str(fp.get("reason") or "").startswith("挑选 0 份"))
             pk = coverage.get("pick") or {}
             ans_no = (pk.get("mode") == "model" and pk.get("answerable") == "no")
+            # ③.5 挑证不可信（2026-12-09）：挑证模型失败/未配置 → 回退规则序，
+            # 此时没有 answerable，无法判断「本地够不够」。规则序只能保证话题沾边，
+            # 常是「资料全在但正文一句都没引用」。用户口径：这种要开放联网检索。
+            # 开关 web_search.on_pick_rule（缺省开）；关掉即回到旧行为。
+            if pk.get("mode") == "model":
+                ans_missing = not pk.get("answerable")
+            else:
+                # mode=rule 是实验对照开关（reason 为空），不算「不可信」不联网；
+                # 只有回退口径（reason 写明「规则序回退（…）」）才补。
+                ans_missing = bool(str(pk.get("reason") or ""))
             if coverage.get("status") == "none" or llm_zero:
                 web_trig = "kb-none"
             elif ans_no and (cfg.get("web_search") or {}).get("on_answer_no"):
                 web_trig = "answer-no"
+            elif ans_missing and (cfg.get("web_search") or {}).get("on_pick_rule", True):
+                # 挑证不可信要不要补网，按「本题需不需要官方知识」判（_policy_need：
+                # 政策字眼/院校/省份）。教养类补上也只会搜回「少年班神童」这类泛新闻，
+                # 交模型通识更诚实。闸门只看原问题，不看下面拼的背景。
+                if not _policy_need(search_query, evidence):
+                    trace.append({"code": "W-08",
+                                  "text": "挑证不可信，但本题不需要官方知识/政策，交模型通识（未联网）"})
+                    LOG.info("[%s] W-08 挑证不可信但不联网 | 非政策题 | 问题=%s",
+                             rid, str(search_query or "")[:40])
+                else:
+                    # 带学段背景去搜（2026-12-09 用户口径）：问题常是半截话
+                    # （「固定班和走班有什么区别」），裸搜落进学前班/民族预科班；
+                    # 拼上「高中选科」后落到「选课走班」「新高考改革」。学段取
+                    # dp_tgt 的 span（问题明说优先、档案兜底），高中拼「高中选科」，
+                    # 初中/小学/幼儿园拼学段词。
+                    _span = str((dp_tgt or {}).get("span") or dp_span or "")
+                    _bg = "高中选科" if _span in ("", "高中") else _span
+                    web_trig = "pick-rule"
+                    if _bg not in search_query:
+                        web_query = "%s，%s" % (_bg, search_query)
+                    LOG.info("[%s] W-01 联网背景=%s | 学段=%s | 查询=%s",
+                             rid, _bg, _span or "-", str(web_query or "")[:60])
             elif gate.get("status") == "blocked":
                 web_trig = "stale"
-            elif (cfg.get("web_search") or {}).get("on_entity_gap"):
-                # ④实体缺口（2026-11-25）：问题点名了某校/某专业，本次证据里
-                #   没有该名称——本地库不覆盖这个对象。这不是「整题没料」，
-                #   但对家长就是「问到了却没有答案」，所以定向搜官方域补证
-                #    （查询带上实体名+选考科目要求），搜不到才按 W-02 明说。
-                miss = _entity_gap(search_query, evidence)
-                if miss:
-                    web_trig = "entity-gap"
-                    web_query = "%s 选考科目要求 北京" % " ".join(miss[:2])
             # ⑤省份缺口（ADR-0061）：问题点名了省份、但证据里没有该省的本地
             #   政策文件（标题归属判定，见 _province_gap）——语料以北京为主，
-            #   外省政策题本地必然空手。独立判定而不是挂在上面 elif 链尾：
-            #   on_entity_gap 开着时即使 miss 为空也会消耗掉那个分支，链尾的
-            #   省份判定永远轮不到。查询用 search_query（ADR-0066：原问题在追问轮是
+            #   外省政策题本地必然空手。查询用 search_query（ADR-0066：原问题在追问轮是
             #   「广东呢」，零主题，联网只能搜到「广东全民终身学习平台」这类泛首页）
             #   official_first 强制打开（用户口径：一定要官方网站，搜不到官方
             #   就不挂链接，W-02 兜底明说）。不挂他省链接由 append_official_links
-            #   的省份过滤负责，两层各管各的。
+            #   的省份过滤负责，两层各管各的。2026-12-09 ADR-0076：实体缺口已移到
+            #   本段之后（独立 if），省份缺口优先——同时命中时先补该省官方文件。
             if not web_trig and (cfg.get("web_search") or {}).get("on_province_gap"):
                 pmiss = _province_gap(search_query, evidence)
                 if pmiss:
@@ -1353,8 +1490,34 @@ class Handler(BaseHTTPRequestHandler):
                                  rid, "、".join(pmiss),
                                  "是" if _prov_ok is True else ("否" if _prov_ok is False else "无信号"),
                                  _prov_ans, _prov_note or "-")
+            # ④实体缺口（2026-11-25；2026-12-09 ADR-0076 移到省份缺口之后）：
+            #   问题点名了某校/某专业，本次证据里没有该名称——定向搜官方域补证。
+            #   查询=实体名+选考科目要求，省名只取问题点名的省（entity_gap_query），
+            #   问题没点名时官方域由档案省兜底（ADR-0075）。搜不到按 W-02 明说。
+            if not web_trig and (cfg.get("web_search") or {}).get("on_entity_gap"):
+                miss = _entity_gap(search_query, evidence)
+                if miss:
+                    web_trig = "entity-gap"
+                    web_query = entity_gap_query(search_query, miss)
+                    LOG.info("[%s] W-01 实体缺口联网 | 实体=%s | 查询=%s",
+                             rid, "、".join(miss[:3]), str(web_query)[:60])
             # 注：ADR-0063 的「追问补主语」段已退役——还原统一在上面的 resolve_context
             # 做（search_query 已是完整问句），这里再拼一次会把主语拼重复。
+            # 用户口径（2026-12-09）：联网只服务于「需要官方知识/政策」的问题。
+            # 教养/习惯类即使本地没料也不补网——官方域没有答案，补上只有噪声，
+            # 这类直接交模型通识（提示词本就允许通识作答，且不得假装有据）。
+            # pick-rule 在上面的分支里已自带同一判据；entity-gap / province-gap
+            # 天然是政策/官方知识，不在此列。开关 web_search.policy_only 可关回去。
+            if (web_trig in ("kb-none", "answer-no", "stale")
+                    and (cfg.get("web_search") or {}).get("policy_only", True)
+                    and not _policy_need(search_query, evidence)):
+                trace.append({"code": "W-08",
+                              "text": "本题不需要官方知识/政策，交模型通识（未联网）"})
+                LOG.info("[%s] W-08 非政策题不联网 | 触发=%s | 问题=%s",
+                         rid, web_trig, str(search_query or "")[:40])
+                web_trig = ""
+            # ADR-0075：档案省份归一，供联网官方域限定与挂链兜底使用。
+            _pprov = _profile_province_list(child)
             if web_trig and websearch.enabled(cfg):
                 _wcfg = cfg
                 if web_trig == "province-gap":
@@ -1364,7 +1527,7 @@ class Handler(BaseHTTPRequestHandler):
                     _wcfg = dict(cfg)
                     _wcfg["web_search"] = dict(cfg.get("web_search") or {})
                     _wcfg["web_search"]["official_first"] = True
-                web_res = websearch.search(web_query, _wcfg, rid)
+                web_res = websearch.search(web_query, _wcfg, rid, _pprov)
                 if web_res:
                     base = len(evidence or [])
                     # 三档来源（2026-11-24）：官方 / 已知非官方平台 / 未标注。
@@ -1468,7 +1631,7 @@ class Handler(BaseHTTPRequestHandler):
                         _wq = str(_qi.get("query") or "")
                         _qkind = str(_qi.get("kind") or "plan")
                         _part = websearch.filter_by_span(
-                            websearch.search(_wq, _wc, rid), dp_tgt["span"], rid)
+                            websearch.search(_wq, _wc, rid, _pprov), dp_tgt["span"], rid)
                         _got = 0
                         for _it in _part:
                             _key = str(_it.get("url") or "")
@@ -1620,9 +1783,17 @@ class Handler(BaseHTTPRequestHandler):
                     u["label"], u["old"] or "未填", u["value"])})
                 LOG.info("[%s] S-04 档案冲突 %s：%s vs %s（不写入）", rid, u["key"],
                          u["old"] or "空", u["value"])
+            # ADR-0076：区县槽位只在问题提到区县/城市时才取档案（slots.py:118），
+            # 档案有区县而问题没提时会记「缺失 district」——这里标注真实口径，
+            # 避免把「问题没提」误读成「档案缺区县」。
+            _miss_txt = ",".join(s["key"] for s in missing) or "-"
+            _kid_district = str((child or {}).get("district") or "").strip()
+            if _kid_district and any(s["key"] == "district" for s in missing):
+                _miss_txt = _miss_txt.replace(
+                    "district", "district（问题未提区县，档案：%s）" % _kid_district)
             LOG.info("[%s] S-02 槽位 | 取得 %d 项：%s | 缺失 %d 项：%s | %.2fs",
                      rid, len(slots), json.dumps(slots, ensure_ascii=False) if slots else "-",
-                     len(missing), ",".join(s["key"] for s in missing) or "-", time.time() - t)
+                     len(missing), _miss_txt, time.time() - t)
 
             # ── 类型判定前置（ADR-0045）────────────────────────────────────
             # 每题先判型（问诊官题不再跳过），再按题型分流问诊：L5/L2 才进剧本问诊、
@@ -1840,6 +2011,13 @@ class Handler(BaseHTTPRequestHandler):
             # 冲突裁决的口径说明（ADR-0015/0055）：裁决发生在 prepare，生成侧只执行这份 note。
             # mask 里的 "*" 表示整档案不进上下文（举例/别家孩子）。
             answer_note = ""
+            # ADR-0075：检索服务降级时显式压一道，禁止使用示例/模拟资料、禁止编引用
+            # 编号与具体名词。coverage=degraded 已进提示词，这里再兜一次，避免模型
+            # 在长提示词末尾把它漏掉（启动窗口内 503 曾静默拿示例资料硬答）。
+            if ev_src == "rag-degraded":
+                answer_note = ("本轮检索服务暂不可用：不得使用任何示例或模拟资料，"
+                               "不得编造引用编号、书名、人名等具体名词，"
+                               "只给家长通用判断方法与需要自行核实的信息清单。")
             cmode = (ctx or {}).get("_conflict")
             if cmode == "grade":
                 gv = str((ctx or {}).get("grade") or sess_grade or "").strip()
@@ -2233,7 +2411,7 @@ class Handler(BaseHTTPRequestHandler):
                     for i in range(0, len(text), 8):
                         self._sse_send({"t": text[i:i + 8]})
                         time.sleep(0 if FAST else 0.014)
-                tail = append_official_links("".join(out_text), evidence, question)
+                tail = append_official_links("".join(out_text), evidence, question, _profile_province_list(child_for_prompt))
                 if tail:
                     out_chars[0] += len(tail)
                     out_text.append(tail)
@@ -2629,10 +2807,18 @@ def main():
             time.sleep(0.6)
 
     print("=" * 52)
-    print("  启程 · 学业规划助手（本地体验版）")
+    print("  %s · %s（本地体验版）" % ((cfg.get("app") or {}).get("name") or "成长罗盘",
+                                      (cfg.get("app") or {}).get("subtitle") or "高中选科规划助手"))
     print("  地址：%s" % url)
     if lan_url:
         print("  内网：%s（发给同事测试用这个）" % lan_url)
+    # open 登录（需求 7）：手机号+姓名即身份，没有任何凭证校验。
+    # 这在公网/内网共享环境等于「谁都能读写别人档案」，必须每次启动都显式警告。
+    if accounts.auth_mode(cfg) == "open":
+        print("  登录：open 模式——只要手机号+姓名，不校验口令")
+        if host not in ("127.0.0.1", "::1", "localhost"):
+            print("  ⚠️  注意：host=%s 对外可访问 + 无口令 = 任何人可读写任一手机号的档案！" % host)
+            print("        仅限本机试用；对外部署请把 app.auth_mode 改回 pin 并设置 share_pin")
     print("  模型：%s" % ("已接入 " + cfg["llm"]["model"] if llm_ready(cfg) else "未配置 → 模拟模式"))
     st = bridge_status(cfg)
     print("  RAG ：%s" % (("桥接" + st + " " + cfg["rag"]["url"]) if st else "未配置 → 模拟检索"))

@@ -177,6 +177,37 @@ def main():
           "bjeea.cn" in append_official_links(links_body, ev_links, "北京和河北哪个是3+3"))
     check("挂链过滤：无省份问题不过滤",
           "bjeea.cn" in append_official_links(links_body, ev_links, "孩子选科怎么选"))
+    # ⑳ADR-0075：问题没点名省份时，用档案省份兜底过滤他省官方链接。
+    #   实测 2026-12-09 北京题挂到湖南/河南考试院文件（本地题没提省份）。
+    check("挂链过滤：问题无省份但档案北京，不挂河北文件、放行北京与国家文件",
+          "hebei.gov.cn" not in append_official_links(links_body, ev_links,
+                                                     "孩子选科怎么选", ["北京"])
+          and "bjeea.cn" in append_official_links(links_body, ev_links,
+                                                 "孩子选科怎么选", ["北京"]))
+
+    # ㉑ADR-0076 实体缺口判据收窄 + 查询词去硬编码省（2026-12-09 审查：
+    #   Q1「考分数高就能报考目标专业」、Q4「不确定未来专业」被当实体触发联网）
+    from server import _entity_gap, entity_gap_query  # noqa: E402
+    check("实体缺口：'报考目标专业'不产生实体",
+          _entity_gap("高考分数高就能报考目标专业吗？", []) == [])
+    check("实体缺口：'不确定未来专业'不产生实体",
+          _entity_gap("不确定未来专业报考方向，怎么选科能留足选择余地？", []) == [])
+    check("实体缺口：院校噪声剥净 → 北京大学",
+          _entity_gap("孩子想考北京大学，需要选什么科目？", []) == ["北京大学"])
+    check("实体缺口：'在北京上大学'不当院校名",
+          _entity_gap("孩子在北京上大学，选什么科目？", []) == [])
+    check("实体缺口：真专业名保留（读临床医学专业）",
+          _entity_gap("读临床医学专业要选什么科目？", []) == ["临床医学专业"])
+    check("实体缺口：_policy_need 口径只认院校（majors=False 不报专业）",
+          _entity_gap("读临床医学专业要选什么科目？", [], majors=False) == [])
+    check("实体缺口查询词：问题没点名省时不拼省名",
+          entity_gap_query("临床医学专业要什么选科", ["临床医学专业"]) == "临床医学专业 选考科目要求")
+    check("实体缺口查询词：点名河北只拼河北、不出现北京",
+          entity_gap_query("河北临床医学专业要什么选科", ["临床医学专业"]) == "河北 临床医学专业 选考科目要求")
+    _server_src = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "server.py"),
+                       encoding="utf-8").read()
+    check("实体缺口：源码不再硬编码「选考科目要求 北京」",
+          "选考科目要求 北京" not in _server_src)
 
     # ⑲G-14 链接豁免：挂链清单（URL 与标题文号）不算政策数字；正文自造数字照报
     linky = ("河北省实行3+1+2，共12种组合[4]。\n\n---\n\n**政策原文**\n"

@@ -1782,3 +1782,72 @@ doc/企微问答知识库.xlsx  394 条阿留/e生涯实测问答（字数基准
   出现重排为 1..k，同一 id 同号；无链接角标不显示也不占号；政策原文 markdown 链接
   不参与重排；复制回答用重排后的文本。映射只依赖「首次出现」，流式重渲染不跳号。
   日志与 /admin 保留原始 id。qc_cite_check.js 6 条断言（退出码 1）。
+
+═══ 2026-12-09 ADR-0072 回答资料溯源面板（前端只读）═══
+【病】家长端只看到正文与末尾政策原文，看不到检索回了哪些资料、挑证判相关与否、
+  没有角标时答案到底来自本地库/联网/模型通识。两题检索全偏题、正文 0 角标、实为模型
+  通识，页面完全无痕；想核对只能翻 logs/。
+【治】app.js 新增 citedIdsIn/evKey/evSrcTag/evTitleOf/evRow/evPanel：只用 prepare 已下发的
+  evidence / evidence_pool / coverage / trace 现算，不新增接口、不进提示词、不改生成。
+  相关性直接取 coverage.pick.answerable（full 可完整作答 / partial 部分相关 / no 不相关 /
+  缺失=未判定），pick.reason 与 ans_missing 原文上屏；score 只作匹配分不冒充相关性。
+  作答依据按正文角标反推：本地→「本地知识库」；本地+联网→「本地知识库 ＋ 联网补充」；
+  只联网→「联网检索」；零角标且 status=none 或 answerable=no→「模型通识」；
+  有联网条目未标→「联网检索（正文未标注）」；有资料未标且判 no→「模型通识（资料不相关）」。
+  候选池去重**文件优先**（file_name||source，回退 chunk_id，因 chunk_id 常为空），
+  同文档多段只列一份、按 score 降序、最多 12 份，折叠为「未入选候选资料 N 份」。
+  联网条目读 coverage.web 的 {trigger,n,official,…}（n 不是 count），摘要 chip 显示
+  「联网 N 条」，展开写触发（stale/province-gap…）与官方分布。
+  面板默认折叠、生成中不渲染、年级追问不渲染；日志与 /admin 保留原始证据 id。
+【验收】qc_trace_check.js 21 条断言（本地/不相关/联网/未标/候选归并/生成中/角标解析）；
+  真实 prepare 三题渲染（本地部分相关、规则回退未判定、内蒙古 stale 联网 4 条官方）通过；
+  qc_cite_check 6、qc_next_q 12、qc_profile 45、qc_report_gate 15、qc_deep_mode 31 全过。
+【不做】不新增 HTTP 接口；不逐条打相关分；不改 evidence_pool 结构；不动提示词与角标重排。
+
+═══ 2026-12-09 ADR-0073 挑证不可信即联网（pick-rule）═══
+【病】面板截图：候选 29 段/入选 8 段/引用 0 段/相关性「未判定」，8 段全偏题的本地段，正文
+  0 角标。未判定=pick.answerable 缺失，只有挑证模型失败回退规则序才会缺；此时 ADR-0067 的
+  W-06「本地够答不联网」读不到判定，联网 0 次，规则序只保证话题沾边 → 静默交模型通识。
+【治】server.py 联网链在 kb-none/answer-no 之后、entity-gap 之前加一支 pick-rule：
+  mode=model → ans_missing = not answerable；否则 ans_missing = bool(reason)（mode=rule 的
+  实验对照 reason 为空，不联网，A/B 口径不污染）。命中且 web_search.on_pick_rule（缺省开，
+  配置不写也生效）→ web_trig="pick-rule"，走原有联网链（official_first、4 条、空手 W-02）。
+  引用数只有生成后才知道，不能作触发；机器信号只有「挑证不可信」。
+【验收】临时实例 8789 复现题「孩子自制力差，可以选走班模式吗」：pick.mode=rule
+  reason=「规则序回退（模型失败）」→ web {trigger:pick-rule,n:4,official:4}，
+  W-01 联网检索补充 4 条｜触发=pick-rule，evidence 8 本地 + 4 联网 = 12。py_compile 通过。
+【不做】不按「正文 0 角标」事后重跑（prepare 阶段拿不到引用数）；不改挑证提示词与回退顺序。
+
+【补·2026-12-09】ADR-0073 首版上线后实测：复现题触发成功但 Tavily 只搜回「少年班神童」
+  「留守儿童心理健康」4 条泛新闻，与问题无关，正文 0 角标照旧。根因：查询无政策主题词，
+  _relevance_ok 无从判断直接放行官方域噪声。故 pick-rule 触发前加可搜锚点闸门：
+  政策主题词（websearch._POLICY_TOPICS）/ 点名院校专业（_entity_gap）/ 点名省份
+  （_provinces_in）三者皆无 → 跳过联网并记 W-01「挑证不可信，但问题没有可搜的政策字眼/
+  院校/省份，未联网」。实测同题：pick.mode=rule、web 未触发、evidence 8 段、W-01 在 trace。
+  教养/习惯类问题不再花 10 秒换噪声。注：真正根因是这类问题被路由进 learning 学科规划库，
+  取回计算训练/奥数；联网只治「不联网」，不治「路由错」。
+
+【补二·2026-12-09】ADR-0073 检索词拼学段背景（用户口径，实测有效）：裸问「固定班和走班
+  有什么区别？」联网 4 条全是学前班管理意见/少数民族预科班；拼成「高中选科，固定班和走班
+  有什么区别？」→ 新高考改革文理分科、广州 118 所高中选课走班、上海招考热线；再加走班/分层
+  词 → 走班制「走」出来的好感觉、中小学走班制十字路口。端到端 8779：题「孩子自制力差，
+  可以选走班模式吗，高中选科」→ pick 回退规则序 → pick-rule → web 4 条（浙江选课走班制等）
+  → 回答引用 12、13 两条联网证据并挂官方链接（首版 0 角标）。落地：pick-rule 分支
+  web_query="高中选科，"+search_query，加学段护栏（点名初中/小学/幼儿园时不加）。
+  仍有限：只改检索词不改路由，路由错库时本地证据仍偏题，但联网腿能兜住并给引用。
+
+[2026-12-09] ADR-0073 补三收口：pick-rule 闸门只看原问题（政策词/院校/省份），不看拼接背景；学段背景取自 plan_target 的 span（问题优先、档案兜底，高二→高中选科），初中/小学拼学段词。实测 gate-a 无锚点 web 0、gate-c 有锚点 web 4 官方（浙江选课走班制等）。遗留：pick-rule 结果 1/4 噪声，考虑逐条主题过滤。
+
+[2026-12-09] ADR-0073 补四（用户拍板）：联网只服务需要官方知识/政策的题。server.py 新增 _policy_need（政策主题词/点名院校专业/点名省份三锚点），pick-rule 复用，另加闸门 kb-none/answer-no/stale 判否不联网、交模型通识；开关 web_search.policy_only 缺省 true。实测：空调加氟(none) 不联网、内蒙古2028(stale) web 4、自制力走班题交通识。遗留：教养题本地偏题证据仍进提示词，待降为仅背景。
+
+[2026-12-09] ADR-0074 回答通用规律优先（用户 8 题批改 5/6/7）：prompt.py 统一要求 17 学校开班类首句必须写全国通用规律模板句、本地例外只作补充（弱措辞实测无效，必须给句式）；18 本校资源先看往届稳定开班与班额、再看本届人数分层；19 固定班=行政班建制、走班=学科教室固定。server.py sanitize_links 剥「政策原文」空标题。8779 实测 ⑤⑥⑦ 均达标，qc_refs 通过。
+
+
+[2026-12-09] ADR-0075 检索降级显式化 + 档案省兜底挂链：layers/rag.py 桥接异常兜底不再返回 mock_evidence，改为 [] / "rag-degraded" / {"status":"degraded"}；server.py ev_label 落到「检索服务异常（向量库不可用，本次按无资料作答）」，answer_note 在 rag-degraded 时加「不得使用示例资料、不得编造具体名词，只给通用判断与核实清单」。append_official_links(text, evidence, question, profile_province=None)：问题无省份时用档案省过滤他省链接；core/websearch.search 新增 provinces 参数，问题未点名省时用档案省限定官方域。server.py 新增 _profile_province_list(child)，问诊流/直答流挂链与两处联网调用均传档案省。回归：py_compile 通过、qc_refs 全过（新增「无省份问题+档案北京不挂河北」断言）、qc_llm_conf 11 项通过、离线桩验证降级返回空证据。
+
+
+[2026-12-09] ADR-0075 补强与回归：websearch.search 的 official_first 分两口径——问题点名省只搜该省域；档案省兜底时通用官方域必须一起搜（gov.cn/moe.gov.cn + 省域），否则「强基计划」这类全国题被限死在北京考试院，并恢复 _relevance_ok 主题词校验（日志 W-01 标注「问题点名/档案兜底」）。qc_deep_plan_check.py 的 _fake_search 替身签名补 provinces 参数（编排层多传一个位置参）。全量回归：qc_refs 全过、qc_llm_conf 11 项、qc_deep_plan_check 91 项、qc_route_check 10 项、qc_tunnel_check 21 项、qc_empty_retry 6 项、qc_type_flow_check 22 项全绿。降级端到端（rag.url 指死端口，进程内 8796）：coverage=degraded、证据 0 段、trace 记 E-04「检索服务异常（向量库不可用，本次按无资料作答）」、回答 0 引用 0 链接 0「政策原文」段。8779 实测 Q6（不点名省份、档案北京）只挂北京文件，无外省链接。
+
+[2026-12-09] ADR-0076 回答首句句式与联网实体判据收口（四题日志审查修复）：①实体缺口判据收窄——院校改后缀两段+循环剥前置语，专业名 2—6 字且剥后不得以动词/否定/指代开头、不含泛义词（Q1「考分数高就能报考目标专业」、Q4「不确定未来专业」不再触发联网）；_policy_need 实体锚点只看院校（majors=False）。②entity-gap 查询词新增纯函数 entity_gap_query：省名只取问题点名省、绝不硬编码，删掉「选考科目要求 北京」；entity-gap 从 elif 改为独立 if 并放到 province-gap 之后（省缺口优先）。③日志拆码：省级官方域 W-07、决定不联网 W-08，W-01 只留真实联网与条数。④config L1/L2/L4 加 opening 首句句式模板（intent_block 渲染在 lead 之前、pick_variant pop、开关 intent.opening_gate 缺省开；L1/L2 ≤30 字、L4 ≤40 字且分档只许资料档位词——30 字硬压实测把「少数院校要生物」写成「生物多数院校也要求」，与正文矛盾）；prompt 第 11 条要求尾章必须写 ##，G-12 抽出 tail_verdict 纯函数、`**尾章**` 单独报「未用二级标题」。⑤路由加第三对边界「出现选科→admission」+ persona（admission 加选科与升学路径，career 注明不含高中选科）。⑥config 补 on_pick_rule/policy_only 显式键；district 槽位缺失文案标注「问题未提区县（档案：…）」。验收：qc_refs 27 项全过（新增 9 条）、qc_opening_check.py 18/18（新脚本）、qc_type_flow_check 27/27、qc_route_check 10/10、qc_llm_conf 11/11、qc_deep_plan_check 全过。坑：运行中的 8779 是 WorkBuddy 的 python 起的（非项目 .venv），本轮先起独立端口 8799 做真链路验收，未动在用实例。
+
+[2026-12-09] ADR-0076 云端发布 b8057d1（push.sh，16 文件，重启+健康通过）：四题日志审查修复整批上云——首句句式模板（L1/L2≤30、L4≤40 分档只许资料档位词）、实体判据收窄+查询词去硬编码省、W-07/W-08 拆码、尾章强制二级标题、路由选科边界与 persona、on_pick_rule/policy_only 显式键。云端 config 已含全部新键（17:05 那次全量同步已把本地改动带上，校验一致：opening_gate/L4.opening_max=40/on_pick_rule/policy_only），无需再动 config；云端实测 Q4 路由回 admission、检索 12 段正常。备注：本批在 qicheng-consult（feat/deep-mode）提交，双仓 main 尚未合并。

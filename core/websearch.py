@@ -676,7 +676,7 @@ def _relevance_ok(results, query):
     return False
 
 
-def search(question, cfg, rid="-"):
+def search(question, cfg, rid="-", provinces=None):
     """Tavily 检索，返回 [{title,url,content,domain,tier,official}]；失败返回 []。
 
     只取 max_results 条、content 原样（Tavily 已做正文抽取），域名按规则表
@@ -696,22 +696,32 @@ def search(question, cfg, rid="-"):
     unofficial = _rules(w, "content_farm_domains", DEFAULT_UNOFFICIAL)
     timeout = max(1, _int(w, "timeout", 10))
     limit = max(1, _int(w, "max_results", 4))
-    provs = _provinces_in(q)
+    # ADR-0075：问题没点名省份时，用档案省份兜底限定官方域（否则北京题会
+    # 挂到湖南/河南考试院的官方文件）。档案省份由编排层用 child 归一后传入，
+    # 本模块不反向依赖 core.child。
+    named = _provinces_in(q)
+    provs = named or list(provinces or [])
     pdom = official_domains_for(provs)
     if pdom:
-        LOG.info("[%s] W-01 省级官方域 | 省=%s | 域=%s",
-                 rid, "、".join(provs), "、".join(pdom))
+        LOG.info("[%s] W-07 省级官方域 | 省=%s（%s）| 域=%s",
+                 rid, "、".join(provs), "问题点名" if named else "档案兜底",
+                 "、".join(pdom))
     t_all = time.time()
 
     results = None
     if w.get("official_first") and (official or pdom):
-        # 点名了省份：先只在该省官方域里搜（此前用通用域，edu.cn 把院校站也放进来了）
-        primary = pdom or official
+        if named:
+            # 点名了省份：先只在该省官方域里搜（此前用通用域，edu.cn 把院校站也放进来了）
+            primary = pdom or official
+        else:
+            # 档案兜底（ADR-0075）：省域只是补充，通用官方域必须一起搜，
+            # 否则「强基计划」这类全国题会被限死在北京考试院。
+            primary = list(official) + [d for d in pdom if d not in official]
         results = _fetch(q, w, rid, primary, min(timeout, 6))
         # 省域限定检索本身就是相关性保证，不再用主题词卡它。实测：上海考试院
         # 的「上海招考热线」首页标题里没有「选科」二字，被 _relevance_ok 判成
         # 不相关 → W-05 回落通用官方域 → 检回中国大学生在线、北京教育考试院。
-        if results and not pdom and not _relevance_ok(results, q):
+        if results and not named and not _relevance_ok(results, q):
             # 官方域有结果但文不对题：不能拿它当政策依据（家长点开是农业普查）。
             # 回落全网再搜一轮，官方条目仍会优先排（其 tier 更高）。
             LOG.warning("[%s] W-05 官方域结果与查询主题不相关，回落全网 | 查询=%s | 官方页标题=%s",
