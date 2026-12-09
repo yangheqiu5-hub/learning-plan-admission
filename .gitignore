@@ -69,3 +69,5 @@ lab/sessions/
 
 # 发布脚本本地状态（记录上次发布的 commit，不进版本控制）
 deploy/.last_deployed
+# 发布/同步前的本地一次性备份（含密钥，绝不进版本控制）
+config.json.bak-*
