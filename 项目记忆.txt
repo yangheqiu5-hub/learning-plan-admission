@@ -1879,3 +1879,26 @@ doc/企微问答知识库.xlsx  394 条阿留/e生涯实测问答（字数基准
   备份 config-backups/config.json.20261209-175622。验收：云端 health ok、静态资源 4 个 200、LLM 主备 0.5s、
   RAG 12 段、未登录 401、错口令 403、页面快照确认 logo/导航/口令框都在。
   本批在 qicheng-consult（feat/deep-mode），main 未合并。
+
+[2026-12-09] 合并 main + 云端去口令（用户明确要求「云上也不要口令了」）：
+  ①合并：feat/deep-mode → main 两次 merge（74a436e、3eb52f9）。**不能快进**——main 上有
+  merge commit 且多一行 3789743 发布记录，用 --no-ff 保住台账。main 检出目录
+  （「这个文件夹里面尝试复刻e生涯…」= 部署目录，端口 8777）工作区干净才动。
+  ②复核（在 main 检出目录独立跑，不复用 feat 分支结论）：py/js/push.sh 语法全过、
+  qc_profile_check 46/46、qc_next_q 12/12、qc_cite 6/6、qc_refs 全过、qc_llm_conf 11/11、
+  qc_admin_metrics 全过；静态白名单 4 个 assets 路径与磁盘文件一一对应；data/pca.json 与
+  assets/ 都已进 git。
+  ③复核发现的遗漏并修掉（用户要的「检查确认」真抓到东西）：server.py 模块 docstring、
+  两处历史注释、qclog.py 每题日志头「# 启程日志 ·」、core/adminview.py 反馈清单导出表头
+  「# 启程 · 反馈清单」，以及 qc_admin_metrics/qc_admin_search 的假日志同步。日志头只写不解析
+  （解析只看「# 问题：」行），改前缀安全。提交 33594bc。
+  ④云端去口令：config 置 app.auth_mode="open"（auth_enabled 恒真、关掉回环免登录旁路），
+  **share_pin 保留**＝一键回退（把 auth_mode 删掉/改 pin 立刻回口令模式）。
+  备份 config-backups/config.json.20261209-180424。注意 push.sh 永不覆盖云端 config，
+  所以 18:12 那次发布没有把 open 冲掉（已核对 auth_mode 仍 open）。
+  ⑤云端验收：空口令/乱填口令登录均 200、未登录 profile 401、登录页 pin 框 display:none、
+  提示文案已切「输入手机号和姓名即可登录」、品牌/logo/主题红正常、真实提问全链路
+  （POLICY/admission/11 段证据/1397 字）。验收账号（13700001234/5、13600007777）已清，
+  账号数回到 7（原有真实用户），令牌同步清理。
+  ⚠️ 安全提醒（已告知用户）：云端 host=0.0.0.0 + 无口令 = 任何知道地址的人输入任意手机号即可
+  读写该账号档案。share_pin 在，回退只需把 config 的 auth_mode 去掉并重启。
