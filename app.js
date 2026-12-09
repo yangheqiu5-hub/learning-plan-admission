@@ -647,22 +647,22 @@ async function renderCareer(cluster) {
   const cards = d.cards || [];
   const chips = (d.clusters || []).map(c =>
     '<button data-cl="' + esc(c.id) + '" style="margin:0 6px 6px 0;padding:6px 12px;border:1px solid #ddd;'
-    + 'border-radius:14px;background:' + (c.id === d.cluster ? '#eef3ff' : '#fff') + ';cursor:pointer;font-size:13px">'
+    + 'border-radius:14px;background:' + (c.id === d.cluster ? '#eef3ff' : '#fff') + ';cursor:pointer;font-size:14px">'
     + esc(c.name) + '</button>').join('');
   const grid = cards.map(c =>
     '<div style="border:1px solid #eee;border-radius:10px;padding:12px">'
     + '<div style="font-weight:600">' + esc(c.name)
-    + (c.mark ? ' <span style="font-size:11px;color:#0a7;font-weight:400">' + esc(c.mark) + '</span>' : '') + '</div>'
-    + '<div style="font-size:12px;color:#999;margin:2px 0 6px">' + esc(c.code || '') + (c.zhong_name ? ' · ' + esc(c.zhong_name) : '') + '</div>'
-    + '<div style="font-size:13px;line-height:1.6">' + esc(c.one_line || '') + '</div>'
-    + ((c.majors && c.majors.length) ? '<div style="font-size:12px;margin-top:6px;color:#555">对口专业类：'
+    + (c.mark ? ' <span style="font-size:12px;color:#0a7;font-weight:400">' + esc(c.mark) + '</span>' : '') + '</div>'
+    + '<div style="font-size:13px;color:#999;margin:2px 0 6px">' + esc(c.code || '') + (c.zhong_name ? ' · ' + esc(c.zhong_name) : '') + '</div>'
+    + '<div style="font-size:14px;line-height:1.6">' + esc(c.one_line || '') + '</div>'
+    + ((c.majors && c.majors.length) ? '<div style="font-size:13px;margin-top:6px;color:#555">对口专业类：'
         + esc(c.majors.join('、')) + (c.selection ? '（' + esc(c.selection) + '）' : '') + '</div>' : '')
     + '<button data-ask="' + esc(c.name) + '" style="margin-top:9px;padding:4px 10px;border:1px solid #ddd;'
-    + 'border-radius:12px;background:#fff;cursor:pointer;font-size:12px">问这个职业</button>'
+    + 'border-radius:12px;background:#fff;cursor:pointer;font-size:13px">问这个职业</button>'
     + '</div>').join('');
   box.innerHTML = '<div style="padding:20px 24px;max-width:1000px;margin:0 auto">'
     + '<h3 style="margin:0 0 4px">职业探索</h3>'
-    + '<div style="font-size:12px;color:#888;margin-bottom:12px">数据来自《中华人民共和国职业分类大典（2022 年版）》共 1636 个职业；这里按方向聚成 12 组，只列面向升学的主推与常见职业。</div>'
+    + '<div style="font-size:13px;color:#888;margin-bottom:12px">数据来自《中华人民共和国职业分类大典（2022 年版）》共 1636 个职业；这里按方向聚成 12 组，只列面向升学的主推与常见职业。</div>'
     + '<div style="margin-bottom:14px">' + chips + '</div>'
     + '<div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(300px,1fr));gap:10px">' + grid + '</div></div>';
   box.querySelectorAll('[data-cl]').forEach(b => b.onclick = () => renderCareer(b.dataset.cl));
@@ -1877,7 +1877,7 @@ function renderProfile() {
 
   const demo = c.demo
     ? '<div class="pf-card" style="background:#fdf3e2;box-shadow:none;padding:11px 14px 12px">'
-      + '<span style="font-size:12px;color:#6f4708;line-height:1.65">当前是示例档案，改成真实信息回答会更贴合，'
+      + '<span style="font-size:13px;color:#6f4708;line-height:1.65">当前是示例档案，改成真实信息回答会更贴合，'
       + '尤其是「区 / 县」——政策按区县执行。</span></div>'
     : '';
 
@@ -2341,7 +2341,7 @@ function refList(evidence) {
   return '<h2>参考资料</h2>' + items.map(it => {
     const tip = it.title && it.title !== it.docNo ? ' title="' + esc(it.title) + '"' : '';
     const label = it.docNo || it.title || '查看原文';
-    return '<p style="font-size:12.5px;color:#5e6e7e">[' + it.no + '] <a class="lnk" href="' + esc(it.url) + '" target="_blank" rel="noopener"' + tip + '>' + esc(label) + '</a>'
+    return '<p style="font-size:13.5px;color:#5e6e7e">[' + it.no + '] <a class="lnk" href="' + esc(it.url) + '" target="_blank" rel="noopener"' + tip + '>' + esc(label) + '</a>'
       + (it.org ? '\u3000机关：' + esc(it.org) : '') + (it.date ? '\u3000发布：' + esc(it.date) : '') + '</p>';
   }).join('');
 }
@@ -2357,7 +2357,7 @@ function openReader(rep) {
   // 只展示有官方公开链接的依据，内部无链接资料不进清单、不暗示有来源（详见 refList）；日志里完整保留 rep.evidence。
   const ev = refList(rep.evidence);
   const gate = rep.gate && rep.gate.status === 'blocked'
-    ? '<p style="background:#fbeceb;color:#8a2b26;padding:8px 10px;border-radius:8px;font-size:12.5px">时效提示：目标年份 ' + rep.gate.target + ' 年，检索资料最新至 ' + (rep.gate.newest || '—') + ' 年，本报告未包含该年度政策。</p>' : '';
+    ? '<p style="background:#fbeceb;color:#8a2b26;padding:8px 10px;border-radius:8px;font-size:13.5px">时效提示：目标年份 ' + rep.gate.target + ' 年，检索资料最新至 ' + (rep.gate.newest || '—') + ' 年，本报告未包含该年度政策。</p>' : '';
 
   $('#readerBody').innerHTML = '<div class="wm">' + esc(rep.watermark || '') + '</div>'
     + '<div class="doc"><h1>' + esc(rep.title) + '</h1>'
@@ -2380,7 +2380,7 @@ function openConsultReader(rep) {
     if (u) refs[e.id] = u;
   });
   const gate = rep.gate && rep.gate.status === 'blocked'
-    ? '<p style="background:#fbeceb;color:#8a2b26;padding:8px 10px;border-radius:8px;font-size:12.5px">时效提示：目标年份 ' + rep.gate.target + ' 年，检索资料最新至 ' + (rep.gate.newest || '—') + ' 年，本报告未包含该年度政策。</p>' : '';
+    ? '<p style="background:#fbeceb;color:#8a2b26;padding:8px 10px;border-radius:8px;font-size:13.5px">时效提示：目标年份 ' + rep.gate.target + ' 年，检索资料最新至 ' + (rep.gate.newest || '—') + ' 年，本报告未包含该年度政策。</p>' : '';
   // 正文角标 [n] 仍逐条指回原文件（refs 映射不变）；末尾清单按文件合并，见 refList。
   const ev = refList(rep.evidence);
   $('#readerBody').innerHTML = '<div class="wm">' + esc(rep.watermark || '') + '</div>'
