@@ -87,6 +87,9 @@ def start(port, host, proxy_header):
     app = cfg.get("app") or {}
     app["host"] = host
     app["share_pin"] = PIN
+    # 现场 config 可能是 auth_mode=off（2026-12-10 本机运行免登录）；off 下账号闸门整体
+    # 关闭，「无令牌 401」等断言会失义。本脚本验的是 pin 口径的来源判定，钉死 pin。
+    app["auth_mode"] = "pin"
     app["trusted_proxy_header"] = proxy_header
     app["port"] = port
     cfg["app"] = app

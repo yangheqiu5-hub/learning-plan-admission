@@ -77,10 +77,15 @@ class Check:
 
 
 def set_pin(pin):
-    """改 config.app.share_pin（python json.dump 惯例，禁 PowerShell）。返回原字节。"""
+    """改 config.app.share_pin（python json.dump 惯例，禁 PowerShell）。返回原字节。
+
+    同时把 auth_mode 钉回 pin：现场 config 可能被设成 off（2026-12-10 本机运行免登录），
+    而 off 下 auth_enabled 永远 False，本脚本的「开启态」断言会整体失义。
+    """
     raw = open(CONFIG, "rb").read()
     cfg = json.loads(raw.decode("utf-8"))
     cfg.setdefault("app", {})["share_pin"] = pin
+    cfg["app"]["auth_mode"] = "pin"
     with open(CONFIG, "w", encoding="utf-8") as f:
         json.dump(cfg, f, ensure_ascii=False, indent=2)
     return raw

@@ -41,27 +41,33 @@ def auth_pin(cfg):
 
 
 def auth_mode(cfg):
-    """登录方式：`pin`（要口令，旧口径）/ `open`（只要手机号+姓名，2026-12-09 需求 7）。
+    """登录方式：`pin`（要口令，旧口径）/ `open`（只要手机号+姓名）/ `off`（不要登录）。
 
-    open 只在明确写 `app.auth_mode="open"` 时生效，且**必须同时没有 share_pin 以外的
-    额外约束**——不写就是 pin，老配置行为一字不变（云端继续保持口令）。
-    安全边界：open 模式等价于「谁都能凭手机号读写该账号档案」，只能用于
-    本机/内网试用；公网部署务必保持 pin。这里不替使用者做判断，但会在
-    server 启动横幅里打一行警告。
+    · pin ：不写就是它，老配置行为一字不变（云端继续保持口令）。
+    · open：2026-12-09 需求 7，手机号+姓名即身份，不校验口令。等价于「谁都能
+      凭手机号读写该账号档案」，只能用于本机/内网试用；server 启动横幅会警告。
+    · off ：完全关闭账号系统（2026-12-10 本机运行不要登录）——health.auth=false、
+      不弹登录页、档案回落到共享 data/profile.json 的单人口径，与「从没配过
+      share_pin」的原始本地模式完全一致。多人归因场景（内网分享/公网）不能开。
     """
     mode = str(((cfg or {}).get("app") or {}).get("auth_mode") or "").strip().lower()
-    return "open" if mode == "open" else "pin"
+    if mode in ("open", "off"):
+        return mode
+    return "pin"
 
 
 def auth_enabled(cfg):
     """账号系统是否启用。
 
     旧口径：配了口令才启用（空 = 本地单人模式，行为一字不变）。
-    新口径（2026-12-09 需求 7）：auth_mode=open 时即使没有 share_pin 也启用账号系统——
-    这时「手机号+姓名」就是身份，档案要跟账号走，所以必须有账号体系，
-    只是不再校验口令。
+    open（2026-12-09 需求 7）：即使没有 share_pin 也启用——「手机号+姓名」就是
+    身份，档案要跟账号走，只是不再校验口令。
+    off（2026-12-10）：任何情况下都不启用，本机单人模式，不弹登录。
     """
-    if auth_mode(cfg) == "open":
+    mode = auth_mode(cfg)
+    if mode == "off":
+        return False
+    if mode == "open":
         return True
     return bool(auth_pin(cfg))
 
@@ -84,10 +90,13 @@ def login(phone, name, pin, cfg):
     口令是否校验由 app.auth_mode 决定（ADR 前的旧行为 = pin）：
       · pin  ：必须与 app.share_pin 一致，连续错递增延迟（P2-7 节流）
       · open ：不校验口令（2026-12-09 需求 7），只要手机号+姓名
+      · off  ：账号系统已关闭（2026-12-10），直接拒绝，令牌不再签发
     返回 (ok, payload)；失败时 payload 带 error 与 code（400 格式错 / 403 口令错），
     成功时带 ok/token/phone/name。
     """
     global _PIN_FAILS
+    if auth_mode(cfg) == "off":
+        return False, {"error": "本地模式无需登录", "code": 400}
     phone = str(phone or "").strip()
     name = str(name or "").strip()
     if not _PHONE_RE.match(phone):

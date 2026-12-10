@@ -440,20 +440,33 @@ def entity_gap_query(search_query, miss):
     return "%s 选考科目要求" % ents
 
 
-def _policy_need(question, evidence):
+def _policy_need(question, evidence, cfg=None):
     """本题是不是「需要官方知识/政策」的题（2026-12-09 用户口径）。
 
     教养/习惯类问题（自制力差、叛逆、要不要报班）在官方域里根本没有答案，
     联网只会搜回「少年班神童」这类泛新闻；用户口径是这类交模型通识回答，
-    只有需要官方知识/政策时才联网。判据只有三个锚点，任一命中即算：
-      ①政策主题词（选科/高考/志愿/录取… → websearch._POLICY_TOPICS）
+    只有需要官方知识/政策时才联网。判据三个锚点，任一命中即算：
+      ①政策主题词，分两档（2026-12-10 收口，定律二）：
+        强词（赋分/录取/志愿… → websearch._POLICY_TOPIC_STRONG）单命中即算；
+        话题词（选科/高考/报考 → _POLICY_TOPIC_SOFT）需与政策对象词
+        （政策/规定/要求/时间/能报… → _POLICY_OBJECT_WORDS）共现才算——
+        「选科时特别纠结怎么办」「选科优先看成绩还是兴趣」问的是方法/心理，
+        不因带「选科」二字就被当政策题。回退开关 web_search.policy_topic_gate
+        （缺省 true；false = 恢复 ADR-0073 旧口径：全词单命中）。
       ②点名院校且证据里没有（_entity_gap 只看院校：专业名判据会被「报考目标专业」
         这类泛词污染，2026-12-09 ADR-0076）
       ③点名省份（websearch._provinces_in）
     只看问题本身，不看任何后拼的背景词——背景是自己塞的，不能自己给自己放行。
     """
     q = str(question or "")
-    if any(t in q for t in getattr(websearch, "_POLICY_TOPICS", ())):
+    gate = bool((((cfg or {}).get("web_search") or {}).get("policy_topic_gate", True)))
+    if gate:
+        if any(t in q for t in getattr(websearch, "_POLICY_TOPIC_STRONG", ())):
+            return True
+        if (any(t in q for t in getattr(websearch, "_POLICY_TOPIC_SOFT", ()))
+                and any(o in q for o in getattr(websearch, "_POLICY_OBJECT_WORDS", ()))):
+            return True
+    elif any(t in q for t in getattr(websearch, "_POLICY_TOPICS", ())):
         return True
     if _entity_gap(q, evidence, majors=False):
         return True
@@ -727,6 +740,8 @@ class Handler(BaseHTTPRequestHandler):
                 # open 模式（需求 7）取消回环免登录——账号=身份，本机也要登录，故 local 恒 false。
                 "auth": accounts.auth_enabled(cfg),
                 "auth_mode": accounts.auth_mode(cfg),
+                # open 模式账号=身份，回环旁路会让本机永远见不到登录页，故关掉；
+                # pin / off 仍按回环判定（off 时 auth=false，前端本就不弹登录）。
                 "local": False if accounts.auth_mode(cfg) == "open" else self._local_admin(cfg),
                 "mode": "real" if (llm_ready(cfg) or cfg["rag"].get("enabled")) else "mock",
             })
@@ -1417,6 +1432,9 @@ class Handler(BaseHTTPRequestHandler):
                         and str(fp.get("reason") or "").startswith("挑选 0 份"))
             pk = coverage.get("pick") or {}
             ans_no = (pk.get("mode") == "model" and pk.get("answerable") == "no")
+            # W-08 标记：挑证不可信/没料 + 非政策题 → 证据降为仅背景（ADR-0073
+            # 遗留收口，2026-12-10）；answer_note 拼装段消费
+            ev_bg_note = False
             # ③.5 挑证不可信（2026-12-09）：挑证模型失败/未配置 → 回退规则序，
             # 此时没有 answerable，无法判断「本地够不够」。规则序只能保证话题沾边，
             # 常是「资料全在但正文一句都没引用」。用户口径：这种要开放联网检索。
@@ -1435,11 +1453,16 @@ class Handler(BaseHTTPRequestHandler):
                 # 挑证不可信要不要补网，按「本题需不需要官方知识」判（_policy_need：
                 # 政策字眼/院校/省份）。教养类补上也只会搜回「少年班神童」这类泛新闻，
                 # 交模型通识更诚实。闸门只看原问题，不看下面拼的背景。
-                if not _policy_need(search_query, evidence):
+                if not _policy_need(search_query, evidence, cfg):
                     trace.append({"code": "W-08",
                                   "text": "挑证不可信，但本题不需要官方知识/政策，交模型通识（未联网）"})
                     LOG.info("[%s] W-08 挑证不可信但不联网 | 非政策题 | 问题=%s",
                              rid, str(search_query or "")[:40])
+                    # ADR-0073 遗留收口（2026-12-10）：仅不联网不够——本地偏题证据
+                    # 照进提示词的话，模型还是拿政策文件答教养题（2.4 四题实测：
+                    # 「纠结怎么办」答成「先锁专业门槛」）。标记后 answer_note 追加
+                    # 「证据降为仅背景」，走真通识。
+                    ev_bg_note = True
                 else:
                     # 带学段背景去搜（2026-12-09 用户口径）：问题常是半截话
                     # （「固定班和走班有什么区别」），裸搜落进学前班/民族预科班；
@@ -1510,12 +1533,13 @@ class Handler(BaseHTTPRequestHandler):
             # 天然是政策/官方知识，不在此列。开关 web_search.policy_only 可关回去。
             if (web_trig in ("kb-none", "answer-no", "stale")
                     and (cfg.get("web_search") or {}).get("policy_only", True)
-                    and not _policy_need(search_query, evidence)):
+                    and not _policy_need(search_query, evidence, cfg)):
                 trace.append({"code": "W-08",
                               "text": "本题不需要官方知识/政策，交模型通识（未联网）"})
                 LOG.info("[%s] W-08 非政策题不联网 | 触发=%s | 问题=%s",
                          rid, web_trig, str(search_query or "")[:40])
                 web_trig = ""
+                ev_bg_note = True   # 同上：证据降为仅背景，交真通识（ADR-0073 遗留收口）
             # ADR-0075：档案省份归一，供联网官方域限定与挂链兜底使用。
             _pprov = _profile_province_list(child)
             if web_trig and websearch.enabled(cfg):
@@ -2116,6 +2140,16 @@ class Handler(BaseHTTPRequestHandler):
                          "篇目、数字、书目只能来自资料，资料没有的不编。" % (_gt, _gt))
                 answer_note = (answer_note + "；" + _task) if answer_note else _task
 
+            # W-08 收口（ADR-0073 遗留，2026-12-10）：非政策题交模型通识时，
+            # 本地证据只许当背景看——防「拿选科政策文件答教养题」把视角带偏
+            # （2.4 实测：「纠结怎么办」答成「先锁专业门槛」）。走 answer_note
+            # 通道（前端已回传），生成侧直接读到，不新增请求体字段。
+            if ev_bg_note:
+                _bgseg = ("本题是教养/方法类问题，不需要官方知识或政策：【参考资料】只作背景理解，"
+                          "正文一律不得出现引用编号与网址，资料里的数字、比例、名单不得照搬；"
+                          "用你自己的通识给方法、判断标准与自查清单，第一句直接给结论，"
+                          "不要提资料库、检索、覆盖范围")
+                answer_note = (answer_note + "；" + _bgseg) if answer_note else _bgseg
 
             answer_mode = None
             if restricted and not force_answer:
@@ -2820,6 +2854,8 @@ def main():
         if host not in ("127.0.0.1", "::1", "localhost"):
             print("  ⚠️  注意：host=%s 对外可访问 + 无口令 = 任何人可读写任一手机号的档案！" % host)
             print("        仅限本机试用；对外部署请把 app.auth_mode 改回 pin 并设置 share_pin")
+    elif accounts.auth_mode(cfg) == "off":
+        print("  登录：已关闭（本机单人模式，档案落 data/profile.json）")
     print("  模型：%s" % ("已接入 " + cfg["llm"]["model"] if llm_ready(cfg) else "未配置 → 模拟模式"))
     st = bridge_status(cfg)
     print("  RAG ：%s" % (("桥接" + st + " " + cfg["rag"]["url"]) if st else "未配置 → 模拟检索"))

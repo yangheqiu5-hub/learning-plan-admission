@@ -1042,9 +1042,11 @@ def intent_postcheck(rid, intent, text, mode=None):
         if tv["nq"] >= 0 and tv["nq"] != 3:
             LOG.warning("[%s] G-12 推荐问题条数不符：%d（应 3，前端只渲染前 3 个）",
                         rid, tv["nq"])
-        # ADR-0076：首句口径留痕（模板启用时才判 30 字线；不阻断、不重试）
+        # ADR-0076：首句口径留痕（模板启用时才判 30 字线；不阻断、不重试）。
+        # 只判配了 opening 模板的类型（L1/L2/L4）——L3/L5 本批不加模板（ADR-0076），
+        # 首句自由发挥，拿 30 字线卡它们是告警噪声（2026-12-10 L5 四题实测误报）。
         opening_issues = []
-        if opening_enabled():
+        if opening_enabled() and intent.get("opening"):
             try:
                 _omax = int(intent.get("opening_max") or 30)
             except Exception:

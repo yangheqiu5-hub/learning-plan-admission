@@ -78,6 +78,9 @@ def main():
     _app = cfg.setdefault("app", {})
     _app["host"] = "127.0.0.1"
     _app["share_pin"] = ""
+    # 登录方式（2026-12-09 open / 2026-12-10 off）：模板回落 pin——只有显式写
+    # open/off 才改变行为，clone 下来不配 share_pin 就是原始单人本地模式。
+    _app["auth_mode"] = "pin"
     # 隧道部署属本机差异（ADR-0038）：模板一律留空，配置了才启用代理头信任
     _app["trusted_proxy_header"] = ""
     # 启动后是否自动打开页面（2026-12-03）：模板保留 true，脚本/自动化里设 false 就不弹

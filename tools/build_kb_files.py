@@ -52,7 +52,14 @@ FIELDS = ("file", "rel", "cat", "doc", "title", "path", "scope", "keys",
 _CATEGORY_PREFIXES = (("大典-", "D"), ("集成电路-", "I"))
 _CATEGORY_C_RE = re.compile(r"^\d\d-\d\d\d_")
 _SEG_CATEGORY = {"选科": "C", "规划": "P", "职业": "D"}
-_HEADER_KEYS = {"路径": "path", "适用范围": "scope", "可信度": "cred", "来源": "src"}
+_HEADER_KEYS = {"路径": "path", "适用范围": "scope", "可信度": "cred", "来源": "src",
+               "检索词": "terms"}
+# 「> 检索词：」是问题侧触发词（2026-12-10，ADR-0073 收口配套）：keys 只从标题切，
+# 决策工具类文件（误区速查/自评表/自查清单）的标题对不上「怎么办/纠结/先看哪个」
+# 这类问法——规则短名单第一段就把它们筛掉，第二段 LLM 再聪明也无米下锅
+# （2.4 实测：「选科时特别纠结怎么办」短名单 20 份全是政策文件）。
+# 检索词是人工判断（定律三：领域知识进表不进代码），只加在对症文件头部；
+# 一行多个词用半角 | 分隔（全角 ｜ 是头部标注的分隔符，语义不同）。
 _KEY_SPLIT = re.compile(r"[_（）()、，,：:\s]+")
 _YEAR_RE = re.compile(r"20\d{2}")
 _DOC_RE = re.compile(r"^(\d\d)")
@@ -79,12 +86,13 @@ def category_of(file_name, rel):
 
 
 def parse_header(text):
-    """读前 80 行，抽 > 路径/适用范围/可信度/来源 四类标注。
+    """读前 80 行，抽 > 路径/适用范围/可信度/来源/检索词 标注。
 
     同一行里可用 ｜ 续接多个标注（「> 路径：… ｜ 适用范围：北京」）；键名后
     允许括号说明（「来源（逐条核实）：…」）。缺什么写空串，不猜。
+    检索词一行多个词用半角 | 分隔（全角 ｜ 是标注间的分隔符，不能复用）。
     """
-    out = {"path": "", "scope": "", "cred": "", "src": ""}
+    out = {"path": "", "scope": "", "cred": "", "src": "", "terms": ""}
     for line in str(text or "").splitlines()[:80]:
         if not line.startswith(">"):
             continue
@@ -222,7 +230,7 @@ def build_rows(ruku):
             "title": title,
             "path": hdr["path"],
             "scope": hdr["scope"],
-            "keys": make_keys(title),
+            "keys": "|".join(x for x in (make_keys(title), hdr["terms"]) if x),
             "heads": make_heads(text),
             "body_keys": "",
             "core": name in cores,
