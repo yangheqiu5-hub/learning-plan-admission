@@ -1543,6 +1543,20 @@ async function runTurn(m, question, extra, keepText, skipForm, touched, retry) {
     persistSession();
     return;
   }
+  // 业务范围外（2026-12-11）：模型判定与学业/选科/升学无关。
+  // 与安全闸门同一套渲染口径——短回答、无依据链、不给报告入口。
+  if (prep.out_of_scope && prep.scoped_reply) {
+    m.text = prep.scoped_reply;
+    m.done = true; m.streaming = false; m.thinking = false;
+    m.safety = 'out_of_scope';
+    m.evidence = []; m.pool = []; m.coverage = {};
+    patchAi(m);
+    S.streaming = false;
+    if (curCtrl === ctrl) curCtrl = null;
+    setBusy(false);
+    persistSession();
+    return;
+  }
   // 年级口径冲突（ADR-0046）：以前直答/会话流会弹一张选项表单，而 DEEP 是顾问在对话里口头问，
   // 同一个问题两副面孔。2026-12-03 统一成对话里问：表单侧不再列它，这里先把问题挂成一条气泡，
   // 正常答案紧接着照出；家长下一句怎么说，由后端裁决识别。

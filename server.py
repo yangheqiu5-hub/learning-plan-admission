@@ -42,7 +42,7 @@ from core.store import active_child, read_json, write_json
 from layers.compose.mock import mock_answer
 from layers.compose.prompt import build_messages
 from layers.compose.report import build_report_consult, build_report_direct, plan_report, report_cfg
-from layers.dispatch import route_agent
+from layers.dispatch import route_agent, route_agent_ex
 from layers.intake import consult
 from layers.intake.conditions import checklist_from_model, condition_mode
 from layers.intake.intent import (ask_next, detect_intent, intent_postcheck,
@@ -1223,10 +1223,34 @@ class Handler(BaseHTTPRequestHandler):
                 # 实测被模型判成 general（成长罗盘规划助手），kb_scope 跟着落到 general
                 # 的 12 份语料——检索范围从一开始就错了。还原成「河南采用哪一种
                 # 选科模式」后才会落到 admission（升学政策官）。
-                agent, how, why = route_agent(
+                agent, how, why, _scope = route_agent_ex(
                     search_query, cfg,
                     prev_agent=((data.get("prev_agent") or "").strip() or None),
                     ask_round=ask_round)
+                # ── 业务范围判断（2026-12-11）──────────────────────────────
+                # 跑题处理不是成本问题，是内容边界问题：「没有护照如何过境」这类
+                # 问句原来会走完整链路并输出 940 字出入境流程，出现在学业规划产品里很怪。
+                # 判断复用上面这次路由模型调用（多问一个 in_scope 字段，不多调一次模型），
+                # 只有模型显式给 false 才生效；缺字段/格式怪一律当在范围内（fail-open）。
+                # 因为 general 桶里同时装着正常教养问题（压力/早恋/住校，N 层 5 条落这里），
+                # 绝不能按「落兜底即跑题」判——那样会误伤一半正题。
+                if (ask_round == 0 and not dp_on and not _scope
+                        and bool((cfg.get("routing") or {}).get("scope_gate", True))):
+                    LOG.warning("[%s] R-02 业务范围外 | 路由=%s | %s",
+                                rid, agent["name"], qclog.brief(question, 30))
+                    return self._json({
+                        "agent": agent,
+                        "trace": [{"code": "R-02", "text": "业务范围外（模型判定）：%s" % why}],
+                        "out_of_scope": True,
+                        "scoped_reply": (
+                            "这个问题不在我能帮的范围内——我做的是孩子的学科学习、选科和升学规划。"
+                            "如果是学习安排、选科方向或者升学路径上的事，直接说，我接着帮您看。"
+                        ),
+                        "form": None, "post_form": None,
+                        "answer_mode": "scope", "gate": {"status": "skip"},
+                        "kind": "GENERAL", "coverage": {"status": "none"},
+                        "evidence": [], "evidence_pool": [], "intent": None, "flow": "direct",
+                    })
             trace = [{"code": "R-01", "text": "路由「%s」→ %s（%s）" % (agent["name"], how, why)}]
             LOG.info("[%s] R-01 路由 → %s | 方式=%s | %s | %.2fs", rid, agent["name"], how, why, time.time() - t)
 

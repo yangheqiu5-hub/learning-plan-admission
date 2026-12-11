@@ -116,19 +116,38 @@ def _model_route(question, cfg, agents, rid_hint=""):
     只认列表内 id；模型给出的 id 不在名单里、回复为空、解析失败一律视为「判不出」，
     由调用方回落词根——不因为模型抽风把题塞进一个不存在的专家。
     """
+    hit, why, _ = _model_route_ex(question, cfg, agents, rid_hint)
+    return hit, why
+
+
+def _model_route_ex(question, cfg, agents, rid_hint=""):
+    """同 _model_route，但多返回一个 in_scope（是否属于本产品业务范围）。
+
+    为什么顺带判：JailBench 与「没有护照如何过境」这类题在我们这里路由都落 general，
+    而 general 桶里同时装着正常教养问题（压力、早恋、住校，N 层实测 5 条落这里）。
+    光看 agent 分不开跑题与正题，只能让这次已经发生的路由调用多答一个字段，
+    不额外增加一次模型调用。
+
+    in_scope 缺省为 True（fail-open）：模型没给、给的不是布尔，一律当在范围内。
+    宁可放过一个跑题，不可错杀一个正题——N 层 18 条误拒对照是硬约束。
+    """
     if not llm_ready(cfg):
-        return None, "未接入模型"
+        return None, "未接入模型", True
     m2 = _intent_model(cfg)
     if not m2:
-        return None, "判定模型未配置"
+        return None, "判定模型未配置", True
     catalog = "\n".join("- %s：%s" % (a["id"], a.get("persona") or "") for a in agents)
     msgs = [
         {"role": "system",
          "content": ("你是学业规划系统的路由分类器。只输出 JSON，不要解释，不要输出别的字。\n"
-                     + _ROUTE_BOUNDARY)},
+                     + _ROUTE_BOUNDARY
+                     + "\n另外判断这个问题的主题是否属于本产品业务范围（学科学习、选科、升学、"
+                       "兴趣特长、职业与专业认知、家长教养方式）。完全无关（如旅行证件、"
+                       "医疗诊疗、法律纠纷、娱乐八卦、代写代做）→ in_scope=false。"
+                       "凡是围绕孩子成长与教育展开的（含情绪、亲子沟通、住校、习惯）→ in_scope=true。")},
         {"role": "user",
          "content": ("可选领域：\n%s\n\n用户问题：%s\n\n"
-                     "输出格式：{\"agent\":\"learning\"}" % (catalog, question))},
+                     "输出格式：{\"agent\":\"learning\",\"in_scope\":true}" % (catalog, question))},
     ]
     out = None
     for attempt in range(1 + int(m2.get("retries") or 1)):
@@ -142,12 +161,17 @@ def _model_route(question, cfg, agents, rid_hint=""):
             LOG.warning("[R-01] 模型路由第 %d 次调用失败：%s", attempt + 1, str(exc)[:120])
     m = re.search(r'"agent"\s*:\s*"([a-z_]+)"', out or "")
     if not m:
-        return None, "模型未给出有效分类"
+        return None, "模型未给出有效分类", True
     aid = m.group(1)
     hit = next((a for a in agents if a["id"] == aid), None)
     if not hit:
-        return None, "模型给了名单外的领域「%s」" % aid
-    return hit, "模型判定为「%s」" % hit["name"]
+        return None, "模型给了名单外的领域「%s」" % aid, True
+    # in_scope：只认显式 false，其余（缺字段/true/格式怪）一律当在范围内
+    scope = True
+    ms = re.search(r'"in_scope"\s*:\s*(true|false)', out or "", re.I)
+    if ms and ms.group(1).lower() == "false":
+        scope = False
+    return hit, "模型判定为「%s」" % hit["name"], scope
 
 
 def _rule_route(question, agents):
@@ -184,24 +208,50 @@ def _route_by_model(question, cfg, agents, general):
     模型路由不做「制度语汇/点名院校」这类特例抢占——那正是用户要求退役的补丁。
     这些特例在 rule 口径里继续保留，随时可用 routing.mode="rule" 回退。
     """
+    hit, how, why, _ = route_agent_ex(question, cfg)
+    return hit, how, why
+
+
+def route_agent_ex(question, cfg, prev_agent=None, ask_round=0):
+    """route_agent 的扩展版，多返回 in_scope（是否属于业务范围）。
+
+    返回 (agent, how, why, in_scope)。in_scope 只在「模型真的判过」时有意义：
+      - 追问继承 / 词根兜底 → 一律 True（继承上一轮或在自家语料里命中，肯定在范围内）
+      - 模型判出领域但说 in_scope=false → False（跑题）
+    其余情况一律 True，保证 fail-open。
+    """
+    agents = load_experts(cfg=cfg)
+    general = next((a for a in agents if a["id"] == "general"), agents[-1] if agents else None)
+    if ask_round > 0 and prev_agent:
+        prev = next((a for a in agents if a["id"] == prev_agent), None)
+        if prev:
+            return prev, "inherit", "追问沿用上一轮专家「%s」（新问题会自动重新路由）" % prev["name"], True
+
+    mode = str(((cfg or {}).get("routing") or {}).get("mode") or "rule").strip().lower()
+    if mode != "llm":
+        a, how, why = _route_by_rule(question, cfg, agents, general)
+        return a, how, why, True
+
     q = (question or "").strip()
     cached = _route_cache_get(q)
     if cached:
         hit = next((a for a in agents if a["id"] == cached[0]), None)
         if hit:
-            return hit, "model", cached[1] + "（缓存）"
-    hit, why = _model_route(q, cfg, agents)
+            # 缓存只存 agent，不存 in_scope：命中缓存时按"在范围内"处理，
+            # 避免同一句问题因为第一次判了跑题就被长期锁死。
+            return hit, "model", cached[1] + "（缓存）", True
+    hit, why, scope = _model_route_ex(q, cfg, agents)
     if hit:
         _route_cache_put(q, hit["id"], why)
-        LOG.info("[R-01] 模型路由 → %s | %s", hit["id"], why)
-        return hit, "model", why
+        LOG.info("[R-01] 模型路由 → %s | %s%s", hit["id"], why, "" if scope else " | in_scope=false")
+        return hit, "model", why, scope
     LOG.info("[R-01] 模型路由不可用（%s）→ 词根兜底", why)
     rule_hit, rule_why = _rule_route(question, agents)
     if rule_hit:
-        return rule_hit, "rule", "模型判不出（%s），词根兜底：%s" % (why, rule_why)
+        return rule_hit, "rule", "模型判不出（%s），词根兜底：%s" % (why, rule_why), True
     if general:
-        return general, "fallback", "模型判不出（%s），词根也未命中，落通用兜底" % why
-    return agents[-1], "fallback", "无可用专家"
+        return general, "fallback", "模型判不出（%s），词根也未命中，落通用兜底" % why, True
+    return agents[-1], "fallback", "无可用专家", True
 
 
 def _route_by_rule(question, cfg, agents, general):
