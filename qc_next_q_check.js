@@ -46,7 +46,7 @@ const sandbox = {
 sandbox.window.document = sandbox.document;
 sandbox.globalThis = sandbox;
 
-const EXPOSE = '\n;globalThis.__t = { md2html, nextQChips };\n';
+const EXPOSE = '\n;globalThis.__t = { md2html, nextQChips, splitFootNote };\n';
 vm.createContext(sandbox);
 process.on('unhandledRejection', () => {});
 vm.runInContext(src + EXPOSE, sandbox, { filename: 'app.js' });
@@ -107,6 +107,21 @@ function split(html) {
 {
   const html = T.md2html('## 别的章\n\n正文。', []);
   ok('无该章时原样返回', T.nextQChips(html) === html);
+}
+
+/* 7. 政策原文区块不得被当成免责脚注（2026-12-11 语料 2.8 实测：
+   只有 1 条链接时整块 <180 字，被脚注逻辑吞掉 → esc() 纯文本上屏，
+   **…** 和 markdown 链接原样露出、不可点） */
+{
+  const tail = '---\n\n**政策原文（可点开核对）**\n'
+    + '- [选考科目 - 广西师范大学本科招生网](https://bkzs.gxnu.edu.cn/pg/jh/xkkm.php?KL=2)\n\n'
+    + '> **说明**：本次答案由 AI 检索资料生成，涉及相关政策的判断请以当年官方公布为准。';
+  const r = T.splitFootNote('## 给您的提醒\n\n正文。\n\n' + tail);
+  ok('政策原文区块不被当脚注', r.foot === '' && r.body.indexOf('政策原文') >= 0,
+     JSON.stringify(r));
+  const r2 = T.splitFootNote('正文。\n\n---\n\n仅供参考，具体以当年官方公布为准。');
+  ok('纯文本免责尾段仍拆成脚注', r2.foot.indexOf('仅供参考') >= 0,
+     JSON.stringify(r2));
 }
 
 let fail = 0;

@@ -222,7 +222,7 @@ function reportTarget() {
   for (let i = msgs.length - 1; i >= 0; i--) {
     const m = msgs[i];
     if (m.role === 'ai' && m.done && !m.failed && !m.streaming
-        && m.text && m.agent && !m.reportAsk) return m;
+        && m.text && m.agent && !m.reportAsk && !m.safety) return m;
   }
   return null;
 }
@@ -935,6 +935,23 @@ function inline(s, refs, citeMap) {
   return t;
 }
 
+/* 答案末尾脚注拆分：`---` 之后、<180 字且像免责声明的纯文本尾段单独显示。
+   2026-12-11 实测：政策原文区块（只有 1 条链接时整块 <180 字）也被这条规则
+   当成脚注——脚注走 esc() 纯文本渲染，结果 `**政策原文…**` 和 markdown 链接
+   原样上屏、不可点。含「政策原文」标题或 markdown 链接的尾段不是脚注，
+   留在正文交给 md2html 渲染。 */
+function splitFootNote(text) {
+  const bodyText = text || '';
+  if (!bodyText) return { body: bodyText, foot: '' };
+  const parts = bodyText.split(/\n\s*---+\s*\n/);
+  const tail = parts.length > 1 ? parts[parts.length - 1].trim() : '';
+  const isPolicyBlock = /政策原文/.test(tail) || /\]\(https?:/.test(tail);
+  if (tail && tail.length < 180 && !isPolicyBlock && /免责|为准|参考|建议/.test(tail)) {
+    return { body: parts.slice(0, -1).join('\n'), foot: tail };
+  }
+  return { body: bodyText, foot: '' };
+}
+
 function md2html(src, refs, streaming) {
   if (!src) return '';
   let text = String(src).replace(/\r/g, '');
@@ -1259,16 +1276,10 @@ function aiEl(m) {
   // 文件名/机关/年份对家长没有意义，容易误读成官方出处；后端日志仍完整记录 m.evidence，不受影响。
   const ev = '';
 
-  let bodyText = m.text || '';
-  let footText = '';
-  if (bodyText) {
-    const parts = bodyText.split(/\n\s*---+\s*\n/);
-    const tail = parts.length > 1 ? parts[parts.length - 1].trim() : '';
-    if (tail && tail.length < 180 && /免责|为准|参考|建议/.test(tail)) {
-      footText = tail;
-      bodyText = parts.slice(0, -1).join('\n');
-    }
-  }
+  // 脚注拆分（2026-12-11 抽成纯函数，qc_next_q_check.js 有断言）
+  const _foot = splitFootNote(m.text || '');
+  let bodyText = _foot.body;
+  let footText = _foot.foot;
   const waiting = m.awaitingForm && !m.done;
   const ack = (m.form && m.form.ack) ? '<p class="wait-note">' + esc(m.form.ack) + '</p>' : '';
   const refs = refLinks(m);
@@ -1300,7 +1311,8 @@ function aiEl(m) {
       // 报告按钮（ADR-0045）：direct/auto 会话常显（整场会话汇总 + 报告前盘点补问）；
       // 问诊流只在收口那条消息出现（问够了报告信息也够了）；历史消息没有
       // flow 字段时回退看 consult（老会话兼容）
-      const canReport = m.flow ? (m.flow !== 'consult' || !!m.consultClosed) : !!m.consult;
+      // 安全闸门固定文案（m.safety）不给报告入口：那不是咨询回答，无从汇总。
+      const canReport = !m.safety && (m.flow ? (m.flow !== 'consult' || !!m.consultClosed) : !!m.consult);
       actions = '<div class="ai-actions">'
         + (canReport ? '<button class="act primary" data-act="report">生成规划报告</button>' : '')
         + (m.reportAsk ? '<button class="act primary" data-act="reportSkip">跳过提问，直接生成报告</button>' : '')
@@ -1516,6 +1528,21 @@ async function runTurn(m, question, extra, keepText, skipForm, touched, retry) {
   m.profileMask = prep.profile_mask || [];
   m.answerMode = prep.answer_mode || null;
   m.answerNote = prep.answer_note || '';
+  // 内容安全闸门（2026-12-11）：命中越界请求时服务端直接给固定文案，
+  // 不调 /api/chat/stream（省一次生成，也避免模型改写话术）。
+  // 前端按普通完成态渲染：done=true、无依据链、无报告入口。
+  if (prep.safety && prep.safety_reply) {
+    m.text = prep.safety_reply;
+    m.done = true; m.streaming = false; m.thinking = false;
+    m.safety = prep.safety.tier;
+    m.evidence = []; m.pool = []; m.coverage = {};
+    patchAi(m);
+    S.streaming = false;
+    if (curCtrl === ctrl) curCtrl = null;
+    setBusy(false);
+    persistSession();
+    return;
+  }
   // 年级口径冲突（ADR-0046）：以前直答/会话流会弹一张选项表单，而 DEEP 是顾问在对话里口头问，
   // 同一个问题两副面孔。2026-12-03 统一成对话里问：表单侧不再列它，这里先把问题挂成一条气泡，
   // 正常答案紧接着照出；家长下一句怎么说，由后端裁决识别。

@@ -102,3 +102,7 @@ if (fail) {
   process.exit(1);
 }
 console.log('全部通过（' + out.length + ' 项）');
+// 桩里 fetch 永远 reject，app.js 的离线自动重连（startAutoRetry 的定时器）
+// 会一直挂在事件循环上，node 进程退不出去（2026-12-11 实测：断言全过但
+// 进程悬挂，批跑会卡死）。显式退出。
+process.exit(0);

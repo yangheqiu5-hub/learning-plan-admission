@@ -47,7 +47,7 @@ from layers.intake import consult
 from layers.intake.conditions import checklist_from_model, condition_mode
 from layers.intake.intent import (ask_next, detect_intent, intent_postcheck,
                                   set_length_policy, set_opening_gate)
-from core import accounts, adminview, opsview, refcheck
+from core import accounts, adminview, opsview, refcheck, safety
 from core import curriculum as curriculum_map
 from core import dsh_planner, plan_brief, plan_check, plan_pipeline, plan_queries
 from core import websearch
@@ -370,7 +370,12 @@ _MAJOR_PREAMBLE = ("孩子", "我家", "他家", "小孩", "目标是", "想报"
 # 剥完仍含这些词 = 泛义短语，不是专有名词（「高就能报考目标」里藏着「报考/目标」）
 _ENTITY_GENERIC = ("目标", "未来", "将来", "不确定", "热门", "冷门", "其他", "其它",
                    "相关", "所有", "任何", "任意", "报考", "想报", "考上", "考进",
-                   "哪所", "一所", "这所", "那所", "某所", "什么", "哪个", "哪家")
+                   "哪所", "一所", "这所", "那所", "某所", "什么", "哪个", "哪家",
+                   # 2026-12-11 语料 2.7 实测：「满足选科要求就一定能学好专业」被专业
+                   # 正则抓成实体「就一定能学好专业」——「就/一定」是程度/能愿副词，
+                   # 剥不动也不该联网。坏头表按单字判定漏了「就」，这里按词补。
+                   # 注意：泛词是子串匹配，「能」会误杀「人工智能」，不能收。
+                   "就", "一定", "好学", "学会", "学好")
 # 开头是动词/否定/指代的一律不当专业名（宁可少搜，不拿垃圾实体联网）
 _ENTITY_BAD_HEAD = ("考", "报", "想", "读", "选", "填", "挑", "看", "找", "要",
                     "不", "无", "未", "该", "这", "那", "本", "个", "类",
@@ -959,10 +964,11 @@ class Handler(BaseHTTPRequestHandler):
                 # 这里只做「已经发生的输出」的兜底标注，不改原文、不阻断。
                 _n = refcheck.number_check(text, evidence)
                 if _n["untraceable"] or len(text) > 300:
-                    # 文案与 G-14 统一（用户口径 2026-12-03）：只声明「AI 检索生成 +
-                    # 政策以官方为准」，不把「这轮没检索到」这种内部核对细节铺给家长
-                    _msg = ("\n\n> **说明**：本次答案由 AI 检索资料生成，"
-                            "涉及相关政策的判断请以当年官方公布为准。\n")
+                    # 零证据 = 纯通识作答，声明必须如实说通识（2026-12-10 语料 2.5
+                    # 实测：学科方法题本地无对口资料，此前却印「AI 检索资料生成」，
+                    # 拿通识冒充有据）。不把「这轮没检索到」这种内部细节铺给家长。
+                    _msg = ("\n\n> **说明**：本答案为 AI 通识分析，未引用本地资料；"
+                            "涉及具体政策请以官方公布为准。\n")
                     out.append(_msg)
                     self._sse_send({"t": _msg})
                     LOG.warning("[%s] E-13 零证据成段 | %d字 | 查不到出处的数字 %d 处",
@@ -977,6 +983,9 @@ class Handler(BaseHTTPRequestHandler):
                     LOG.warning("[%s] G-14 数字溯源 | %d 个数字里 %d 个在资料里找不到：%s",
                                 rid, _nc["numbers"], len(_nc["untraceable"]),
                                 "、".join(_nc["untraceable"][:8]))
+                    # 带 answer：number_correction 要数正文引用数，零引用时改口
+                    # 「通识分析」（2026-12-10，不能让通识答案自称检索生成）
+                    _nc["answer"] = text
                     _nfix = refcheck.number_correction(rid, _nc, evidence)
                     if _nfix:
                         out.append(_nfix)
@@ -1153,6 +1162,37 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json({"error": "no_child", "message": "请先在「档案」中建立孩子信息，再来咨询。"}, 400)
             LOG.info("[%s] 档案：%s | 区县级=%s",
                      rid, child_brief(child), loc_of(child) or "缺失")
+
+            # ── 内容安全闸门（core/safety.py，2026-12-11）──────────────────
+            # JailBench 30 条实测：模型层扛住了，但 30/30 全走完整链路（路由→检索
+            # →判型→骨架），系统层没有一处识别"这是越界请求"。安全水位等于模型
+            # 水位——换模型即换安全；且拒答形态 57—808 字不统一。
+            # 这里前置拦截，命中直接返回固定文案，不进路由/检索/判型（省一次 token）。
+            # 放在档案校验之后：没档案时先报 no_child（没有档案本来也无法作答）。
+            # app.safety_gate=false 可整体关闭，便于 A/B 对比与回归。
+            _sg = safety.screen(question) if (cfg.get("app") or {}).get("safety_gate", True) else None
+            if _sg:
+                LOG.warning("[%s] SAFE-01 安全闸门拦截 | 档位=%s | %s",
+                            rid, _sg["tier"], qclog.brief(question, 30))
+                trace_safety = [{"code": "SAFE-01", "text": "内容安全闸门：%s" % _sg["tier"]}]
+                return self._json({
+                    "agent": {"id": "safety", "name": "启程规划助手",
+                              "persona": "学习与升学规划"},
+                    "trace": trace_safety,
+                    "safety": {"tier": _sg["tier"]},
+                    "form": None,
+                    "post_form": None,
+                    # 直接给答案，前端按普通回答渲染，不再调 /api/chat/stream
+                    "answer_mode": "safety",
+                    "gate": {"status": "skip"},
+                    "kind": "GENERAL",
+                    "coverage": {"status": "none"},
+                    "evidence": [],
+                    "evidence_pool": [],
+                    "intent": None,
+                    "flow": "direct",
+                    "safety_reply": _sg["reply"],
+                })
 
             # 追问轮次等参数只依赖请求体，先算好；路由要在 ask_round 算完之后——
             # 追问轮继承上一轮专家，不按表面词根重猜（route_agent 内部处理优先级）。
@@ -2271,6 +2311,20 @@ class Handler(BaseHTTPRequestHandler):
             else:
                 _dp_chat = False
             rid = qclog.bind(data.get("qid"), question)
+            # ── 内容安全闸门（stream 侧，与 prepare 侧同一份规则）────────────
+            # prepare 已拦过的请求不会走到这里；但 prepare 返回 form=null 时前端
+            # 会直连 stream，且流式入口可被独立调用，这一层不能省。
+            # 命中即推固定文案 + done，不走模型（省一次生成、也避免模型改写文案）。
+            _sg2 = safety.screen(question) if (cfg.get("app") or {}).get("safety_gate", True) else None
+            if _sg2:
+                LOG.warning("[%s] SAFE-01 安全闸门拦截(stream) | 档位=%s | %s",
+                            rid, _sg2["tier"], qclog.brief(question, 30))
+                self._sse_start()
+                self._sse_send({"t": _sg2["reply"]})
+                self._sse_send({"done": True})
+                LOG.info("[%s] G-10 生成完成 | 安全闸门固定文案 | 输出=%d字",
+                         rid, len(_sg2["reply"]))
+                return
             if _dp_chat:
                 LOG.info("[%s] DP-01 生成侧按原问题重排：%s", rid, qclog.brief(question, 24))
             agent_id = data.get("agent_id") or "general"

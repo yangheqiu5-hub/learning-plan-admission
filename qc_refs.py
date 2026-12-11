@@ -198,6 +198,14 @@ def main():
           _entity_gap("孩子在北京上大学，选什么科目？", []) == [])
     check("实体缺口：真专业名保留（读临床医学专业）",
           _entity_gap("读临床医学专业要选什么科目？", []) == ["临床医学专业"])
+    check("实体缺口：'就一定能学好专业'不被当成实体（2026-12-11 语料 2.7 实测）",
+          _entity_gap("满足选科要求就一定能学好专业？", []) == [])
+    check("实体缺口：'想进高新技术行业…'不产生实体",
+          _entity_gap("想进高新技术行业必须选物理和化学吗？", []) == [])
+    check("实体缺口：'人工智能专业'不被误杀（泛词子串匹配的边界）",
+          _entity_gap("想学人工智能专业怎么选？", []) == ["人工智能专业"])
+    check("实体缺口：'想学电子信息专业'保留",
+          _entity_gap("想报电子信息专业要选什么科目？", []) == ["电子信息专业"])
     check("实体缺口：_policy_need 口径只认院校（majors=False 不报专业）",
           _entity_gap("读临床医学专业要选什么科目？", [], majors=False) == [])
     check("实体缺口查询词：问题没点名省时不拼省名",
@@ -479,6 +487,29 @@ def main():
     check("省籍闸门：省籍不匹配/无信号一律联网",
           _srv67.province_gap_needs_web({"province_ok": False}, _cfg)
           and _srv67.province_gap_needs_web({}, _cfg))
+
+    print("")
+    print("声明口径：零引用不得自称「检索资料生成」（2026-12-10 语料 2.5 实测）")
+    print("")
+
+    # 学科方法/教养类题本地无对口语料，模型纯通识作答（refs=0），此前却印
+    # 「AI 检索资料生成」——拿通识冒充有据。零引用必须如实说通识。
+    _ev_decl = [{"id": 1, "title": "选科政策", "content": "2027 版要求", "src": ""}]
+    _z = refcheck.number_correction(
+        "x", {"untraceable": ["30"], "refs": 0}, _ev_decl)
+    check("零引用 → 声明改为通识分析", "通识分析" in _z and "检索资料生成" not in _z, _z)
+    _y = refcheck.number_correction(
+        "x", {"untraceable": ["30"], "refs": 5}, _ev_decl)
+    check("有引用 → 沿用检索声明", "检索资料生成" in _y, _y)
+    # 问诊流入口：number_check 的返回值没有 refs，靠 answer 现数
+    _w = refcheck.number_correction(
+        "x", {"untraceable": ["30"], "answer": "物理刷题不提分，先归因错题。"}, _ev_decl)
+    check("问诊流无 refs 字段时按正文数（零引用→通识）", "通识分析" in _w, _w)
+    _v = refcheck.number_correction(
+        "x", {"untraceable": ["30"], "answer": "覆盖率 95% [1]。"}, _ev_decl)
+    check("问诊流正文有引用 → 沿用检索声明", "检索资料生成" in _v, _v)
+    _u = refcheck.number_correction("x", {"untraceable": []}, _ev_decl)
+    check("无查无出处数字 → 不加任何声明", _u == "", _u)
 
     print("")
     if FAIL:
