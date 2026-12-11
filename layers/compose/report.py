@@ -49,7 +49,7 @@ def build_report(question, agent, child, slots, evidence, gate, kind, cfg):
 
     return {
         "title": "%s 学业规划建议书" % (child.get("name") or "孩子"),
-        "summary": "本报告基于当前档案信息与检索资料生成，聚焦一个核心问题，给出可执行的分阶段安排。",
+        "summary": "本报告基于当前档案信息与本地资料生成，聚焦一个核心问题，给出可执行的分阶段安排。",
         "sections": [
             {"heading": "一、现状判断", "body": "当前档案信息为：%s。本次聚焦问题：%s。已知信息：%s。" % (child_brief(child), question, "；".join("%s=%s" % (k, v) for k, v in slots.items()) or "无额外补充")},
             {"heading": "二、目标设定", "body": "短期（1 个月内）建立可观察的行为基线；中期（1 学期）形成稳定习惯；长期（1 学年）看到可验证的产出。"},

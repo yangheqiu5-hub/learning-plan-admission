@@ -352,6 +352,25 @@ def build_messages(question, agent, child, slots, evidence, gate, kind, intent=N
             "必须包含原句「这个评估必须由医生做，我不能替您判断」。\n"
         )
 
+    # 资料状态播报句（2026-12-11 N 层实测收口）：partial 可答性下模型有时把
+    # 「资料只覆盖一部分」说成「完全没有检索到资料」，与结尾挂着的官方链接自相
+    # 矛盾（N-01：开头「没有检索到」+ 结尾两条官方原文链接，N-04 同状态正常，
+    # 说明是模型自由描述不稳定，不是状态映射 bug）。
+    # 修法：不用模型自由描述，给固定播报句。三档与 coverage_rule 对齐：
+    #   full   → 不播报，直接答
+    #   partial/有证据但可答性不足 → 固定一句「以下基于目前能查到的资料作答」
+    #   none/degraded → 已由 cover_rule 接管（「没有拿到可用参考资料」），不重复
+    # 措辞红线：不含「检索」「资料库」「覆盖范围」内部词（PRD 6.1）。
+    evidence_state_rule = ""
+    if evidence and coverage and coverage.get("status") not in ("none", "degraded", "web"):
+        evidence_state_rule = (
+            "\n【资料状态播报】本轮资料只覆盖了问题的部分方面。正文开头不要写"
+            "「没有检索到资料」「没有找到相关资料」这类全盘否定句——资料是有的，"
+            "只是不完整。如需说明，只允许用这一句（可微调措辞但不得改变含义）："
+            "「以下基于目前能查到的资料作答，其中未覆盖的部分以官方公布为准。」"
+            "禁止把部分覆盖说成完全没有资料。\n"
+        )
+
     cover_rule = coverage_rule(coverage)
     if cover_rule:
         cover_rule = "\n" + cover_rule
@@ -490,7 +509,7 @@ def build_messages(question, agent, child, slots, evidence, gate, kind, intent=N
 17. 通用规律优先，本地例外只作补充：回答「学校开班」类问题，首句必须写通用规律，句式为「从全国多数地区看，学校能不能开一个选科组合，硬限制是选科人数是否达到开班底线——人数达不到底线，学校就组不了班、开不了这个组合」，写完通用规律之后才写本地例外（如北京不设人数下限、改用走班和分层）；本地例外只能补充、不能推翻或替换通用规律，即使下方参考资料以本地文件为主也要先写通用规律，禁止把本地例外写成首句结论，也禁止用本地制度否定通用规律。
 18. 判断学校能否撑住所选组合，先看往届有没有稳定开班、班额是否合理（常年挤班、合班要谨慎），再看本届人数与分层安排；不要只问本届人数。
 19. 解释固定班与走班时，固定班写「行政班建制：教室、同学、课程相对固定」，走班写「学科教室固定、学生按选科跨教室流动」，不要只说「走班流动」。
-{intent_block}{mode_block}{note_block}{gate_rule}{cover_rule}{no_occ_rule}{ref_rule}{medical_rule}{expert_rule}
+{intent_block}{mode_block}{note_block}{gate_rule}{cover_rule}{evidence_state_rule}{no_occ_rule}{ref_rule}{medical_rule}{expert_rule}
 【孩子档案】
 {brief}
 
@@ -508,6 +527,7 @@ def build_messages(question, agent, child, slots, evidence, gate, kind, intent=N
         status_block=status_block,
         gate_rule=gate_rule,
         cover_rule=cover_rule,
+        evidence_state_rule=evidence_state_rule,
         no_occ_rule=no_occ_rule,
         ref_rule=ref_rule,
         medical_rule=medical_rule,
