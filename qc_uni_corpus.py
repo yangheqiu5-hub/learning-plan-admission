@@ -29,7 +29,10 @@ sys.stdout.reconfigure(encoding="utf-8")
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
-RUKU = os.path.join(os.path.dirname(ROOT), "doc", "ruku")
+# 云端部署目录与仓库同级布局不同（/opt/qicheng/qicheng-consult 旁边才是 doc/ 和 kb/），
+# 用 QC_BASE 指过去；本地不设就用仓库的上一级。
+BASE = os.environ.get("QC_BASE") or os.path.dirname(ROOT)
+RUKU = os.path.join(BASE, "doc", "ruku")
 CORPUS_DIR = os.path.join(RUKU, "选科", "院校优势")
 KB_DIR = os.environ.get("KB_SOURCE_DIR", r"D:\项目\261111高中选科\kb")
 MANIFEST = os.path.join(KB_DIR, "rag入库包", "入库清单.jsonl")
@@ -65,18 +68,32 @@ def main():
     check(len(hit) == len(md), "入库清单覆盖 %d/%d 份" % (len(hit), len(md)))
     if hit:
         r = rows[hit[0]]
-        check("S-N60" in (r.get("src_ids") or []), "src_ids 含 S-N60（第四轮学科评估）")
+        ids = r.get("src_ids") or []
+        check(bool(ids), "入库清单 src_ids 非空（%r）" % (ids,))
         check(r.get("credibility") == "官方规则", "credibility = 官方规则（实为 %r）" % r.get("credibility"))
 
     print("== 3/5 溯源来源 ==")
     srcs = {s["src_id"]: s for s in read_jsonl(SOURCES)}
-    s60 = srcs.get("S-N60") or {}
-    s61 = srcs.get("S-N61") or {}
-    check(bool(s60), "sources.jsonl 有 S-N60")
-    check("2017" in str(s60.get("published")), "S-N60 发布日期为 2017（实为 %r）" % s60.get("published"))
-    check("moe.gov.cn" in str(s60.get("url")), "S-N60 指向教育部官网")
-    check(bool(s61), "sources.jsonl 有 S-N61")
-    check("教研函" in str(s61.get("doc_no")), "S-N61 带双一流文号（实为 %r）" % s61.get("doc_no"))
+    # src_id 随各库清单编号走：本地库是 S-N60/S-N61，云端库是 S-38/S-39。
+    # 按「标题+发行方」认来源，不按 id 认，否则换个库就废。
+    def find_src(*words):
+        # 标题可能多行命中（老库里「双一流 42 所与 95 所…」也含这两个字），
+        # 优先取带文号的那条：只有正式名单文件才有文号。
+        cands = [s for s in srcs.values()
+                 if all(w in str(s.get("title") or "") for w in words)]
+        cands.sort(key=lambda s: (0 if s.get("doc_no") else 1, str(s.get("src_id") or "")))
+        return cands[0] if cands else {}
+    s60 = find_src("学科评估")
+    s61 = find_src("双一流")
+    check(bool(s60), "sources.jsonl 有学科评估来源（%s）" % (s60.get("src_id") or "—"))
+    check("2017" in str(s60.get("published")), "学科评估来源发布日期为 2017（实为 %r）" % s60.get("published"))
+    check("moe.gov.cn" in str(s60.get("url")), "学科评估来源指向教育部官网")
+    check(bool(s61), "sources.jsonl 有双一流来源（%s）" % (s61.get("src_id") or "—"))
+    check("教研函" in str(s61.get("doc_no")), "双一流来源带文号（实为 %r）" % s61.get("doc_no"))
+    # 入库清单里的 src_ids 必须能在这份 sources.jsonl 里查到
+    if hit:
+        ids = rows[hit[0]].get("src_ids") or []
+        check(all(i in srcs for i in ids), "入库清单 src_ids 均可在本库溯源表查到 %r" % ids)
 
     print("== 4/5 kb_files 目录卡 ==")
     kb = read_jsonl(os.path.join(ROOT, "data", "kb_files.jsonl"))
