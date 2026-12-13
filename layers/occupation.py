@@ -358,14 +358,31 @@ def clusters():
     return STATE["clusters"] or {}
 
 
+def cluster_meta(cluster_id):
+    """集群的口径说明（name/intro/note）。note 写的是对应本科/高职专业门类，
+    用来说明「这个方向按什么归的」，避免把中类名直接外露引起误读（2026-12-13）。"""
+    c = (clusters() or {}).get(cluster_id) or {}
+    return {"id": cluster_id, "name": c.get("name") or "",
+            "intro": c.get("intro") or "", "note": c.get("note") or ""}
+
+
 def cards(cluster_id=None, limit=12, layer=None):
-    """职业卡（阶段五用）。默认只出 core/support，special 需显式 layer 或全量查询。"""
+    """职业卡（阶段五用）。默认只出 core/support，special 需显式 layer 或全量查询。
+
+    例外：整组都是工艺/技能岗的集群（manufacture 制造与技能，大典第六大类全是 special）
+    core/support 里一张卡都没有，此时默认口径回退到 special——否则「制造与技能」
+    点了是空列表（2026-12-13 改小类粒度时发现）。"""
     load()
     ids = None
     if cluster_id and STATE["clusters"]:
         c = STATE["clusters"].get(cluster_id) or {}
         zhong = set(c.get("zhong") or [])
         ids = zhong or None
+    if ids is not None and not layer:
+        # 该集群在 core/support 里没有任何职业 → 回退 special（见 docstring 例外）
+        if not any(r.get("layer") != "special" and (r.get("zhong") in ids or r.get("xiao") in ids)
+                   for r in STATE["jobs"]):
+            layer = "special"
     out = []
     for rec in STATE["jobs"]:
         # 集群里可以写中类（2-02）也可以写小类（2-02-38），两边都认
@@ -383,6 +400,9 @@ def cards(cluster_id=None, limit=12, layer=None):
         out.append({
             "code": rec.get("code"), "name": rec.get("name"), "mark": rec.get("mark"),
             "layer": lay, "big_name": rec.get("big_name"), "zhong_name": rec.get("zhong_name"),
+            # ADR-0078：卡片头部优先显示小类名（「数学/物理/化学研究人员」），
+            # 中类名「科学研究人员」太笼统，家长看不出这职业到底研究什么。
+            "xiao_name": rec.get("xiao_name"),
             "one_line": (rec.get("definition") or "").split("。")[0] + "。",
             "tasks": (rec.get("tasks") or [])[:3],
             "majors": majors, "selection": sel, "page": rec.get("printed_page"),

@@ -869,7 +869,10 @@ class Handler(BaseHTTPRequestHandler):
                 limit = 12
             layer = (qs.get("layer") or [""])[0] or None
             return self._json({
-                "clusters": [{"id": k, "name": (v or {}).get("name"), "intro": (v or {}).get("intro")}
+                # note = 学科门类口径（这个方向按什么归的），前端在方向卡下方展示，
+                # 避免只看中类名误读（2026-12-13 集群改小类粒度时加）。
+                "clusters": [{"id": k, "name": (v or {}).get("name"), "intro": (v or {}).get("intro"),
+                              "note": (v or {}).get("note") or ""}
                              for k, v in occupation.clusters().items()],
                 "cluster": cid,
                 "cards": occupation.cards(cid or None, limit, layer),

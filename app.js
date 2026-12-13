@@ -656,6 +656,14 @@ function switchTab(name) {
 $$('.topnav button').forEach(b => b.onclick = () => switchTab(b.dataset.tab));
 
 /* ---------------- 职业卡（《职业分类大典》方向集群） ---------------- */
+// ADR-0078：卡片分类标签。小类名（「数学/物理/化学研究人员」）比中类名
+// （「科学研究人员」）具体得多，家长一眼能看出这职业研究什么；两者同名时只写一次。
+function catTag(c) {
+  const xiao = c.xiao_name || '', zhong = c.zhong_name || '';
+  if (!xiao && !zhong) return '';
+  return ' · ' + esc(xiao || zhong) + (xiao && zhong && xiao !== zhong
+    ? '<span style="color:#bbb">（' + esc(zhong) + '）</span>' : '');
+}
 async function renderCareer(cluster) {
   const box = $('#view-career');
   if (!box) return;
@@ -672,11 +680,19 @@ async function renderCareer(cluster) {
     '<button data-cl="' + esc(c.id) + '" style="margin:0 6px 6px 0;padding:6px 12px;border:1px solid #ddd;'
     + 'border-radius:14px;background:' + (c.id === d.cluster ? '#fdeef0' : '#fff') + ';cursor:pointer;font-size:14px">'
     + esc(c.name) + '</button>').join('');
+  // 当前方向的学科门类口径（ADR 集群注记）：只在选中某个方向时显示，默认全览不占版面
+  const cur = (d.clusters || []).find(c => c.id === d.cluster) || null;
+  const noteHtml = (cur && cur.note)
+    ? '<div style="font-size:13px;line-height:1.7;color:#555;background:#fafafa;border:1px solid #eee;'
+      + 'border-radius:8px;padding:10px 12px;margin-bottom:12px">'
+      + (cur.intro ? '<div style="margin-bottom:4px">' + esc(cur.intro) + '</div>' : '')
+      + '<div style="color:#777">' + esc(cur.note) + '</div></div>'
+    : '';
   const grid = cards.map(c =>
     '<div style="border:1px solid #eee;border-radius:10px;padding:12px">'
     + '<div style="font-weight:600">' + esc(c.name)
     + (c.mark ? ' <span style="font-size:12px;color:#0a7;font-weight:400">' + esc(c.mark) + '</span>' : '') + '</div>'
-    + '<div style="font-size:13px;color:#999;margin:2px 0 6px">' + esc(c.code || '') + (c.zhong_name ? ' · ' + esc(c.zhong_name) : '') + '</div>'
+    + '<div style="font-size:13px;color:#999;margin:2px 0 6px">' + esc(c.code || '') + catTag(c) + '</div>'
     + '<div style="font-size:14px;line-height:1.6">' + esc(c.one_line || '') + '</div>'
     + ((c.majors && c.majors.length) ? '<div style="font-size:13px;margin-top:6px;color:#555">对口专业类：'
         + esc(c.majors.join('、')) + (c.selection ? '（' + esc(c.selection) + '）' : '') + '</div>' : '')
@@ -685,8 +701,9 @@ async function renderCareer(cluster) {
     + '</div>').join('');
   box.innerHTML = '<div style="padding:20px 24px;max-width:1000px;margin:0 auto">'
     + '<h3 style="margin:0 0 4px">职业探索</h3>'
-    + '<div style="font-size:13px;color:#888;margin-bottom:12px">数据来自《中华人民共和国职业分类大典（2022 年版）》共 1636 个职业；这里按方向聚成 12 组，只列面向升学的主推与常见职业。</div>'
+    + '<div style="font-size:13px;color:#888;margin-bottom:12px">数据来自《中华人民共和国职业分类大典（2022 年版）》共 1636 个职业；这里按方向聚成 ' + (d.clusters || []).length + ' 组，只列面向升学的主推与常见职业。方向归属与「专业门类」对应关系见每个方向下方的说明。</div>'
     + '<div style="margin-bottom:14px">' + chips + '</div>'
+    + noteHtml
     + '<div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(300px,1fr));gap:10px">' + grid + '</div></div>';
   box.querySelectorAll('[data-cl]').forEach(b => b.onclick = () => renderCareer(b.dataset.cl));
   box.querySelectorAll('[data-ask]').forEach(b => b.onclick = () => {
