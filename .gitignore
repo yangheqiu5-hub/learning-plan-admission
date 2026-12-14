@@ -76,3 +76,7 @@ config.json.bak-*
 
 # 报告样本/评测产物（单个 50–120MB，累计 1.3GB，不进版本控制）
 reports/
+
+# 例外：admission 是省级考试院官方投档线/一分一段解析结果（公开数据，无密钥），随分支提交
+!data/admission/
+!data/admission/**
