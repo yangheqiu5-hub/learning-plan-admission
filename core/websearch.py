@@ -12,10 +12,12 @@ blocked 时才调用），不作为模型的自由工具——触发条件是机
 失败/超时返回空列表，由调用方按原「无资料」路径显式降级（W-02）——
 联网是补充层，绝不阻塞主链路。纯标准库。
 """
+import email.utils
 import json
 import os
 import re
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
 
@@ -26,13 +28,6 @@ LOG = qclog.get("app")
 
 # 默认官方域：命中即标「网络来源（官方）」，提示词里官方优先采信。
 # 规则语义统一为「相等或子域」——gov.cn 覆盖 *.gov.cn，不需要写星号。
-#
-# ⚠ 2026-12-14 起**不含 edu.cn**（与 edu-harness 对齐）：edu.cn 是「中国教育和科研
-# 计算机网」，下面的考试院（shmeea/bjeea 之外的多数省）、院校、研究中心、媒体转载
-# 全在这一域里。按相等或子域判，武汉学院、西南大学研究中心、郑州大学、中国教育在线
-# 全被标成「官方」（2026-12-08 上海题 4 条「官方」全是这几家）。省级考试院走
-# data/province_official.json（问某省时只认该省域），国家层面只认 www.gov.cn /
-# moe.gov.cn / yz.chsi.com.cn（见 NATIONAL_HOSTS）。
 DEFAULT_OFFICIAL = ("gov.cn", "bjeea.cn", "moe.gov.cn")
 
 # 已知非官方平台：内容平台/UGC 只作线索，不当政策依据或数字出处。
@@ -45,6 +40,9 @@ DEFAULT_UNOFFICIAL = ("zhihu.com", "baike.baidu.com", "baijiahao.baidu.com",
 # 单条联网正文上限：本地证据有 clip_sentence(1200)，联网结果没理由更长；
 # 不裁的话 max_results 条 × 每条约 2k 字符会直接把提示词撑大。
 _CONTENT_CLIP = 1200
+
+# 排序档位（ADR-0082）：official 永远在前，同档内按发布日期取新。
+_TIER_RANK = {"official": 0, "unknown": 1, "unofficial": 2}
 
 # 学段无关词表（ADR-0052 详细规划链）：目标学段是 key 时，正文/标题出现 value
 # 中的词 = 别的学段的内容，丢弃。实测起因：「三年级寒假学习计划」检索命中
@@ -148,8 +146,9 @@ def _aspect_of(ref):
 _POLICY_TOPICS = ("选科", "选考", "高考", "赋分", "等级考", "合格考", "招生",
                   "志愿", "录取", "分数线", "批次", "强基", "综合评价")
 # 政策题分层判据（2026-12-10，ADR-0073 补四收口）：_POLICY_TOPICS 里的词按
-# 「是否自带政策对象」分两档，仅供 server._policy_need 单一消费点使用——
-# 追问判定/借主语/相关性核对仍读整表 _POLICY_TOPICS，口径不变（定律一）。
+# 「是否自带政策对象」分两档。两处消费：server._policy_need（判政策题）与
+# 本模块 _topic_terms（联网结果逐条核主题，ADR-0081）——前者整表参与追问
+# 判定/借主语，后者强词命中即只取强词，口径见各自函数注释（定律一）。
 #   强词：本身就是政策对象（赋分/录取…），单命中即政策题；
 #   话题词：只是领域背景（选科/高考/报考），「选科时特别纠结怎么办」问的是
 #   方法/心理不是政策——需与下面的对象词共现才算政策查询意图（定律二：
@@ -541,7 +540,7 @@ def web_cfg(cfg):
 
 
 def _provider(w):
-    """联网 provider：缺省 tavily；serper 用于 2026-12-15 起的临时顶档。"""
+    """联网 provider：缺省 tavily；serper 是 Google SERP 顶档（2026-12-15 加）。"""
     p = str((w or {}).get("provider") or "tavily").strip().lower()
     return p if p in ("tavily", "serper") else "tavily"
 
@@ -575,6 +574,47 @@ def _rules(w, key, default):
         r = _norm_rule(x)
         if r:
             out.append(r)
+    return out
+
+
+# 整域覆盖所有高校（含独立学院/转载站），不能作为官方域规则：edu.cn 里的
+# 招生章程 PDF、外省院校转载页曾以 official 进证据（河北四问，ADR-0081）。
+_BROAD_OFFICIAL = ("edu.cn",)
+
+
+def _official_rules(w, rid="-"):
+    """official_domains 删掉过宽整域规则；配置里残留 edu.cn 也一律忽略。"""
+    out = []
+    for d in _rules(w, "official_domains", DEFAULT_OFFICIAL):
+        if d in _BROAD_OFFICIAL:
+            LOG.warning("[%s] W-09 官方域规则过宽，已忽略：%s", rid, d)
+            continue
+        out.append(d)
+    return out
+
+
+def _official_for(provs, official, pdom):
+    """有省份时官方域 = 国家层面 + 该省考试机构域；他省域不升格为 official。"""
+    if not provs:
+        return list(official)
+    keep = [d for d in official if is_national_domain(d) or d in pdom]
+    keep.extend(d for d in pdom if d not in keep)
+    return keep
+
+
+# include_domains 要的是「只搜这里」的主机，不是打档用的规则：整域规则 gov.cn
+# 外发出去等于把所有省级政府站一起放进来——实测河北题检回福建教育厅问答、
+# 雄安官网。所以外发时把 gov.cn 换成门户主机，打档仍用 tier_rules（ADR-0081）。
+_NATIONAL_FETCH = ("www.gov.cn", "moe.gov.cn", "yz.chsi.com.cn")
+
+
+def _fetch_domains(rules):
+    """规则表 → include_domains：整域 gov.cn 换成国家层面精确主机（去重保序）。"""
+    out = []
+    for d in rules or ():
+        for x in (_NATIONAL_FETCH if d == "gov.cn" else (d,)):
+            if x not in out:
+                out.append(x)
     return out
 
 
@@ -653,6 +693,72 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
+def _norm_date(raw):
+    """发布日期归一成 YYYY-MM-DD。
+
+    Tavily 返回 RFC-822（"Fri, 09 May 2025 00:00:00 GMT"），博查返回 ISO；
+    直接拿原串排序等于按星期几的英文名排——旧文档会压过新问答。
+    """
+    s = str(raw or "").strip()
+    if not s:
+        return ""
+    try:
+        dt = email.utils.parsedate_to_datetime(s)
+        if dt is not None:
+            return dt.strftime("%Y-%m-%d")
+    except (TypeError, ValueError):
+        pass
+    m = re.search(r"(\d{4})[-/年](\d{1,2})[-/月](\d{1,2})", s)
+    if m:
+        return "%04d-%02d-%02d" % (int(m.group(1)), int(m.group(2)), int(m.group(3)))
+    return ""
+
+
+# search_depth 降级状态（ADR-0082）：advanced 是 2 credits，部分 key/套餐直接
+# 回 HTTP 432（实测 2026-12-14 全量探针 20/35 查询空手就是它造成的）。
+# 第一次撞上就永久退回 basic，避免每条查询都先失败一次。
+_DEPTH = {"degraded": False}
+
+
+def _capacity_error(exc):
+    """Tavily 的额度/容量类错误码：432/433/434。"""
+    if isinstance(exc, urllib.error.HTTPError) and exc.code in (432, 433, 434):
+        return True
+    return "HTTP Error 43" in str(exc)
+
+
+def _exc_text(exc):
+    """异常 → 可诊断的一行。HTTPError 的 str() 只有「HTTP Error 432:」，
+    真正的原因在响应体里（实测 432 是「超出套餐用量上限」）——不读体，
+    日志永远说不清是额度、密钥还是参数问题。"""
+    head = "%s: %s" % (type(exc).__name__, str(exc)[:100])
+    if isinstance(exc, urllib.error.HTTPError):
+        try:
+            body = exc.read().decode("utf-8", "ignore").strip()
+        except Exception:
+            body = ""
+        if body:
+            return (head + " | " + body)[:280]
+    return head
+
+
+def _post_json(url, body, headers, timeout):
+    """POST 一个 JSON 请求，返回解析后的对象；失败抛异常给调用方按段记日志。
+
+    抽成一层是为了让两个检索后端共用同一条「禁重定向 + 直连」通道
+    （重定向会把 Authorization 头带去别的域，见 _NoRedirect），
+    同时让离线验收可以只 patch 这一个出口、不碰网络。
+    """
+    req = urllib.request.Request(
+        url,
+        data=json.dumps(body, ensure_ascii=False).encode("utf-8"),
+        headers=dict({"Content-Type": "application/json"}, **(headers or {})),
+        method="POST")
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect())
+    with opener.open(req, timeout=timeout) as r:
+        return json.loads(r.read().decode("utf-8", "ignore"))
+
+
 def _serper_query(q, include_domains):
     """Serper 是 Google SERP，没有 include_domains 参数，用 site: 语法限定：
     多域写成 (site:a OR site:b)。域名表截前 8 个，避免查询词过长。"""
@@ -667,30 +773,19 @@ def _serper_query(q, include_domains):
     return "%s (%s)" % (base, " OR ".join("site:" + d for d in doms[:8]))
 
 
-def _post_json(url, body, headers, timeout):
-    """POST 一个 JSON 请求；强制绕过系统代理，并拒绝重定向（防 api_key 被转发）。"""
-    req = urllib.request.Request(
-        url,
-        data=json.dumps(body, ensure_ascii=False).encode("utf-8"),
-        headers=headers,
-        method="POST")
-    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect())
-    with opener.open(req, timeout=timeout) as r:
-        return json.loads(r.read().decode("utf-8", "ignore"))
-
-
 def _fetch(q, w, rid, include_domains, timeout):
-    """按 web_search.provider 调对应检索厂商；统一返回原始结果列表
+    """按 web_search.provider 调对应检索厂商；返回原始结果列表
     [{title,url,content}]（失败/格式异常返回 None），上游 search() 不感知厂商差异。
 
     tavily：include_domains 走请求体；serper：走 site: 语法拼进查询词，
-    organic[].link/snippet 映射成 url/content。
+    organic[].link/snippet 映射成 url/content（其 date 字段归一进 published）。
 
     非 dict 响应（网关改版、错误页返回列表）当作失败处理，不能让它冒到
     prepare 层变成 500。失败日志只在最终一段记 W-02，避免两段检索时翻倍。
     """
     provider = _provider(w)
     limit = max(1, _int(w, "max_results", 4))
+    depth = str(w.get("search_depth") or "basic")
     if provider == "serper":
         url = "https://google.serper.dev/search"
         body = {
@@ -705,25 +800,53 @@ def _fetch(q, w, rid, include_domains, timeout):
         url = "https://api.tavily.com/search"
         body = {
             "query": q[:400],
-            "search_depth": "basic",
+            # 默认 basic：advanced 召回更宽（长尾政策原文更好）但要 2 credits，
+            # 实测把套餐用量烧穿后整条检索 432 全灭（ADR-0082）。要精度就把
+            # web_search.search_depth 写成 advanced，撞额度会自动退回 basic。
+            "search_depth": depth,
             "max_results": limit,
             "include_answer": False,
+            # 要日期：同档内新者优先，且日志里能看出「这是哪年的文件」。
+            "include_published_date": True,
         }
+        if _DEPTH["degraded"]:
+            body["search_depth"] = "basic"
         if include_domains:
             body["include_domains"] = list(include_domains)  # 调用方已归一化
+        # 时效过滤默认关：政策原文多半没有发布日期，Tavily 的
+        # filter_by_published_date 会把「无日期」的一并删掉——宁可留着让日期参与
+        # 排序，也不要静默丢掉《XX 省高考综合改革实施方案》这种常年有效的文件。
+        _tr = str(w.get("time_range") or "").strip()
+        if _tr:
+            body["time_range"] = _tr
+        if w.get("filter_by_published_date"):
+            body["filter_by_published_date"] = True
         headers = {"Content-Type": "application/json",
                    "Authorization": "Bearer " + _api_key(w)}
     t0 = time.time()
     try:
-        data = _post_json(url, body, headers, timeout)
+        try:
+            data = _post_json(url, body, headers, timeout)
+        except Exception as exc:
+            # 额度/容量类错误：advanced 要 2 credits，套餐不够时直接 432。
+            # 退回 basic 再试一次，并把降级记在进程内，后续查询不再白跑一轮。
+            if (provider == "tavily" and body["search_depth"] != "basic"
+                    and _capacity_error(exc)):
+                _DEPTH["degraded"] = True
+                LOG.warning("[%s] W-13 advanced 请求被拒，本进程起退回 basic | %s",
+                            rid, _exc_text(exc)[:200])
+                body["search_depth"] = "basic"
+                data = _post_json(url, body, headers, timeout)
+            else:
+                raise
     except Exception as exc:
         if include_domains:
             # 官方域优先只是加分项，失败就静默回落全网，不单独记 W-02
-            LOG.info("[%s] W-03 官方域优先检索失败（%.1fs），回落全网：%s: %s",
-                     rid, time.time() - t0, type(exc).__name__, str(exc)[:120])
+            LOG.info("[%s] W-03 官方域优先检索失败（%.1fs），回落全网：%s",
+                     rid, time.time() - t0, _exc_text(exc))
         else:
-            LOG.warning("[%s] W-02 联网检索失败（%.1fs）：%s: %s", rid, time.time() - t0,
-                        type(exc).__name__, str(exc)[:120])
+            LOG.warning("[%s] W-02 联网检索失败（%.1fs）：%s", rid, time.time() - t0,
+                        _exc_text(exc))
         return None
     if not isinstance(data, dict):
         if not include_domains:
@@ -738,43 +861,183 @@ def _fetch(q, w, rid, include_domains, timeout):
             return None
         return [{"title": it.get("title") or "",
                  "url": it.get("link") or "",
-                 "content": it.get("snippet") or ""}
+                 "content": it.get("snippet") or "",
+                 "published": it.get("date") or ""}
                 for it in organic if isinstance(it, dict)]
     return data.get("results") or []
 
 
-def _relevance_ok(results, query):
-    """官方域优先搜到的结果，是不是真的在讲查询的主题？（ADR-0063）
+# 同义写法（ADR-0071 同链路，ADR-0081 复测补）：查询说「选科」，官方文件标题
+# 偏偏写「选考科目要求」。不互认时河北《2024年拟在河北招生的普通高校招生专业
+# 选考科目要求》——最对题的那份官方文件——被当成非主题丢掉，转载站反而上位。
+_TOPIC_SYNONYM = {"选科": ("选考",), "选考": ("选科",)}
 
-    只看「主题词」不看省名：查询「河北呢 选科」里，省名（河北）能匹配到
-    「河北省第四次全国农业普查」「河北大学」，但真正的问题是选科——所以
-    拿主题词（选科/高考/赋分…）去核，一个都对不上就判定不相关、回落全网。
-    查询本身没有主题词时无从判断，一律放行（保持旧行为）。
+# 泛词：只是领域背景，单独命中不足以判定对题。实测「成人高考--河北省教育考试院」
+# 标题只含「高考」，点开是成考业务，与高中选科无关；「普通高考」栏目首页同理。
+_TOPIC_GENERIC = ("高考", "报考")
+
+
+_BOCHA_URL = "https://api.bocha.cn/v1/web-search"
+
+
+def _fetch_bocha(q, w, rid, include_domains, timeout):
+    """第二路检索（ADR-0082）：博查返回 isNavigational 与 datePublished。
+
+    只作兜底：Tavily 失败/空手时才顶上，两路同时打会让延迟与费用翻倍，
+    而 Tavily 正常时的召回够用。`isNavigational=true` 直接丢——那正是
+    「考生咨询台」「普通高考」这类栏目首页（我们靠标题长度猜了很久）。
+    """
+    key = str(w.get("bocha_api_key") or "").strip()
+    if not key:
+        return None
+    body = {"query": q[:400], "summary": True,
+            "count": max(1, _int(w, "max_results", 4)) * 2}
+    if include_domains:
+        body["include"] = ",".join(include_domains)
+    t0 = time.time()
+    try:
+        data = _post_json(_BOCHA_URL, body, {"Authorization": "Bearer " + key}, timeout)
+    except Exception as exc:
+        LOG.warning("[%s] W-10 博查检索失败（%.1fs）：%s", rid, time.time() - t0,
+                    _exc_text(exc))
+        return None
+    if not isinstance(data, dict):
+        LOG.warning("[%s] W-10 博查响应格式异常（%s）", rid, type(data).__name__)
+        return None
+    pages = ((data.get("data") or {}).get("webPages") or {}).get("value")
+    if not isinstance(pages, list):
+        LOG.warning("[%s] W-10 博查响应缺少 webPages", rid)
+        return None
+    out = []
+    for it in pages:
+        if not isinstance(it, dict):
+            continue
+        if it.get("isNavigational"):
+            LOG.info("[%s] W-11 丢弃导航页 | %s | %s", rid,
+                     str(it.get("siteName") or "")[:24], str(it.get("name") or "")[:40])
+            continue
+        out.append({"url": it.get("url"), "title": it.get("name"),
+                    "content": it.get("summary") or it.get("snippet") or "",
+                    "published": it.get("datePublished") or ""})
+    return out
+
+
+def _fetch_any(q, w, rid, include_domains, timeout):
+    """Tavily 为主，失败或空手时让博查顶上（ADR-0082）。"""
+    raw = _fetch(q, w, rid, include_domains, timeout)
+    if raw:
+        return raw
+    alt = _fetch_bocha(q, w, rid, include_domains, timeout)
+    if alt:
+        LOG.info("[%s] W-10 博查顶上 %d 条 | 域=%s", rid, len(alt),
+                 "、".join(include_domains) if include_domains else "全网")
+        return alt
+    return raw
+
+
+def _topic_terms(query):
+    """查询主题词：有强词只取强词（赋分/录取…），否则取弱词 + 学科板块。
+
+    同义写法一起进表：terms 里同时有「选科」「选考」，标题写哪个都算命中。
     """
     q = str(query or "")
-    topics = [t for t in _POLICY_TOPICS if t in q]
-    asp = _aspect_of(q)
-    if asp:
-        topics.append(asp)
-    if not topics:
+    strong = [t for t in _POLICY_TOPIC_STRONG if t in q]
+    if strong:
+        terms = strong
+    else:
+        terms = [t for t in _POLICY_TOPICS if t in q]
+        asp = _aspect_of(q)
+        if asp and asp not in terms:
+            terms.append(asp)
+    out = []
+    for t in terms:
+        for x in (t,) + _TOPIC_SYNONYM.get(t, ()):
+            if x not in out:
+                out.append(x)
+    return out
+
+
+def _topic_hit(item, terms, title_only=False):
+    """单条结果是否命中主题词；terms 为空 = 无从判断，放行。
+
+    标题优先：official 条目与 PDF 都只看标题。实测两类正文噪声——PDF 抽取乱序
+    （河北那条招生章程），以及「夏季高考调整优化实施方案政策问答」正文顺带提
+    一句赋分（山东 sdzk.cn）；标题才是这条结果的主题声明。
+    """
+    if not terms:
         return True
-    for r in results or []:
-        hay = (str(r.get("title") or "") + " " + str(r.get("content") or ""))
-        if any(t in hay for t in topics):
-            return True
-    return False
+    title = str((item or {}).get("title") or "")
+    content = str((item or {}).get("content") or "")
+    url = str((item or {}).get("url") or "").lower().split("?")[0]
+    if title_only or url.endswith(".pdf"):
+        hay = title
+    else:
+        hay = title + " " + content
+    hits = {t for t in terms if t in hay}
+    if not hits:
+        return False
+    # 泛词（高考/报考）不能单独撑起命中，否则「成人高考」栏目页也算对题。
+    specific = [t for t in terms if t not in _TOPIC_GENERIC]
+    if specific and not any(t in hits for t in specific):
+        return False
+    return True
+
+
+# 语义相关性判定（ADR-0082）：字符串词表只能覆盖已知写法（「选科」vs「选考科目」
+# 就漏了一次）。打开 topic_grade 时把候选交给模型判「是否在讲该问题所指的政策」，
+# 失败一律退回字符串规则——判定层是加分项，不能因为它把整条检索判死。
+_GRADE_SYS = (
+    "你是检索结果相关性判定器。给定一个家长的问题与若干网页结果，判断每条结果是否在讲"
+    "该问题所指的教育政策主题：省份、考试类型、学段都要对得上。栏目首页/站内导航/"
+    "招标公示/成人高考/自考/考研/教师资格等无关业务一律算不相关。"
+    "只输出 JSON：{\"keep\": [序号, ...]}，不要解释。"
+)
+
+
+def _grade_by_llm(items, q, cfg, rid):
+    """返回要保留的下标集合；判定不可用时返回 None（调用方退回主题词规则）。"""
+    if not items:
+        return None
+    try:
+        import core.llm as _llm
+    except Exception:  # 判定层可选：核心模块缺失不影响检索
+        return None
+    lines = []
+    for i, it in enumerate(items, 1):
+        lines.append("%d. 标题=%s | 站点=%s | 摘要=%s" % (
+            i, str(it.get("title") or "")[:60], it.get("domain") or "",
+            str(it.get("content") or "")[:160]))
+    msgs = [{"role": "system", "content": _GRADE_SYS},
+            {"role": "user", "content": "问题：%s\n\n结果：\n%s" % (q, "\n".join(lines))}]
+    try:
+        text = _llm.llm_complete(cfg, msgs, max_tokens=200, temperature=0.0, timeout=8)
+    except Exception as exc:
+        LOG.warning("[%s] W-12 主题语义判定失败，退回主题词规则：%s: %s", rid,
+                    type(exc).__name__, str(exc)[:100])
+        return None
+    keep = set()
+    for raw in re.findall(r"\d+", str(text or "")):
+        i = int(raw)
+        if 1 <= i <= len(items):
+            keep.add(i - 1)
+    if not keep:
+        # 模型回空/格式坏：不能据此清空结果，退回字符串规则更安全
+        LOG.warning("[%s] W-12 主题语义判定无有效输出，退回主题词规则 | 原文=%s",
+                    rid, str(text or "")[:80])
+        return None
+    return keep
 
 
 def search(question, cfg, rid="-", provinces=None):
-    """联网检索（provider 见 web_search.provider，支持 tavily / serper），
-    返回 [{title,url,content,domain,tier,official}]；失败返回 []。
+    """Tavily（失败时博查兜底）检索，返回 [{title,url,content,domain,tier,official}]。
 
-    只取 max_results 条、content 原样（厂商已做正文/摘要抽取），域名按规则表
+    只取 max_results 条、content 原样（Tavily 已做正文抽取），域名按规则表
     打三档标签。问题原样作为查询词——编排层已保证只在「本地没有」时才来。
 
-    official_first 打开时先限定官方域搜一次（超时压到 6 秒），空手**或搜到的
-    官方页与查询主题不相关**（ADR-0063，如问河北选科却搜到河北农业普查）
-    再放开全网。
+    official_first 打开时先限定官方域搜一次（超时压到 6 秒），搜到的条目逐条
+    按查询主题词核对（ADR-0081，如问河北赋分却搜到招标公告/招生章程 PDF），
+    不足 max_results 时用全网结果补位；补位结果仍按域名打 tier——凡不在官方
+    域表里的就是 unknown，转载页不会因为落在 edu.cn 就继承 official。
     """
     w = web_cfg(cfg)
     if not enabled(cfg):
@@ -782,7 +1045,7 @@ def search(question, cfg, rid="-", provinces=None):
     q = str(question or "").strip()
     if not q:
         return []
-    official = _rules(w, "official_domains", DEFAULT_OFFICIAL)
+    official = _official_rules(w, rid)
     unofficial = _rules(w, "content_farm_domains", DEFAULT_UNOFFICIAL)
     timeout = max(1, _int(w, "timeout", 10))
     limit = max(1, _int(w, "max_results", 4))
@@ -797,68 +1060,106 @@ def search(question, cfg, rid="-", provinces=None):
                  rid, "、".join(provs), "问题点名" if named else "档案兜底",
                  "、".join(pdom))
     t_all = time.time()
+    # 有省份时官方域只剩「国家层面 + 该省考试机构域」（ADR-0081）：他省考试院
+    # 与整套 edu.cn 都不再升格为 official；回落到全网的结果同样按此打档。
+    tier_rules = _official_for(provs, official, pdom)
+    # 只对 official_first 的调用逐条核主题：详细规划/直答检索靠的是召回，
+    # 多核一遍会把学习计划类结果误杀。
+    # topic_grade 打开时字符串门槛让位给模型判定（选科↔选考科目这类写法差异
+    # 只有语义能兜住）；模型不可用时仍用 terms 兜底，所以两条都留。
+    grade = bool(w.get("topic_grade")) and bool(w.get("official_first"))
+    terms = _topic_terms(q) if (w.get("official_first") and not grade) else []
+    cap = limit * 2 if grade else limit
+    seen = set()
+    raw_n = 0
 
-    results = None
+    def _take(raw, room):
+        """原始 results → 带 tier 的字典：去重、裁正文、逐条核主题。"""
+        kept = []
+        for res in raw or []:
+            if len(kept) >= room:
+                break
+            if not isinstance(res, dict):
+                continue
+            url = _clean_url(res.get("url"))
+            if not url or url in seen:
+                continue
+            content = str(res.get("content") or "").strip()
+            if not content:
+                # 空正文宁可不放：进证据列表就是「看着有依据、实际什么都没有」
+                continue
+            seen.add(url)
+            domain = _host(url)
+            tier = _tier(domain, tier_rules, unofficial)
+            if provs:
+                # 整域规则 gov.cn 同时覆盖省级 *.gov.cn——「河北」题挂上开封市政府、
+                # 12371 党建网就是这么来的（ADR-0081 复测）。判定沿用挂链闸门同一套
+                # （ADR-0071/0075）：国家层面看 is_national_domain，本省看省域表别名。
+                national = is_national_domain(domain) or domain.endswith(".www.gov.cn")
+                in_prov = domain_in_province(domain, provs)
+                if not national and not in_prov and domain.endswith(".gov.cn"):
+                    # 他省/他市政府站发的是别的省的政策文件：放进来只会占名额
+                    # （河北题里的福建教育厅问答）。高校站/媒体站仍留 unknown 作参考。
+                    LOG.info("[%s] W-05 丢弃他省政府站 | %s | %s",
+                             rid, domain, str(res.get("title") or "")[:40])
+                    continue
+                if tier == "official" and not (national or in_prov):
+                    tier = "unknown"
+            # official 条目只看标题（ADR-0081 线上补强）：正文顺带一句主题词
+            # 不能让它冒充政策依据；非 official 条目仍用标题 + 正文，留住转载页的召回。
+            if terms and not _topic_hit(res, terms, title_only=(tier == "official")):
+                LOG.info("[%s] W-05 丢弃非主题条目 | tier=%s | %s | %s",
+                         rid, tier, domain, str(res.get("title") or "")[:40])
+                continue
+            kept.append({
+                "title": str(res.get("title") or url)[:120],
+                "url": url,
+                "content": content[:_CONTENT_CLIP],
+                "domain": domain,
+                "tier": tier,
+                "official": tier == "official",
+                "published": _norm_date(res.get("published_date") or res.get("published")),
+            })
+        return kept
+
+    pool = []
     if w.get("official_first") and (official or pdom):
-        if named:
-            # 点名了省份：先只在该省官方域里搜（此前用通用域，edu.cn 把院校站也放进来了）
-            primary = pdom or official
-        else:
-            # 档案兜底（ADR-0075）：省域只是补充，通用官方域必须一起搜，
-            # 否则「强基计划」这类全国题会被限死在北京考试院。
-            primary = list(official) + [d for d in pdom if d not in official]
-        results = _fetch(q, w, rid, primary, min(timeout, 6))
-        # 省域限定检索本身就是相关性保证，不再用主题词卡它。实测：上海考试院
-        # 的「上海招考热线」首页标题里没有「选科」二字，被 _relevance_ok 判成
-        # 不相关 → W-05 回落通用官方域 → 检回中国大学生在线、北京教育考试院。
-        if results and not named and not _relevance_ok(results, q):
-            # 官方域有结果但文不对题：不能拿它当政策依据（家长点开是农业普查）。
-            # 回落全网再搜一轮，官方条目仍会优先排（其 tier 更高）。
-            LOG.warning("[%s] W-05 官方域结果与查询主题不相关，回落全网 | 查询=%s | 官方页标题=%s",
-                        rid, q[:40], str((results[0] or {}).get("title") or "")[:40])
-            results = None
-        if not results and pdom:
+        # 点名了省份：只在该省官方域里搜（无省域表时退回通用官方域）。
+        # 档案兜底（ADR-0075）：省域只是补充，通用官方域必须一起搜，
+        # 否则「强基计划」这类全国题会被限死在北京考试院。
+        primary = _fetch_domains((pdom or official) if named else tier_rules)
+        raw = _fetch_any(q, w, rid, primary, min(timeout, 6))
+        raw_n += len(raw or [])
+        pool = _take(raw, cap)
+        if not pool and named and pdom:
             # 本省域空手：退一步用通用官方域（国务院/教育部），仍空则回落全网。
-            results = _fetch(q, w, rid, official, min(timeout, 6))
-            if results and not _relevance_ok(results, q):
-                results = None
-        if results:
-            LOG.info("[%s] W-03 官方域优先命中 %d 条 | 域=%s",
-                     rid, len(results), ("本省·" + "、".join(provs)) if pdom else "通用")
-    if not results:
-        results = _fetch(q, w, rid, None, timeout)
-    if results is None:
-        return []
-
-    tier_rules = list(official)
-    for d in pdom:
-        if d not in tier_rules:
-            tier_rules.append(d)
-
-    out, seen = [], set()
-    for res in results:
-        if len(out) >= limit:
-            break
-        if not isinstance(res, dict):
-            continue
-        url = _clean_url(res.get("url"))
-        if not url or url in seen:
-            continue
-        content = str(res.get("content") or "").strip()
-        if not content:
-            # 空正文宁可不放：进证据列表就是「看着有依据、实际什么都没有」
-            continue
-        seen.add(url)
-        domain = _host(url)
-        tier = _tier(domain, tier_rules, unofficial)
-        out.append({
-            "title": str(res.get("title") or url)[:120],
-            "url": url,
-            "content": content[:_CONTENT_CLIP],
-            "domain": domain,
-            "tier": tier,
-            "official": tier == "official",
-        })
+            raw = _fetch_any(q, w, rid, _fetch_domains(official), min(timeout, 6))
+            raw_n += len(raw or [])
+            pool = _take(raw, cap)
+        if pool:
+            LOG.info("[%s] W-03 官方域优先命中 %d 条（过滤后）| 域=%s",
+                     rid, len(pool),
+                     ("本省·" + "、".join(provs)) if pdom else "通用")
+    if len(pool) < cap:
+        raw = _fetch_any(q, w, rid, None, timeout)
+        raw_n += len(raw or [])
+        pool.extend(_take(raw, cap - len(pool)))
+    if grade and pool:
+        keep = _grade_by_llm(pool, q, cfg, rid)
+        if keep is None:
+            pool = [x for x in pool
+                    if _topic_hit(x, _topic_terms(q), title_only=(x["tier"] == "official"))]
+        else:
+            dropped = [x for i, x in enumerate(pool) if i not in keep]
+            for x in dropped[:4]:
+                LOG.info("[%s] W-12 语义判定丢弃 | %s | %s",
+                         rid, x["domain"], x["title"][:40])
+            pool = [x for i, x in enumerate(pool) if i in keep]
+    # 同档内新者优先（ADR-0082）：先按日期倒序，再稳定按档位——旧年度的
+    # 实施方案不该压过今年更新的问答，但 official 仍永远排在 unknown 前面。
+    pool.sort(key=lambda x: x.get("published") or "", reverse=True)
+    pool.sort(key=lambda x: _TIER_RANK.get(x["tier"], 9))
+    out = pool[:limit]
     counts = {t: sum(1 for x in out if x["tier"] == t)
               for t in ("official", "unofficial", "unknown")}
     if out:
@@ -868,5 +1169,5 @@ def search(question, cfg, rid="-", provinces=None):
     else:
         # 空手只留普通日志，W-02 由 server 统一记，避免同一事件两个码
         LOG.info("[%s] 联网检索空手（响应 %d 条，过滤后 0 条）| %.1fs",
-                 rid, len(results), time.time() - t_all)
+                 rid, raw_n, time.time() - t_all)
     return out

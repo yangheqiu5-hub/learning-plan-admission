@@ -23,6 +23,7 @@
 | `qc_opening_check.py` | 一句话答案首句与尾章格式（ADR-0076） |
 | `qc_ops_check.py` | 运维口径、告警、日志清理 |
 | `qc_policy_need_check.py` | 政策题分层判据 |
+| `qc_web_search_check.py` | 联网主题逐条过滤与官方域收窄（ADR-0081/0082，离线桩掉网络出口） |
 | `qc_route_check.py` | 模型路由双轨接线（ADR-0051） |
 | `qc_tunnel_check.py` | 隧道来源判定、管理台 404/401 |
 | `qc_type_flow_check.py` | 题型分流与报告链（ADR-0045/0049） |
@@ -56,6 +57,7 @@
 | `qc_detail_plan_golden.py` | 真实链路（可先用 `--prepare-only` 跑离线准备段） |
 | `qc_llm_sample.py` / `qc_eval_corpus.py` / `qc_cluster_corpus.py` | 本地语料/评测数据 + LLM 或 kotaemon venv |
 | `qc_uni_corpus.py` / `qc_uni_verify.py` | 本地院校语料/PDF 真值目录 |
+| `qc_web_probe.py` | 联网 official 主题/归属线上探针（烧检索配额，需 key，含空手率闸门） |
 
 ## tests/fixtures/
 

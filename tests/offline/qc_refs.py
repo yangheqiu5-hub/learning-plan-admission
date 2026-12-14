@@ -298,7 +298,8 @@ def main():
     print("ADR-0063 追问轮查询补主语 + 官方域相关性门槛")
     print("")
 
-    from core.websearch import is_short_followup, followup_query, _relevance_ok  # noqa: E402
+    from core.websearch import is_short_followup, followup_query, _topic_terms, _topic_hit  # noqa: E402
+    from core import websearch as _ws  # noqa: E402
 
     # 2026-12-08 14:13 实测：先问「北京采用哪一种选科模式」，追问「河北呢」——
     # 联网拿「河北呢」原文去搜，命中「河北省第四次全国农业普查」「河北大学新闻」，
@@ -316,14 +317,23 @@ def main():
     check("追问改写：无上文时原样返回",
           followup_query("河北呢", "") == "河北呢")
 
-    # 相关性门槛：官方域有结果但文不对题 → 判不相关，回落全网
+    # 主题门槛（ADR-0081 起逐条核，不再整批放行）：官方域有结果但文不对题 → 丢该条
     _bad = [{"title": "河北省第四次全国农业普查", "content": "农业普查"},
             {"title": "向新时代报告①河大百年", "content": "河北大学"}]
-    check("相关性：河北农普/河大 ≠ 选科主题", not _relevance_ok(_bad, "河北呢 选科"))
+    check("相关性：河北农普/河大 ≠ 选科主题",
+          not _topic_hit(_bad[0], _topic_terms("河北呢 选科")))
     check("相关性：真选科内容通过",
-          _relevance_ok([{"title": "河北省公布高考改革实施方案", "content": "3+1+2 选科"}],
-                        "河北呢 选科"))
-    check("相关性：查询无主题词时放行（不误杀）", _relevance_ok(_bad, "河北呢"))
+          _topic_hit({"title": "河北省公布高考改革实施方案", "content": "3+1+2 选科"},
+                     _topic_terms("河北呢 选科")))
+    check("相关性：查询无主题词时无从判断（terms 空）", _topic_terms("河北呢") == [])
+    # ADR-0081：edu.cn 整域覆盖所有高校（含独立学院/转载站），不能当官方域；
+    # 问某省时他省考试院域也不升格，否则河北题挂北京文件。
+    check("官方域：edu.cn 规则被忽略",
+          "edu.cn" not in _ws._official_rules({"official_domains": ["gov.cn", "edu.cn"]}))
+    check("官方域：问河北时北京域不升格",
+          _ws._official_for(["河北"], ["gov.cn", "bjeea.cn", "moe.gov.cn"],
+                            ["hebeea.edu.cn"]) == ["gov.cn", "moe.gov.cn", "hebeea.edu.cn"])
+    check("主题词：赋分压过高考试题", _topic_terms("河北 高考赋分办法") == ["赋分"])
 
     print("")
     print("ADR-0064 追问还原成完整问句（检索每轮重新开始）")
