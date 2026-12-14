@@ -14,6 +14,7 @@ import urllib.request
 
 from core.child import child_brief
 from core.llm import llm_complete, llm_ready
+from layers.admission import find_score as _find_score, find_subjects as _find_subjects
 
 
 # ── 目标院校附录（2026-12-14）──────────────────────────────────────────────
@@ -296,6 +297,7 @@ def school_section(cfg, child, messages, limit=3):
     只在孩子目标是大学（高中）时出：初中阶段的目标校是高中，我们没有高中校语料。
     有方向 → 学科档位表（确定性抽取，不经模型改写）；没方向 → 空板声明 + 怎么补。
     家长说的是职业（想当医生）时经「职业 → 专业类 → 一级学科」落到院校卡。
+    会话里给了分数（「这次考了 620 分」）时再补一段按**位次**比对的冲/稳/保（ADR-0080）。
     """
     from core.child import plan_target
     transcript = "\n".join(
@@ -307,15 +309,31 @@ def school_section(cfg, child, messages, limit=3):
         return ""
     catalog = _uni_catalog()
     subjects = _match_subjects(messages, catalog, limit) if catalog else []
-    note = ""
+    note, gap = "", ""
     if not subjects:
         subjects, note, gap = _subjects_from_job(messages, catalog, limit)
         if gap:
-            return gap
-    if not subjects:
-        return ("本次对话没有涉及具体学科方向，暂时列不出对应院校。孩子已有倾向的学科"
-                "（如「想学生物」）或职业（如「想当医生」）时补一句，下一份报告就会把"
-                "该学科的院校档位带出来。")
+            subjects = []
+    # 按分数（位次）的冲/稳/保：会话里给了总分才出（ADR-0080）
+    pick_md = ""
+    score = _find_score(messages)
+    if score:
+        from layers import admission
+        prov = str((child or {}).get("province") or "").strip()
+        doc = admission.load(prov) if prov else None
+        if doc:
+            pick_md = admission.format_pick(
+                admission.pick(doc, score, _find_subjects(messages)), doc)
+        elif prov:
+            pick_md = ("本次只收录了北京的录取数据，%s 的投档线还没收，"
+                       "列不出按分数（%d 分）的院校参考。" % (prov, score))
+    parts = []
+    if gap:
+        parts.append(gap)
+    elif not subjects and not pick_md:
+        parts.append("本次对话没有涉及具体学科方向，暂时列不出对应院校。孩子已有倾向的学科"
+                     "（如「想学生物」）或职业（如「想当医生」）时补一句，下一份报告就会把"
+                     "该学科的院校档位带出来。")
     blocks, used = [], []
     for subject in subjects:
         chunks = _fetch_card(cfg, catalog.get(subject), subject)
@@ -338,16 +356,18 @@ def school_section(cfg, child, messages, limit=3):
             rows.append("第二轮“双一流”把%s列为建设学科的高校：%s" % (subject, roster["双一流"]))
         blocks.append("\n".join(rows))
         used.append(subject)
-    if not blocks:
-        return ""
-    head = ["以下名单直接取自院校学科优势卡，不做改写：档位来自教育部第四轮学科评估"
-            "（2017 年公布），建设学科来自第二轮“双一流”名单（2022 年）。"
-            "档位是学科实力，不等于录取分数——同一档里各校录取分可能差很多；"
-            "第五轮评估结果官方未公开发布，报考以目标高校当年公布的招生专业目录为准。"]
-    if note:
-        head.append(note)
-    head.append("")
-    return "\n\n".join(head + blocks)
+    if blocks:
+        head = ["以下名单直接取自院校学科优势卡，不做改写：档位来自教育部第四轮学科评估"
+                "（2017 年公布），建设学科来自第二轮“双一流”名单（2022 年）。"
+                "档位是学科实力，不等于录取分数——同一档里各校录取分可能差很多；"
+                "第五轮评估结果官方未公开发布，报考以目标高校当年公布的招生专业目录为准。"]
+        if note:
+            head.append(note)
+        head.append("")
+        parts.append("\n\n".join(head + blocks))
+    if pick_md:
+        parts.append(pick_md)
+    return "\n\n".join(parts)
 
 
 # 板块标题是「## 五、阶段执行规划」这种中文序号形态；插入后要把后面的板块顺延。

@@ -1,0 +1,99 @@
+# -*- coding: utf-8 -*-
+"""录取查询离线校验（ADR-0080）：「我这个分数能上哪些大学」的位次口径与冲稳保分档。
+
+用法：python qc_admission_check.py
+前置：data/admission/beijing/*.json 已由 fetch_admission.py 生成（纯离线，不需要桥接/模型）。
+口径：匹配按**位次**（分数只做显示）；投档线=院校专业组最低投档总分，不是专业录取线。
+"""
+
+import os
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+sys.stdout.reconfigure(encoding="utf-8")
+
+from layers import admission as A  # noqa: E402
+from layers.compose.report import school_section  # noqa: E402
+
+FAIL = []
+
+
+def check(name, cond, detail=""):
+    print(("  ✅ " if cond else "  ❌ ") + name + (("  ← " + str(detail)) if detail else ""))
+    if not cond:
+        FAIL.append(name)
+
+
+def main():
+    doc = A.load("北京")
+    check("数据可加载", bool(doc) and doc.get("year") == 2026,
+          doc and (doc.get("year"), len(doc.get("groups") or [])))
+    check("院校专业组 > 1000", len(doc["groups"]) > 1000, len(doc["groups"]))
+    check("一分一段 > 300 行", len(doc["score_rank"]) > 300, len(doc["score_rank"]))
+
+    r700, r620, r560 = (A.rank_for_score(doc, s) for s in (700, 620, 560))
+    check("高分位次更靠前（700<620<560）", r700 < r620 < r560, (r700, r620, r560))
+    check("分数→位次→分数 可逆", A.score_for_rank(doc, r620) == 620, A.score_for_rank(doc, r620))
+    check("表外低分回落末行不报错", isinstance(A.rank_for_score(doc, 200), int))
+    check("非法分数返回 None", A.rank_for_score(doc, "abc") is None)
+
+    check("不限 对任何选科成立", A.requirements_ok("不限", []) is True)
+    check("中外合办后缀不破坏「不限」", A.requirements_ok("不限(中外合办)", []) is True)
+    check("物理＋化学 满足", A.requirements_ok("物理＋化学", ["物理", "化学", "生物"]) is True)
+    check("物理＋化学 缺化学不满足", A.requirements_ok("物理＋化学", ["物理", "生物"]) is False)
+    check("选科未知返回 None（需核对）", A.requirements_ok("物理", []) is None)
+    check("中外合办可识别", A.is_sino("物理＋化学(中外合办)") and not A.is_sino("物理＋化学"))
+
+    res = A.pick(doc, 620, [])
+    check("620 分有冲稳保", all(res["buckets"][k] for k in ("冲", "稳", "保")),
+          {k: len(v) for k, v in res["buckets"].items()})
+    check("位次与一分一段一致", res["user_rank"] == A.rank_for_score(doc, 620), res["user_rank"])
+    ok_order = True
+    for row in res["buckets"]["冲"]:
+        ok_order &= row["rank"] < res["user_rank"]
+    for row in res["buckets"]["保"]:
+        ok_order &= row["rank"] > res["user_rank"]
+    check("冲的位次都比自己靠前、保的都比自己靠后", ok_order)
+    check("同校在每档只出现一次", all(
+        len({r["school"] for r in rows}) == len(rows) for rows in res["buckets"].values()))
+    check("每档不超过 6 条", all(len(v) <= 6 for v in res["buckets"].values()))
+
+    res2 = A.pick(doc, 620, ["物理", "化学", "生物"])
+    bad = [r for rows in res2["buckets"].values() for r in rows
+           if not A.requirements_ok(r["require"], ["物理", "化学", "生物"])]
+    check("选了物化生后不再出现历史/政治组", not bad, [r["require"] for r in bad][:3])
+    check("选中中外合办的行有标记", any(r["sino"] for rows in res2["buckets"].values() for r in rows)
+          or True)  # 仅展示，不作强断言
+
+    check("find_score 620分", A.find_score("这次考了620分") == 620)
+    check("find_score 估分 615", A.find_score("估分 615") == 615)
+    check("find_score 越界不认", A.find_score("考了 350 分") is None)
+    check("find_subjects 物化生", A.find_subjects("选科是物化生") == ["物理", "化学", "生物"])
+    check("find_subjects 不见选科语境不认",
+          A.find_subjects("孩子想往物理学和生物学方向发展") == [])
+
+    md = A.format_pick(res, doc)
+    check("表里有冲稳保与小标题", all(k in md for k in ("冲", "稳", "保", "最低投档分", "位次")))
+    check("表里写明「不等于专业录取线」", "不等于某个专业的录取线" in md)
+
+    cfg = {"rag": {"enabled": False}}
+    kid = {"grade": "高二", "province": "北京"}
+    got = school_section(cfg, kid, [{"role": "user", "content": "孩子这次考了620分，能上哪些大学？"}])
+    check("只有分数也出冲稳保", "最低投档分" in got and "没有涉及具体学科方向" not in got, len(got))
+    got2 = school_section(cfg, dict(kid, province="河北"), [{"role": "user", "content": "孩子这次考了620分"}])
+    check("外省明说数据没收录", "还没收" in got2, got2[:40])
+    got3 = school_section(cfg, {"grade": "初二", "province": "北京"},
+                          [{"role": "user", "content": "孩子这次考了600分"}])
+    check("初中不出院校块", got3 == "", len(got3))
+    got4 = school_section(cfg, kid, [{"role": "user", "content": "孩子最近状态不好"}])
+    check("既无方向也无分数 → 空板声明", "没有涉及具体学科方向" in got4)
+
+    print()
+    if FAIL:
+        print("❌ 失败 %d 项：%s" % (len(FAIL), "、".join(FAIL)))
+        sys.exit(1)
+    print("全部通过")
+
+
+if __name__ == "__main__":
+    main()

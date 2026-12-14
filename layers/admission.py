@@ -1,0 +1,249 @@
+# -*- coding: utf-8 -*-
+"""录取数据查询：「我这个分数能上哪些大学」——按**位次**比对官方投档线（ADR-0080）。
+
+为什么按位次而不是分数：投档线每年随试题难度浮动，同分不同年位次差很大；位次跨年可比。
+分数只用于显示（家长看得懂），匹配一律走 一分一段 → 位次。
+
+数据：data/admission/<province>/<year>.json（fetch_admission.py 生成），不进检索语料。
+
+对外（报告与回答共用）：
+    load(province, year=None)                  → doc 或 None（省份/年份没数据）
+    rank_for_score(doc, score)                 → 累计位次（该分数的全市位次上限）
+    score_for_rank(doc, rank)                  → 位次大致对应的分数
+    requirements_ok(require, subjects)         → True/False/None（None=选科未知，需家长核对）
+    pick(doc, score, subjects=(), per_bucket=6) → {"user_rank", "buckets": {"冲","稳","保"}}
+    format_pick(res, doc)                      → Markdown 表
+
+口径：投档线是「院校专业组最低投档总分」，不是专业录取线；同分再比语文/数学/外语。
+"""
+
+import json
+import os
+import re
+
+HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+ADMISSION_ROOT = os.path.join(HERE, "data", "admission")
+
+# 已收录的省份（数据目录名 → 中文名）；报告里按档案省份落地
+PROVINCE_DIR = {"北京": "beijing"}
+
+_CN_SUBJECT = {"物理": "物理", "化学": "化学", "生物": "生物", "历史": "历史",
+               "政治": "思想政治", "思想政治": "思想政治", "地理": "地理"}
+_SUBJECT_ALIAS = {"物": "物理", "化": "化学", "生": "生物", "史": "历史", "政": "思想政治",
+                  "地": "地理"}
+
+_CACHE = {}
+
+# 冲稳保按位次比 r = 专业组位次 / 我的位次：r<1 表示专业组录取位次更靠前（更难）
+_BUCKETS = (("冲", 0.75, 0.98), ("稳", 0.98, 1.12), ("保", 1.12, 1.35))
+
+
+def _years(province):
+    d = os.path.join(ADMISSION_ROOT, PROVINCE_DIR.get(province, province))
+    if not os.path.isdir(d):
+        return []
+    return sorted(int(fn[:4]) for fn in os.listdir(d) if re.fullmatch(r"\d{4}\.json", fn))
+
+
+def load(province="北京", year=None):
+    """读某省某年的录取数据；year 缺省取最新一年。无数据返回 None（调用方明说没有）。"""
+    pdir = PROVINCE_DIR.get(province, province)
+    if year is None:
+        ys = _years(province)
+        if not ys:
+            return None
+        year = ys[-1]
+    path = os.path.join(ADMISSION_ROOT, pdir, "%s.json" % year)
+    try:
+        mt = os.path.getmtime(path)
+    except OSError:
+        return None
+    key = (path, mt)
+    if key not in _CACHE:
+        with open(path, "r", encoding="utf-8") as f:
+            _CACHE.clear()
+            _CACHE[key] = json.load(f)
+    return _CACHE[key]
+
+
+def rank_for_score(doc, score):
+    """分数 → 累计位次（该分数段的全市位次上限）。表外低分用末行累计。"""
+    try:
+        s = int(score)
+    except (TypeError, ValueError):
+        return None
+    rows = (doc or {}).get("score_rank") or []
+    if not rows:
+        return None
+    first = rows[0]
+    if first.get("gt") and s >= first["score"]:
+        return first["cum"]
+    best = None
+    for r in rows:
+        if r.get("gt") or r["score"] > s:
+            continue
+        best = r
+        if r["score"] == s:
+            return r["cum"]
+    if best:
+        return best["cum"]
+    # 低于表底：按末行累计位次算（比表中所有人都靠后），并在 pick 里标注
+    return rows[-1]["cum"] if not rows[-1].get("gt") else None
+
+
+def score_for_rank(doc, rank):
+    """位次 → 大致分数（取累计人数首次覆盖该位次的那一行）。"""
+    rows = (doc or {}).get("score_rank") or []
+    try:
+        n = int(rank)
+    except (TypeError, ValueError):
+        return None
+    for r in rows:
+        if r["cum"] >= n:
+            return r["score"]
+    return rows[-1]["score"] if rows else None
+
+
+def requirements_ok(require, subjects):
+    """选科要求是否满足：True 满足 / False 不满足 / None 选科未知（需家长核对）。
+
+    「不限」「不限(中外合办)」对谁都满足；其余按「＋」拆开，要求逐项都得选。
+    """
+    req = str(require or "").strip()
+    base = re.sub(r"[（(].*?[）)]", "", req)
+    if not base or base == "不限":
+        return True
+    need = [x for x in re.split(r"[＋+]", base) if x]
+    if not need:
+        return True
+    have = {_CN_SUBJECT.get(str(s).strip(), _CN_SUBJECT.get(str(s).strip()[:1], ""))
+            for s in (subjects or [])}
+    have = {h for h in have if h}
+    if not have:
+        return None
+    return all(n in have for n in need)
+
+
+def is_sino(req):
+    return "中外合办" in str(req or "")
+
+
+def pick(doc, score, subjects=(), per_bucket=6):
+    """按位次把院校专业组分成 冲/稳/保。返回 None 表示分数或数据不可用。
+
+    同校多个专业组只保留最贴近你位次的一个（避免一张表全是同一所大学）。
+    选科未知时不过滤，行上标 need_check，让家长自己核对专业组要求。
+    """
+    urank = rank_for_score(doc, score)
+    if not urank:
+        return None
+    buckets = {"冲": [], "稳": [], "保": []}
+    for g in (doc or {}).get("groups") or []:
+        ok = requirements_ok(g.get("require"), subjects)
+        if ok is False:
+            continue
+        gr = rank_for_score(doc, g.get("score"))
+        if not gr:
+            continue
+        r = gr / float(urank)
+        bucket = next((b for b, lo, hi in _BUCKETS if lo <= r < hi), None)
+        if not bucket:
+            continue
+        buckets[bucket].append({
+            "school": g.get("school"), "group": g.get("group"), "require": g.get("require"),
+            "score": g.get("score"), "rank": gr, "ratio": round(r, 3),
+            "sino": is_sino(g.get("require")), "need_check": ok is None,
+        })
+    out = {}
+    for name, rows in buckets.items():
+        # 同校只留最贴近位次的一组
+        best = {}
+        for row in rows:
+            key = row["school"]
+            if key not in best or abs(row["ratio"] - 1) < abs(best[key]["ratio"] - 1):
+                best[key] = row
+        rows = sorted(best.values(), key=lambda x: (abs(x["ratio"] - 1), x["score"]))
+        out[name] = rows[:per_bucket]
+    rows_sr = doc.get("score_rank") or []
+    floor = rows_sr[-1]["score"] if rows_sr and not rows_sr[-1].get("gt") else None
+    below = bool(floor is not None and int(score) < floor)
+    return {"user_rank": urank, "score": int(score), "buckets": out,
+            "total": {k: len(v) for k, v in buckets.items()},
+            "below_floor": below, "floor": floor}
+
+
+def find_score(text):
+    """从家长原话里找高考总分：『620分』『总分 620』『估分 620』——只认 400–750。"""
+    t = str(text or "")
+    pats = (r"(\d{3})\s*分", r"(?:总分|估分|考了|考|分数|成绩)\s*[:：]?\s*(\d{3})")
+    for pat in pats:
+        for m in re.finditer(pat, t):
+            v = int(m.group(1))
+            if 400 <= v <= 750:
+                return v
+    return None
+
+
+_SEL_WORDS = re.compile(r"选科|选了|选的是|组合|科目|加|考")
+
+
+def find_subjects(text):
+    """从原话里找**选科**：「物化生」「选了物理、化学、生物」——只认 6 科。
+
+    单一的「物理/生物」必须是选科语境（±12 字内有「选科/选了/组合/科目」），
+    否则「想往物理学方向发展」会被误当成选了物理（方向 ≠ 选科）。
+    """
+    t = str(text or "")
+    out = []
+    # 连写（物化生 / 物化史 / 理化生）本身就是选科写法
+    for m in re.finditer(r"物化生|物化地|物化政|物化史|物生史|物生地|史地政|理化生|政史地", t):
+        for ch in m.group(0):
+            s = _SUBJECT_ALIAS.get(ch)
+            if s and s not in out:
+                out.append(s)
+    if out:
+        return out[:3]
+    for m in re.finditer(r"(物理|化学|生物|历史|政治|地理)", t):
+        window = t[max(0, m.start() - 12):m.end() + 12]
+        if not _SEL_WORDS.search(window):
+            continue
+        s = _CN_SUBJECT.get(m.group(1))
+        if s and s not in out:
+            out.append(s)
+    return out[:3]
+
+
+def format_pick(res, doc):
+    """冲/稳/保 → Markdown。位次为主、分数为辅（ADR 一致口径）。"""
+    if not res:
+        return ""
+    y = (doc or {}).get("year")
+    prov = (doc or {}).get("province") or "北京"
+    rank = res["user_rank"]
+    head = ["### 按本次分数的院校专业组参考（%s %s 本科普通批）" % (prov, y), "",
+            "你的分数 %d 分，对应全市约第 %d 名（一分一段累计位次）。下表按**位次**比对，"
+            "分数与位次换算取自同一年的一分一段；「冲」= 录取位次比你靠前，"
+            "「稳」= 与你相当，「保」= 比你靠后。" % (res["score"], rank), "",
+            "> 投档线是院校专业组的最低投档总分，不等于某个专业的录取线；同分再比语文/数学/外语。"
+            "标注「需核对选科」的行表示尚未确认孩子的选科，请对照专业组要求。", ""]
+    if res.get("below_floor"):
+        head.insert(4, "> 你的分数低于一分一段表覆盖范围（表中最低 %d 分），下表只说明与本科表内"
+                       "最低分院校组的差距，不代表录取希望。" % res["floor"])
+    lines = list(head)
+    for bucket in ("冲", "稳", "保"):
+        rows = res["buckets"].get(bucket) or []
+        if not rows:
+            continue
+        lines += ["| %s | 院校 | 专业组 | 选科要求 | %s 最低投档分 | 对应位次 |" % (bucket, y),
+                  "|---|---|---|---|---|---|"]
+        for r in rows:
+            flags = []
+            if r["sino"]:
+                flags.append("中外合办")
+            if r["need_check"]:
+                flags.append("需核对选科")
+            note = ("（%s）" % "、".join(flags)) if flags else ""
+            lines.append("| %s | %s%s | %s | %s | %d | %d |" % (
+                bucket, r["school"], note, r["group"], r["require"], r["score"], r["rank"]))
+        lines.append("")
+    return "\n".join(lines).strip()

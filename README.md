@@ -36,6 +36,7 @@ ADR-0032）；联网兜底升级为答案级触发（挑证模型判 `answerable
 高中报告在「阶段执行规划」之后固定多一块「目标院校与学科优势」（名单代码注入，ADR-0079）
 录取数据：`python fetch_admission.py --province beijing`（用 `rag/kotaemon/.venv` 跑，需 pymupdf）
 每年 7 月更新投档线+一分一段到 `data/admission/<省>/<年>.json`，`--check` 复核（ADR-0080）
+查询层 `layers/admission.py`（位次为主、分数为辅，冲/稳/保），离线校验 `python qc_admission_check.py`（31 断言）
 直连生成（信息已够）；两版同口径重检索；旧 JSON 报告退役。
 验收：`qc_flow_check.py`（六题）+ `node qc_deep_mode_check.js`（29 断言）+ `qc_type_flow_check.py`（off/auto 双口径 27 断言）。
 **2026-11-11 起检索先行**：`rag_search` 前置，判定模型拿裁剪后的资料一次产出类型 + 追问 + 决策树，
