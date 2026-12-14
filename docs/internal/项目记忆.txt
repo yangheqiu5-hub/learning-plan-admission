@@ -1,5 +1,5 @@
 启程 · 学业规划助手（本地版）—— 项目记忆
-最后更新：2026-12-15
+最后更新：2026-12-16
 维护人：产品 + AI 协作
 用途：给后续接手的人或 AI 快速建立上下文。改动代码/规则前先读这里，再看 README。
 
@@ -2088,6 +2088,7 @@ doc/企微问答知识库.xlsx  394 条阿留/e生涯实测问答（字数基准
 【验证】高中+方向→六、目标院校与学科优势（档位表）七～十顺延；高中+无方向→空板声明；
   初中→不插块；补问单测五例；qc_report_gate 15/15、qc_next_q_check 14/14、
   qc_profile_check 46/46、node qc_report_gate 通过。
+<<<<<<< HEAD:docs/internal/项目记忆.txt
 
 【2026-12-14 云端发布 + 名单召回补齐（152.136.116.58 :8779）】
 【发布方式】deploy/push.sh（118 文件，HEAD 30358d7 → 95e112b，重启+健康通过）；
@@ -2378,3 +2379,64 @@ doc/企微问答知识库.xlsx  394 条阿留/e生涯实测问答（字数基准
   （evidence/coverage/gate/kind/agent_id/slots/answer_note/profile_mask），不能塞成 prepare 子对象。
   已知待办：① 缺市级入学工作时间表独立文件 ② 档案年级为高中时问幼升小，年份槽位按档案推 2028（S-02）
   ③ admission manifest 的 name 仍是「高中选科」，与升学政策定位不符 ④ 云端发布需带 升学政策 语料+重建清单。
+=======
+【2026-12-14 联网检索主题错配：根因与两层收口（ADR-0081 / ADR-0082）】
+【触发】家长问「河北 赋分」这类题，联网 official 条目里进了招生章程 PDF、招标公告、
+  军士招生须知、硕士招生公告，甚至问河北挂「开封市人民政府」「福建教育厅问答」。
+  连问两轮「根源在哪」「能不能根除」，结论：不是单一原因，是四层叠加。
+【根因·四层】（1）代码 ~50%：official = 域名匹配，「官方」被当成「对题」；相关性是
+  批次级（4 条里 1 条对题就整批放行）且「非空即停」；点名省份时直接跳过相关性校验；
+  还把域名规则原样当 include_domains 外发给引擎。（2）搜索引擎 ~20%：include_domains
+  文档只说「限定域名」，实测按后缀匹配（写 gov.cn 等于搜所有省级政府站）；ranking 偏好
+  站内栏目首页；PDF 正文抽取乱序。（3）域名/词表数据 ~15%：模板默认 edu.cn 整域覆盖所有
+  高校（转载页=官方）；省域表只有考试院域、没有地市别名；主题词表缺同义（选科↔选考科目）。
+  （4）验证口径 ~15%（根因中的根因）：旧验收只断言「能检到/会回落」，从不逐条核对
+  official 的主题与属地 → 批次级 bug 从 ADR-0063 活到现在。
+【做法·ADR-0081】删除 _relevance_ok，换 _topic_terms（强词优先）+ _topic_hit（逐条）；
+  official 与 PDF 只看标题（正文顺带提一句不算对题，sdzk 政策问答就是这么漏的）；
+  未命中记 W-05 丢弃，不足 max_results 用全网补位；_official_rules 忽略残留 edu.cn（W-09）；
+  _official_for 收窄成「国家层面 + 该省考试机构域」；选科复测又补三条：同义词
+  _TOPIC_SYNONYM（选科↔选考）、泛词 _TOPIC_GENERIC（高考/报考不能单独撑命中）、
+  include_domains 外发前把整域 gov.cn 换成 www.gov.cn/moe.gov.cn/yz.chsi.com.cn，
+  且他省 *.gov.cn 直接丢弃（W-05 丢弃他省政府站）。
+【做法·ADR-0082】（1）参数：include_published_date 恒开、_norm_date 把 Tavily 的
+  RFC-822 与博查 ISO 统一成 YYYY-MM-DD（否则排序等于按星期几排）、结果带 published、
+  排序＝先日期倒序再稳定按档位（official 永远在前）；search_depth 默认 basic（advanced
+  2 credits，烧穿后 432 全灭），撞额度自动退回 basic 记 W-13；time_range /
+  filter_by_published_date 可配但默认关（政策原文常无发布日期，硬过滤会连
+  《XX 省高考综合改革实施方案》一起删）。（2）博查第二路 _fetch_bocha：Tavily 失败/空手
+  才顶上（W-10），isNavigational=true 直接丢（W-11，正是「考生咨询台/普通高考」这类
+  栏目页），datePublished 归一，域限定走 include（逗号分隔，根域/子域可控）；
+  web_search.bocha_api_key 留空则整条不生效、不外发。（3）topic_grade 语义判定（默认关，
+  W-12）：字符串门槛让位，候选池扩到 2×max_results，_grade_by_llm 一次批量判「省份/
+  考试类型/学段都对上」，失败/回空/格式坏一律退回 _topic_hit。（4）_exc_text 把 HTTP
+  响应体写进日志。
+【口径】宁可少一条官方依据，不挂错政策依据（「错依据」降级为「少一条」）。失效方向：
+  词表封闭必然漏新写法；栏目页/无标题 PDF 被丢是范式上限；属地靠拼音别名覆盖不了地市
+  （雄安 xiongan.gov.cn、石家庄 sjz.gov.cn 会被当他省政府站丢）。业界也没有零错范式
+  （QRG 是人工评级、CRAG/Self-RAG 是降错率），成熟终点是「错得可度量且可回归」。
+【验证】qc_web_search_check.py 73 条断言全绿（15 场景 + 26 条 ADR-0081/0082 新增 + 31 省
+  矩阵 + 覆盖数）、qc_refs.py 119 条全绿、py_compile 通过。线上：修复后 35 查询违规 0；
+  之后今天多轮探针（含 advanced 2 credits）把 Tavily 套餐用量打光，最后一次全量 35 查询
+  100% 空手，原文 HTTP 432「exceeds your plan's set usage limit」——不是代码回归。探针已加
+  空手率闸门（--max-empty-ratio 默认 0.34，超限 exit 4），就是为了不再出现「全空手也算
+  全部通过」的假绿。
+【坑】① Tavily 432 = 套餐用量超限（不是参数错），要把响应体读出来才看得出；② advanced
+  是 2 credits；③ include_domains 实测按后缀匹配，别把「整域规则」当「机构限定」外发；
+  ④ Tavily published_date 是 RFC-822；⑤ 探针空手率高时「违规 0」是真空绿。
+【未做·待定】① 额度恢复（换 key/升套餐）后重跑 `python qc_web_probe.py --config
+  D:/项目/261106/qicheng-consult/config.json --workers 4`，看违规 0 + 空手率 ≤34%；
+  ② 配 bocha_api_key 后看 W-10/W-11 是否按预期出现（第二路目前只有桩测，没有线上跑过）；
+  ③ 阳光高考 / 国务院政策文件库结构化直采（最彻底，但需抓取器；阳光高考直连 412 反爬）；
+  ④ 引用级 attribution 校验未做；⑤ 已知未修：教育部官网转载《浙江调整高考选考科目等级
+  赋分》会以 official 出现在河北题里（国家层面域+省份不匹配），修法二选一——默认开
+  topic_grade，或把「国家层面域但省份不匹配」纳入丢弃条件。
+【2026-12-16 合入主干（main）】本分支的 ADR-0081/0082 在 main 大改后合入：
+  main 期间主干自己加了 Serper provider（web_search.provider/serper_api_key，
+  2026-12-15）并移除了 edu.cn 官方域，本次合入把逐条主题过滤、引擎参数、
+  博查第二路、topic_grade 全部挂在 provider 之上（_fetch 分 tavily/serper 两条
+  出口，serper 走 site: 语法、organic.date 归一进 published）；测试脚本按主干
+  约定归位（qc_web_search_check.py → tests/offline/，qc_web_probe.py → tests/e2e/，
+  两处 sys.path 改为三级；qc_refs 断言改到 tests/offline/qc_refs.py，并把 main
+  的 2026-12-15/16 记忆段落保留下来）。合并后 qc_web_search_check 73 条、
+  qc_refs 全绿；线上仍待 Tavily 额度恢复。
