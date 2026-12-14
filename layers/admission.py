@@ -34,6 +34,16 @@ _SUBJECT_ALIAS = {"物": "物理", "化": "化学", "生": "生物", "史": "历
 
 _CACHE = {}
 
+
+def _norm_prov(prov):
+    """省份名归一化：档案里写「北京市」「上海市」，数据目录是「北京」「上海」。"""
+    t = str(prov or "").strip()
+    for suf in ("特别行政区", "自治区", "省", "市"):
+        if t.endswith(suf) and len(t) > len(suf):
+            t = t[: -len(suf)]
+            break
+    return t
+
 # 冲稳保按位次比 r = 专业组位次 / 我的位次：r<1 表示专业组录取位次更靠前（更难）
 _BUCKETS = (("冲", 0.75, 0.98), ("稳", 0.98, 1.12), ("保", 1.12, 1.35))
 
@@ -47,9 +57,10 @@ def _years(province):
 
 def load(province="北京", year=None):
     """读某省某年的录取数据；year 缺省取最新一年。无数据返回 None（调用方明说没有）。"""
-    pdir = PROVINCE_DIR.get(province, province)
+    prov = _norm_prov(province)
+    pdir = PROVINCE_DIR.get(prov, prov)
     if year is None:
-        ys = _years(province)
+        ys = _years(prov)
         if not ys:
             return None
         year = ys[-1]

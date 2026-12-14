@@ -26,6 +26,8 @@ def check(name, cond, detail=""):
 
 def main():
     doc = A.load("北京")
+    check("省份归一化：北京市 → 北京", A.load("北京市") is not None and A.load("北京市")["year"] == 2026)
+    check("省份归一化：上海市无数据返回 None", A.load("上海市") is None)
     check("数据可加载", bool(doc) and doc.get("year") == 2026,
           doc and (doc.get("year"), len(doc.get("groups") or [])))
     check("院校专业组 > 1000", len(doc["groups"]) > 1000, len(doc["groups"]))
