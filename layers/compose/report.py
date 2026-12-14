@@ -7,11 +7,216 @@
 缺的板块明示「本次对话未涉及」，不硬编。旧 JSON 版（build_report）已退役，仅留回滚代码。
 """
 import json
+import os
 import re
 import sys
+import urllib.request
 
 from core.child import child_brief
 from core.llm import llm_complete, llm_ready
+
+
+# ── 目标院校附录（2026-12-14）──────────────────────────────────────────────
+# 家长选了方向、报告把「这个方向学什么」讲清楚了，却答不出「有哪些大学、各自强在哪」
+# （2026-12-13 验收反馈：物理学/生物学两个方向，报告只有高中各阶段规划）。高中生
+# 的目标就是大学，所以报告尾部补一段**确定性**附录：学科名从对话里认，名单直接从
+# 院校优势卡里抽，不经模型改写——名单是教育部第四轮学科评估与第二轮双一流的原文，
+# 模型复述只会引入错校名。
+_KB_FILES = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(
+    os.path.abspath(__file__)))), "data", "kb_files.jsonl")
+_UNI_CACHE = {"mtime": -1.0, "map": {}}
+
+
+def _uni_catalog():
+    """院校优势卡：学科名 → 文件名（data/kb_files.jsonl，带 mtime 缓存）。"""
+    try:
+        mt = os.path.getmtime(_KB_FILES)
+    except OSError:
+        return {}
+    if mt == _UNI_CACHE["mtime"]:
+        return _UNI_CACHE["map"]
+    out = {}
+    try:
+        with open(_KB_FILES, "r", encoding="utf-8") as f:
+            for line in f:
+                line = line.strip()
+                if not line or "院校优势" not in line:
+                    continue
+                try:
+                    row = json.loads(line)
+                except Exception:
+                    continue
+                path = str(row.get("path") or "")
+                if ">" not in path:
+                    continue
+                subject = path.rsplit(">", 1)[-1].strip()
+                if subject and subject not in ("使用说明", "数据口径与核实说明"):
+                    out[subject] = str(row.get("file") or "")
+    except OSError:
+        return {}
+    _UNI_CACHE["mtime"] = mt
+    _UNI_CACHE["map"] = out
+    return out
+
+
+# 「方向」语境词：学科名只在家长这句话里说到方向时才算他选的方向，
+# 否则「数学要求高」「物理化学都要选」这类顺带一提会把名单一起拉进来。
+_DIR_WORDS = re.compile(r"方向|学科|专业|想往|想学|想走|考虑|报考|报什么|读|发展|倾向|喜欢|感兴趣|适合")
+
+
+def _match_subjects(messages, catalog, limit=3):
+    """家长点到的学科（长名优先，避免「生物医学工程」被「生物」抢走）。
+
+    只看**家长**说的话，且学科名附近要有方向语境词：顾问回答里的「数学要求高」
+    不算家长选的方向（2026-12-14 实测：只按字面匹配会把数学的名单一起拉进来）。
+    """
+    said = "\n".join(str(m.get("content") or "") for m in (messages or [])
+                     if isinstance(m, dict) and m.get("role") == "user")
+
+    def _occurs(name):
+        pos = said.find(name)
+        while pos >= 0:
+            window = said[max(0, pos - 15):pos + len(name) + 15]
+            if _DIR_WORDS.search(window):
+                return pos
+            pos = said.find(name, pos + 1)
+        return -1
+
+    hits = []
+    for subject in sorted(catalog, key=len, reverse=True):
+        if len(subject) < 2:
+            continue
+        pos = _occurs(subject)
+        if pos < 0:
+            # 家长口语里常省掉「学」（想往物理和生物方向发展）：短名只在没有更长的
+            # 学科名压着它时才算，否则「生物医学工程」会被当成「生物学」。
+            stem = subject[:-1] if subject.endswith("学") and len(subject) > 2 else ""
+            if not stem or any(stem in s and s != subject and s in said for s in catalog):
+                continue
+            pos = _occurs(stem)
+        if pos < 0:
+            continue
+        if any(subject in h or h in subject for h in hits):
+            continue
+        hits.append(subject)
+        if len(hits) >= limit:
+            break
+    return hits
+
+
+def _parse_roster(text):
+    """从学科卡正文里抽 A+/A/A- 与双一流名单、参评规模。抽不到就是空串，不猜。"""
+    lines = [l.strip() for l in str(text or "").splitlines()]
+    res = {"A+": "", "A": "", "A-": "", "双一流": "", "参评": ""}
+    i = 0
+    while i < len(lines):
+        line = lines[i]
+        # 块首的标题常被入库信封压住（「【正文】### 双一流建设学科高校…」），先剥信封
+        head = re.sub(r"^#{0,4}\s*", "", re.sub(r"^【[^】]{1,6}】\s*", "", line))
+        tier = ""
+        if re.match(r"^A\+\s*高校$", head):
+            tier = "A+"
+        elif re.match(r"^A-\s*高校$", head):
+            tier = "A-"
+        elif re.match(r"^A\s+高校$", head):
+            tier = "A"
+        elif head.startswith("双一流建设学科高校"):
+            tier = "双一流"
+        if tier:
+            buf, j = [], i + 1
+            while j < len(lines):
+                nxt = lines[j]
+                if not nxt:
+                    if buf:
+                        break
+                    j += 1
+                    continue
+                if nxt.startswith("#") or nxt.startswith("【") or nxt.startswith(">"):
+                    break
+                if nxt.startswith("下列高校"):
+                    j += 1
+                    continue
+                buf.append(nxt)
+                j += 1
+            if buf and not res[tier]:
+                res[tier] = "".join(buf).strip()
+            i = j
+            continue
+        m = re.search(r"第四轮「[^」]+」全国参评高校共\s*(\d+)\s*所", line)
+        if m and not res["参评"]:
+            res["参评"] = m.group(1)
+        i += 1
+    return res
+
+
+def _fetch_card(cfg, file_name, subject):
+    """按文件把这张学科卡整份取回来（桥接文件级检索，不挑证、不限段）。"""
+    from layers.rag import open_bridge
+    rag = cfg.get("rag") or {}
+    url = rag.get("url")
+    if not rag.get("enabled") or not url or not file_name:
+        return []
+    payload = {"query": "%s 学科优势 A+ 高校 双一流" % subject, "files": [file_name],
+               "top_k": 6, "per_doc_cap": 6, "quota": False, "skip_coverage": True}
+    req = urllib.request.Request(url, data=json.dumps(payload).encode("utf-8"),
+                                 headers={"Content-Type": "application/json"})
+    try:
+        with open_bridge(req, timeout=float(rag.get("timeout") or 30)) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+    except Exception as exc:  # noqa: BLE001 - 附录失败绝不影响报告正文
+        sys.stderr.write("[report] 院校附录取卡失败（%s）：%s\n" % (file_name, exc))
+        return []
+    return [str(it.get("content") or "") for it in (data.get("items") or [])]
+
+
+def school_appendix(cfg, child, messages, limit=3):
+    """高中阶段的「目标院校与学科优势」附录；不适用或取不到名单时返回空串。
+
+    只在孩子目标是大学（高中）时出：初中阶段的目标校是高中，名单帮不上忙。
+    """
+    from core.child import plan_target
+    transcript = "\n".join(
+        str(m.get("content") or "") for m in (messages or [])
+        if isinstance(m, dict) and m.get("role") in ("user", "assistant"))
+    if not transcript.strip():
+        return ""
+    if (plan_target(transcript, child) or {}).get("span") != "高中":
+        return ""
+    catalog = _uni_catalog()
+    if not catalog:
+        return ""
+    subjects = _match_subjects(messages, catalog, limit)
+    if not subjects:
+        return ""
+    blocks, used = [], []
+    for subject in subjects:
+        chunks = _fetch_card(cfg, catalog.get(subject), subject)
+        if not chunks:
+            continue
+        roster = _parse_roster("\n".join(chunks))
+        if not (roster["A+"] or roster["A"] or roster["A-"]):
+            continue
+        rows = ["### %s" % subject]
+        if roster["参评"]:
+            rows.append("第四轮学科评估全国参评高校 %s 所。" % roster["参评"])
+        rows.append("")
+        rows.append("| 档位 | 高校 |")
+        rows.append("|---|---|")
+        for tier in ("A+", "A", "A-"):
+            if roster[tier]:
+                rows.append("| %s | %s |" % (tier, roster[tier]))
+        if roster["双一流"]:
+            rows.append("")
+            rows.append("第二轮“双一流”把%s列为建设学科的高校：%s" % (subject, roster["双一流"]))
+        blocks.append("\n".join(rows))
+        used.append(subject)
+    if not blocks:
+        return ""
+    head = ["## 附：目标院校与学科优势（高中阶段参考）", "",
+            "以下名单直接取自院校学科优势卡，不做改写：档位来自教育部第四轮学科评估"
+            "（2017 年公布），建设学科来自第二轮“双一流”名单（2022 年）。"
+            "第五轮评估结果官方未公开发布，报考以目标高校当年公布的招生专业目录为准。", ""]
+    return "\n".join(head + blocks)
 
 def build_report(question, agent, child, slots, evidence, gate, kind, cfg):
     brief = {k: v for k, v in child.items() if k not in ("id", "learned")}

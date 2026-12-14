@@ -41,7 +41,8 @@ from core.plugins import load_experts
 from core.store import active_child, read_json, write_json
 from layers.compose.mock import mock_answer
 from layers.compose.prompt import build_messages
-from layers.compose.report import build_report_consult, build_report_direct, plan_report, report_cfg
+from layers.compose.report import (build_report_consult, build_report_direct, plan_report,
+                                   report_cfg, school_appendix)
 from layers.dispatch import route_agent, route_agent_ex
 from layers.intake import consult
 from layers.intake.conditions import checklist_from_model, condition_mode
@@ -2613,6 +2614,23 @@ class Handler(BaseHTTPRequestHandler):
             rc = report_cfg(cfg)
             msgs_all = data.get("messages") or []
 
+            def _append_schools(report):
+                """高中阶段补「目标院校与学科优势」附录（2026-12-14）。
+
+                家长选了方向、报告讲清了「这个方向学什么」，却答不出「有哪些大学」
+                （2026-12-13 验收反馈）。附录名单直接取自院校优势卡，不经模型改写；
+                取不到就不加，绝不影响九板块正文。
+                """
+                try:
+                    appx = school_appendix(cfg, child, msgs_all)
+                except Exception as exc:  # noqa: BLE001
+                    LOG.warning("[%s] RPT-06 院校附录失败：%s", rid, exc)
+                    return report
+                if appx:
+                    report["md_body"] = (report.get("md_body") or "").rstrip() + "\n\n" + appx
+                    LOG.info("[%s] RPT-06 院校附录 | %d 字", rid, len(appx))
+                return report
+
             def _report_evidence(topic):
                 ev_use, ev_note = evidence, "会话证据"
                 if not (rc["retrieval"] and msgs_all):
@@ -2654,7 +2672,7 @@ class Handler(BaseHTTPRequestHandler):
                 LOG.info("[%s] RPT-02 问诊报告完成 | 标题=%s | 正文=%d字 | 证据=%s | %.1fs",
                          rid, qclog.brief(report.get("title"), 30),
                          len(report.get("md_body") or ""), ev_note, time.time() - t_rep)
-                return self._json({"ok": True, "report": report})
+                return self._json({"ok": True, "report": _append_schools(report)})
             # ── 直答版报告（ADR-0045）：整场会话汇总 + 按主题重检索 + 九板块缺板明示。
             # 旧 JSON 版（build_report）退役：direct 会话的报告与问诊版同为九板块，
             # 差别只在剧本（问诊官用自己的剧本，其他官用公共骨架）。
@@ -2670,7 +2688,7 @@ class Handler(BaseHTTPRequestHandler):
             LOG.info("[%s] RPT-05 直答报告完成 | 标题=%s | 正文=%d字 | 证据=%s | %.1fs",
                      rid, qclog.brief(report.get("title"), 30),
                      len(report.get("md_body") or ""), ev_note, time.time() - t_rep)
-            return self._json({"ok": True, "report": report})
+            return self._json({"ok": True, "report": _append_schools(report)})
 
         return self._json({"error": "not found"}, 404)
 
