@@ -237,7 +237,7 @@ function reportRowState() {
   if (conv && conv.report && conv.report.pending)
     return { show: true, enabled: false, hint: '回答完报告补问后即可生成' };
   // 问诊中途也可点：盘点会问出九板块还缺什么，答完或跳过就出报告
-  return { show: true, enabled: true, hint: '把这场的问答整理成九板块规划报告' };
+  return { show: true, enabled: true, hint: '把这场的问答整理成规划报告' };
 }
 
 function updateReportRowVisibility() {
@@ -280,7 +280,7 @@ function bindDeepMode() {
     }
     S.deepMode = want;
     save(LS.deepMode, want);
-    toast(want ? '已开启 DEEP：先问后答，收口后可生成九板块报告' : '已切回直接回答');
+    toast(want ? '已开启 DEEP：先问后答，收口后可生成规划报告' : '已切回直接回答');
   };
 }
 
@@ -2414,8 +2414,8 @@ async function makeReport(m) {
 function askReportChoice(covered, empty) {
   return new Promise(resolve => {
     const head = covered > 0
-      ? '这场对话已经能写进九板块里的 ' + covered + ' 块，还有 ' + empty + ' 块没有信息。'
-      : '这场对话还没覆盖九板块里的任何一块（共 ' + empty + ' 块缺信息）。';
+      ? '这场对话已经能写进报告里的 ' + covered + ' 块，还有 ' + empty + ' 块没有信息。'
+      : '这场对话还没覆盖报告里的任何一块（共 ' + empty + ' 块缺信息）。';
     const opts = [
       { k: 'fill', t: '先补齐再出报告', cls: ' primary',
         d: '我再问 1—2 轮，每轮最多 3 个问题、都带推荐答案，补齐后出一份完整报告。' },
@@ -2512,7 +2512,7 @@ async function skipReportAsks() {
 async function genReport(m, topic, locked) {
   if (!S.online) { toast('未连接本地服务'); return; }
   if (!locked && S.reporting) { toast('报告正在生成，请稍候'); return; }
-  toast('正在按九板块整理报告，稍等片刻…');
+  toast('正在整理规划报告，稍等片刻…');
   const hold = !locked;          // 只有自己加的锁才由自己释放
   try {
     if (hold) S.reporting = true;
@@ -2557,7 +2557,7 @@ function renderReports() {
         + '<svg viewBox="0 0 12 12" width="11" height="11" fill="none" stroke="currentColor" '
         + 'stroke-width="1.5" stroke-linecap="round"><path d="M2.6 2.6l6.8 6.8M9.4 2.6l-6.8 6.8"/></svg>'
         + '</button></div>').join('') + '</div>'
-      : '<div class="card"><div class="blank">还没有报告。<br>在任意一条回答下点「生成规划报告」，就会先看看还缺什么信息，然后给出可导出 PDF 的九板块建议书。</div></div>')
+      : '<div class="card"><div class="blank">还没有报告。<br>在任意一条回答下点「生成规划报告」，就会先看看还缺什么信息，然后给出可导出 PDF 的规划报告。</div></div>')
     + '</div>'
     + '<div class="sec"><h3>说明</h3><div class="card"><div class="card-body"><p class="hintline">报告保留正文与免责说明，导出为 PDF 后可打印或转发。所有报告仅保存在本机浏览器。</p></div></div></div>'
     + '<div style="height:14px"></div>';

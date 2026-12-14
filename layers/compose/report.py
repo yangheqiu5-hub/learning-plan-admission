@@ -171,10 +171,11 @@ def _fetch_card(cfg, file_name, subject):
     return [str(it.get("content") or "") for it in (data.get("items") or [])]
 
 
-def school_appendix(cfg, child, messages, limit=3):
-    """高中阶段的「目标院校与学科优势」附录；不适用或取不到名单时返回空串。
+def school_section(cfg, child, messages, limit=3):
+    """「目标院校与学科优势」板块正文（2026-12-14，固定板块）；不适用返回空串。
 
-    只在孩子目标是大学（高中）时出：初中阶段的目标校是高中，名单帮不上忙。
+    只在孩子目标是大学（高中）时出：初中阶段的目标校是高中，我们没有高中校语料。
+    有方向 → 学科档位表（确定性抽取，不经模型改写）；没方向 → 空板声明 + 怎么补。
     """
     from core.child import plan_target
     transcript = "\n".join(
@@ -185,11 +186,11 @@ def school_appendix(cfg, child, messages, limit=3):
     if (plan_target(transcript, child) or {}).get("span") != "高中":
         return ""
     catalog = _uni_catalog()
-    if not catalog:
-        return ""
-    subjects = _match_subjects(messages, catalog, limit)
+    subjects = _match_subjects(messages, catalog, limit) if catalog else []
     if not subjects:
-        return ""
+        return ("本次对话没有涉及具体学科方向，暂时列不出对应院校。孩子已有倾向的学科"
+                "（如「想学生物」）或职业（如「想当医生」）时补一句，下一份报告就会把"
+                "该学科的院校档位带出来。")
     blocks, used = [], []
     for subject in subjects:
         chunks = _fetch_card(cfg, catalog.get(subject), subject)
@@ -214,12 +215,58 @@ def school_appendix(cfg, child, messages, limit=3):
         used.append(subject)
     if not blocks:
         return ""
-    head = ["## 附：目标院校与学科优势（高中阶段参考）", "",
-            "以下名单直接取自院校学科优势卡，不做改写：档位来自教育部第四轮学科评估"
+    head = ["以下名单直接取自院校学科优势卡，不做改写：档位来自教育部第四轮学科评估"
             "（2017 年公布），建设学科来自第二轮“双一流”名单（2022 年）。"
             "档位是学科实力，不等于录取分数——同一档里各校录取分可能差很多；"
             "第五轮评估结果官方未公开发布，报考以目标高校当年公布的招生专业目录为准。", ""]
     return "\n\n".join(head + blocks)
+
+
+# 板块标题是「## 五、阶段执行规划」这种中文序号形态；插入后要把后面的板块顺延。
+_CN_NUM = "一二三四五六七八九十"
+_BLOCK_HEAD = re.compile(r"^#{1,3}\s*\**\s*(十|[一二三四五六七八九])\s*[、.]\s*\**\s*(.+?)\s*$", re.M)
+
+
+def _cn_val(ch):
+    return _CN_NUM.index(ch) + 1
+
+
+def _cn_str(n):
+    if n <= 10:
+        return _CN_NUM[n - 1]
+    if n < 20:
+        return "十" + _CN_NUM[n - 11]
+    return _CN_NUM[n // 10 - 1] + "十" + (_CN_NUM[n % 10 - 1] if n % 10 else "")
+
+
+def insert_school_block(md, body, title="目标院校与学科优势", after="阶段执行规划"):
+    """把「目标院校与学科优势」插到「阶段执行规划」之后，后面的板块编号顺延。
+
+    九板块由模型写，这一块由代码注入（名单确定性，不经模型改写）：按板块名定位，
+    插不进去就追加在末尾（「附：」，不丢内容）。返回 (正文, 是否插进板块序列)。
+    """
+    md = str(md or "").rstrip()
+    body = str(body or "").strip()
+    if not body:
+        return md, False
+    heads = list(_BLOCK_HEAD.finditer(md))
+    if not heads:
+        return md + "\n\n## 附：%s\n\n%s" % (title, body), False
+    idx = next((i for i, h in enumerate(heads) if after in h.group(2)), None)
+    if idx is None:
+        idx = len(heads) - 1
+    nxt = heads[idx + 1] if idx + 1 < len(heads) else None
+    new_num = _cn_val(nxt.group(1)) if nxt else _cn_val(heads[idx].group(1)) + 1
+    pos = nxt.start() if nxt else len(md)
+    out = md
+    # 从后往前改编号：插入点之后的板块整体 +1（九→十），前面的位置不受影响
+    for h in reversed(heads[idx + 1:]):
+        line = re.sub(r"([一二三四五六七八九十])\s*([、.])",
+                      lambda m: _cn_str(_cn_val(m.group(1)) + 1) + m.group(2),
+                      h.group(0), count=1)
+        out = out[:h.start()] + line + out[h.end():]
+    block = "## %s、%s\n\n%s\n\n" % (_cn_str(new_num), title, body)
+    return out[:pos].rstrip() + "\n\n" + block + out[pos:].lstrip("\n"), True
 
 def build_report(question, agent, child, slots, evidence, gate, kind, cfg):
     brief = {k: v for k, v in child.items() if k not in ("id", "learned")}
@@ -438,6 +485,19 @@ def plan_report(cfg, agent, child, question, messages, report_round=0, slots=Non
                         break
         except Exception as exc:
             sys.stderr.write("[report] 报告盘点失败：%s\n" % exc)
+    # 高中且对话里没点到学科方向 → 代码补一条方向缺口，并排在补问第一位。
+    # 为什么由代码补：12-11 家长根本没问大学，模型盘点点不出「方向」这种缺口，
+    # 报告里的「目标院校与学科优势」就只能空着（结构由代码管，不指望模型自觉）。
+    # 模型自己问到方向（「有没有倾向」）就不重复问；模型把名额占满时挤掉最后一条。
+    if report_round == 0:
+        from core.child import plan_target
+        if ((plan_target(question or "", child) or {}).get("span") == "高中"
+                and not _match_subjects(messages, _uni_catalog())
+                and not any(re.search(r"方向|学科|专业|倾向", a["label"]) for a in asks)):
+            asks.insert(0, {"label": "孩子有倾向的学科方向吗？",
+                            "why": "「目标院校与学科优势」要有方向才能列出院校",
+                            "rec": "暂时没有明确方向"})
+            del asks[rc["ask_per_round"]:]
     return {"topic": topic, "asks": asks, "round": report_round + 1,
             "covered": covered, "empty": empty}
 

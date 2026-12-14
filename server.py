@@ -41,8 +41,8 @@ from core.plugins import load_experts
 from core.store import active_child, read_json, write_json
 from layers.compose.mock import mock_answer
 from layers.compose.prompt import build_messages
-from layers.compose.report import (build_report_consult, build_report_direct, plan_report,
-                                   report_cfg, school_appendix)
+from layers.compose.report import (build_report_consult, build_report_direct, insert_school_block,
+                                   plan_report, report_cfg, school_section)
 from layers.dispatch import route_agent, route_agent_ex
 from layers.intake import consult
 from layers.intake.conditions import checklist_from_model, condition_mode
@@ -2615,20 +2615,23 @@ class Handler(BaseHTTPRequestHandler):
             msgs_all = data.get("messages") or []
 
             def _append_schools(report):
-                """高中阶段补「目标院校与学科优势」附录（2026-12-14）。
+                """高中阶段把「目标院校与学科优势」插成报告的一块（2026-12-14）。
 
                 家长选了方向、报告讲清了「这个方向学什么」，却答不出「有哪些大学」
-                （2026-12-13 验收反馈）。附录名单直接取自院校优势卡，不经模型改写；
-                取不到就不加，绝不影响九板块正文。
+                （2026-12-11 实测：他没问，报告就只能空着）。这一块的名单直接取自
+                院校优势卡，不经模型改写；取不到就整块不插，绝不影响九板块正文。
                 """
                 try:
-                    appx = school_appendix(cfg, child, msgs_all)
+                    body = school_section(cfg, child, msgs_all)
                 except Exception as exc:  # noqa: BLE001
-                    LOG.warning("[%s] RPT-06 院校附录失败：%s", rid, exc)
+                    LOG.warning("[%s] RPT-06 院校板块失败：%s", rid, exc)
                     return report
-                if appx:
-                    report["md_body"] = (report.get("md_body") or "").rstrip() + "\n\n" + appx
-                    LOG.info("[%s] RPT-06 院校附录 | %d 字", rid, len(appx))
+                if not body:
+                    return report
+                md, placed = insert_school_block(report.get("md_body") or "", body)
+                report["md_body"] = md
+                LOG.info("[%s] RPT-06 院校板块 | %d 字 | %s", rid, len(body),
+                         "插在阶段执行规划后" if placed else "追加在末尾")
                 return report
 
             def _report_evidence(topic):
