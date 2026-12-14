@@ -40,6 +40,7 @@ from functools import wraps
 
 import qclog
 
+_UNI_FILES_CACHE = {}
 LOG = qclog.get("app")
 
 # 本机桥接强制直连：系统代理（Clash 等）开启过再退出后，进程里缓存的 opener
@@ -533,6 +534,106 @@ def thread_bound(rid, fn):
     return run
 
 
+_ROSTER_Q_RE = re.compile(
+    r"(哪些|什么|哪个|哪几).{0,6}(大学|学校|院校|高校)"
+    r"|(大学|学校|院校|高校).{0,4}(能上|有哪些|名单|排名|实力|强|优势)|A\+")
+
+
+def _uni_card_files():
+    """学科名 → 院校优势卡文件名（data/kb_files.jsonl 里 rel 含「院校优势」的学科卡）。"""
+    if _UNI_FILES_CACHE:
+        return _UNI_FILES_CACHE
+    path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                        "data", "kb_files.jsonl")
+    out = {}
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            for line in f:
+                line = line.strip()
+                if not line:
+                    continue
+                row = json.loads(line)
+                rel = str(row.get("rel") or "")
+                title = str(row.get("title") or "")
+                if "院校优势" not in rel or not title[:2].isdigit():
+                    continue
+                name = title.split("-", 1)[-1]
+                if name.endswith("-学科优势"):
+                    name = name[: -len("-学科优势")]
+                if name:
+                    out[name] = str(row.get("file") or "")
+    except Exception:
+        return {}
+    if out:
+        _UNI_FILES_CACHE.update(out)
+    return out
+
+
+# 学科评估档位段（A+/A/A- 名单）：双一流段不算——参评规模那句也带「A+」字样，按字面判会误认
+_GRADE_TXT_RE = re.compile(r"^#{0,4}\s*(A\+\s*高校|A\s*高校|A-\s*高校)", re.M)
+
+
+def _roster_recall(question, items, rag, agent, payload, send, rid, limit, keep_category=False):
+    """问院校名单时，按问句点名的学科补一轮定向检索，把该卡的档位名单段并入候选池。
+
+    背景（2026-12-14 云端实测）：家长问「物理学和生物学两个方向有哪些大学」，
+    宽召回里生物学只召回「双一流+参评规模」段，A+/A/A- 段根本不在池里——桥接
+    `_ensure_roster` 只能换池内已有的段，换不进来。这里按学科名补一轮：查询串
+    带档位标题、只收该学科卡的档位名单段、放池首；下游挑证/配额照常走。
+    补不到就原样返回，不影响主路径。
+    """
+    q = str(question or "")
+    if not _ROSTER_Q_RE.search(q):
+        return items
+    files = _uni_card_files()
+    if not files:
+        return items
+    subs = [s for s in sorted(files, key=len, reverse=True) if s in q][:2]
+    if not subs:
+        return items
+    extra = []
+    for s in subs:
+        fname = files[s]
+        if any(fname and fname in str(it.get("source") or it.get("file_name") or "")
+               and _GRADE_TXT_RE.search(str(it.get("content") or ""))
+               for it in items):
+            continue
+        p2 = dict(payload or {})
+        p2.pop("files", None)
+        p2.pop("category_recall", None)
+        p2["query"] = "%s 学科评估 A+ 高校 A 高校 A- 高校 名单" % s
+        p2["top_k"] = 4
+        p2["per_doc_cap"] = 4
+        try:
+            raw2 = send(p2)
+        except Exception as exc:  # noqa: BLE001
+            LOG.warning("[%s] [rag] 院校名单补召回失败（%s）：%s", rid or "-", s, exc)
+            continue
+        arr2 = []
+        if isinstance(raw2, dict):
+            for k in ("items", "results", "data"):
+                v = raw2.get(k)
+                if isinstance(v, list):
+                    arr2 = v
+                    break
+        for it in normalize_items(arr2, rag.get("field_map") or {}, limit=6,
+                                  keep_category=keep_category):
+            if fname not in str(it.get("source") or it.get("file_name") or ""):
+                continue
+            if not _GRADE_TXT_RE.search(str(it.get("content") or "")):
+                continue
+            extra.append(it)
+            break
+    if not extra:
+        return items
+    merged = extra + list(items)
+    for i, it in enumerate(merged):
+        it["id"] = i + 1
+    if rid:
+        LOG.info("[%s] [rag] 院校名单补召回 | %s | +%d 段", rid, "、".join(subs), len(extra))
+    return merged
+
+
 def rag_search(question, cfg, rid=None, hint=None, skip_coverage=False,
                top_k=None, per_doc_cap=None, agent=None, pick=None):
     """检索一次，返回 (证据, 来源, 覆盖判定, 候选池)。
@@ -718,6 +819,8 @@ def rag_search(question, cfg, rid=None, hint=None, skip_coverage=False,
             if isinstance(stats, dict):
                 deg_cov["retrieval"] = stats
             return [], "rag-degraded", deg_cov, []
+        items = _roster_recall(question, items, rag, agent, payload, _send, rid, limit,
+                               keep_category=use_pick)
         if use_pick:
             # v9.1：分类召回的候选整池直接送挑证（coverage 之前），coverage 状态
             # 降级为随候选传给挑证模型的标注信息，不做段级删除；挑证后按现状的
