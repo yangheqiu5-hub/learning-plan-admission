@@ -172,7 +172,7 @@ def _fetch_card(cfg, file_name, subject):
 
 
 _UNI_MAP_PATH = os.path.join(os.path.dirname(_KB_FILES), "uni_map.json")
-_UNI_MAJOR_CACHE = {"mtime": -1.0, "map": {}, "spoken": {}}
+_UNI_MAJOR_CACHE = {"mtime": -1.0, "map": {}, "spoken": {}, "jobs": {}}
 # 职业语境词：职业名/别名只在家长说到「当/做/从事」时才算方向。
 # 「孩子想当医生」算；「医生说要注意视力」不算（ADR-0079 缺口②）。
 _JOB_WORDS = re.compile(r"想当|想做|想干|想成为|想学|想读|从事|成为|当作|当|职业|工作|就业"
@@ -180,24 +180,27 @@ _JOB_WORDS = re.compile(r"想当|想做|想干|想成为|想学|想读|从事|�
 
 
 def _uni_tables():
-    """(本科专业类 → 一级学科, 家长口语 → 一级学科)，data/uni_map.json，mtime 缓存。"""
+    """(专业类→学科, 家长口语→学科, 职业名→专业类)，data/uni_map.json，mtime 缓存。"""
     try:
         mt = os.path.getmtime(_UNI_MAP_PATH)
     except OSError:
-        return {}, {}
+        return {}, {}, {}
     if mt == _UNI_MAJOR_CACHE["mtime"]:
-        return _UNI_MAJOR_CACHE["map"], _UNI_MAJOR_CACHE["spoken"]
+        return (_UNI_MAJOR_CACHE["map"], _UNI_MAJOR_CACHE["spoken"],
+                _UNI_MAJOR_CACHE["jobs"])
     try:
         with open(_UNI_MAP_PATH, "r", encoding="utf-8") as f:
             data = json.load(f)
         mp = {str(k): [str(x) for x in (v or [])] for k, v in (data.get("map") or {}).items()}
         sp = {str(k): [str(x) for x in (v or [])] for k, v in (data.get("spoken") or {}).items()}
+        jb = {str(k): [str(x) for x in (v or [])] for k, v in (data.get("jobs") or {}).items()}
     except (OSError, ValueError):
-        return {}, {}
+        return {}, {}, {}
     _UNI_MAJOR_CACHE["mtime"] = mt
     _UNI_MAJOR_CACHE["map"] = mp
     _UNI_MAJOR_CACHE["spoken"] = sp
-    return mp, sp
+    _UNI_MAJOR_CACHE["jobs"] = jb
+    return mp, sp, jb
 
 
 def _has_context(text, name):
@@ -221,22 +224,37 @@ def _subjects_from_job(messages, catalog, limit=3):
     said = "\n".join(str(m.get("content") or "") for m in (messages or [])
                      if isinstance(m, dict) and m.get("role") == "user")
     if not said.strip() or not catalog:
-        return [], ""
-    major_map, spoken = _uni_tables()
-    # ① 家长口语/职业俗称（医生、金融、程序员）直接落学科，比职业字典准：
-    #    职业字典里「医生」会同时映射到临床医学类与口腔医学类，口语表只给临床医学。
-    for term in sorted(spoken, key=len, reverse=True):
+        return [], "", ""
+    major_map, spoken, job_table = _uni_tables()
+    # ① 口语/职业名合并排序、取最长命中：「农业技术员」优先于「农业」，
+    #    「想当医生」走口语表（职业字典里「医生」会同时带出口腔医学类）。
+    cands = [(t, "spoken") for t in spoken] + [(t, "job") for t in job_table]
+    cands.sort(key=lambda x: len(x[0]), reverse=True)
+    for term, kind in cands:
         if not _has_context(said, term):
             continue
-        subs = [s for s in spoken[term] if s in catalog][:limit]
+        if kind == "spoken":
+            subs = [s for s in spoken[term] if s in catalog][:limit]
+            if subs:
+                return subs, "家长提到「%s」，以下按%s列院校。" % (term, "、".join(subs)), ""
+            continue
+        majors = job_table[term]
+        subs = []
+        for m in majors:
+            for s in major_map.get(m, []):
+                if s in catalog and s not in subs:
+                    subs.append(s)
         if subs:
-            return subs, "家长提到「%s」，以下按%s列院校。" % (term, "、".join(subs))
-        break
+            return subs[:limit], "家长提到「%s」，对应本科专业类「%s」，以下按%s列院校。" % (
+                term, "、".join(majors), "、".join(subs[:limit])), ""
+        return [], "", ("家长提到「%s」，对应本科专业类「%s」；该学科教育部第四轮评估未覆盖"
+                        "（2016 年评估时未设点或未参评），暂无官方院校学科明细，"
+                        "报考以相关院校当年招生章程为准。" % (term, "、".join(majors)))
     # ② 职业名/别名 → 专业类 → 学科（口语表没覆盖的职业走这条）
     try:
         occupation.load()
     except Exception:  # noqa: BLE001 - 职业字典坏了不影响报告其它板块
-        return [], ""
+        return [], "", ""
     st = occupation.STATE or {}
     cands = {}
     for rec in (st.get("jobs") or []):
@@ -253,7 +271,7 @@ def _subjects_from_job(messages, catalog, limit=3):
             hit = name
             break
     if not hit:
-        return [], ""
+        return [], "", ""
     majors = []
     for code in (cands.get(hit) or [])[:4]:
         mj, _sel = occupation.major_of(code)
@@ -266,10 +284,10 @@ def _subjects_from_job(messages, catalog, limit=3):
             if s in catalog and s not in subjects:
                 subjects.append(s)
     if not subjects:
-        return [], ""
+        return [], "", ""
     note = "家长提到「%s」，对应本科专业类「%s」，以下按%s列院校。" % (
         hit, "、".join(majors[:2]), "、".join(subjects[:limit]))
-    return subjects[:limit], note
+    return subjects[:limit], note, ""
 
 
 def school_section(cfg, child, messages, limit=3):
@@ -291,7 +309,9 @@ def school_section(cfg, child, messages, limit=3):
     subjects = _match_subjects(messages, catalog, limit) if catalog else []
     note = ""
     if not subjects:
-        subjects, note = _subjects_from_job(messages, catalog, limit)
+        subjects, note, gap = _subjects_from_job(messages, catalog, limit)
+        if gap:
+            return gap
     if not subjects:
         return ("本次对话没有涉及具体学科方向，暂时列不出对应院校。孩子已有倾向的学科"
                 "（如「想学生物」）或职业（如「想当医生」）时补一句，下一份报告就会把"
