@@ -353,6 +353,20 @@ def _map_for(rec):
             or (mp.get("zhong") or {}).get(rec.get("zhong")) or {})
 
 
+def major_of(code):
+    """职业代码 → 专业映射（小类优先、中类兜底）。返回 (专业类列表, 选科)。
+
+    给报告院校板块用：家长说的是职业（想当医生）时，经职业 → 专业类 → 一级学科
+    落到院校卡（ADR-0079 缺口②）。查不到返回空，调用方必须明说列不出、不许猜。
+    """
+    st = load()
+    rec = (st.get("by_code") or {}).get(str(code or ""))
+    if not rec:
+        return [], ""
+    mp = _map_for(rec)
+    return list(mp.get("majors") or []), mp.get("selection") or ""
+
+
 def clusters():
     load()
     return STATE["clusters"] or {}

@@ -22,6 +22,8 @@ data/*
 !data/kb_alias.json
 # 例外：districts 是区县字典（冲突检测用；公开行政区划，无密钥），随分支提交
 !data/districts.json
+# 例外：uni_map 是「本科专业类 → 一级学科」映射（报告院校板块用；公开目录，无密钥），随分支提交
+!data/uni_map.json
 # 省级考试机构官方域表（人工核过，无密钥）：问某省时只在该省域里搜、挂链也只认它
 !data/province_official.json
 # 例外：curriculum 是本地课程地图（ADR-0055 D10 / ADR-0058 全学段；章节/知识点锚点；
@@ -71,3 +73,6 @@ lab/sessions/
 deploy/.last_deployed
 # 发布/同步前的本地一次性备份（含密钥，绝不进版本控制）
 config.json.bak-*
+
+# 报告样本/评测产物（单个 50–120MB，累计 1.3GB，不进版本控制）
+reports/
