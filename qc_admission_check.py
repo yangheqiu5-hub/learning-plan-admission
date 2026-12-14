@@ -88,6 +88,22 @@ def main():
     got4 = school_section(cfg, kid, [{"role": "user", "content": "孩子最近状态不好"}])
     check("既无方向也无分数 → 空板声明", "没有涉及具体学科方向" in got4)
 
+    # 问答侧注入（ADR-0080）：带分数才给表，外省只给「不得编」的约束
+    from layers.compose.prompt import admission_block, build_messages
+    agent = {"name": "王老师", "persona": "做升学规划", "id": "career", "slots": []}
+    kid2 = {"grade": "高二", "province": "北京"}
+    md, rule = admission_block("孩子考了620分，选科是物化生，能上哪些大学？", kid2)
+    check("问答侧出表", "最低投档分" in md and "位次" in md, len(md))
+    check("问答侧带禁编约束", "只能引用表里有的院校" in rule)
+    md2, rule2 = admission_block("孩子考了620分", {"grade": "高二", "province": "河北"})
+    check("外省不出表只出约束", md2 == "" and "不得给出任何具体院校" in rule2)
+    md3, rule3 = admission_block("孩子成绩一般怎么办", kid2)
+    check("无分数不出表", md3 == "" and rule3 == "")
+    sysmsg = build_messages("孩子考了620分，能上哪些大学？", agent, kid2, {}, [], {}, "GENERAL")[0]["content"]
+    check("system 里落位【录取参考】", "【录取参考】" in sysmsg and "| 冲 |" in sysmsg)
+    sysmsg2 = build_messages("孩子成绩一般怎么办", agent, kid2, {}, [], {}, "GENERAL")[0]["content"]
+    check("普通问题不带录取块", "【录取参考】" not in sysmsg2)
+
     print()
     if FAIL:
         print("❌ 失败 %d 项：%s" % (len(FAIL), "、".join(FAIL)))

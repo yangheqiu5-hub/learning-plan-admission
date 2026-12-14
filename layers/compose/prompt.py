@@ -296,6 +296,47 @@ def _detail_plan_messages(question, agent, child, slot_lines, ev_block, brief, e
     ]
 
 
+def admission_block(question, child):
+    """问答侧「能不能上」参考表（ADR-0080）；返回 (表 markdown, 提示词约束)。
+
+    家长的问题里带了总分（「考了 620 分」）且有本省官方投档线时才出表。表内数字是
+    官方原文，可以原样引用；表外的院校/分数/位次一律不许补——这正是模型最容易编的地方。
+    没有分数或无本省数据时不给表（连位次都不提），只给一句「涉及分数一律以当年公布为准」。
+    """
+    from layers import admission
+    score = admission.find_score(question)
+    if not score:
+        return "", ""
+    prov = str((child or {}).get("province") or "").strip()
+    doc = admission.load(prov) if prov else None
+    if not doc:
+        if not prov:
+            return "", ""
+        return "", ("\n【录取数据】本地只收录了北京的院校投档线，本题涉及 %s。涉及分数线、位次、"
+                    "「能不能上」的判断一律写「以 %s 当年公布为准」，不得给出任何具体院校的"
+                    "投档分、位次或「稳上/有希望」的结论。\n" % (prov, prov))
+    res = admission.pick(doc, score, admission.find_subjects(question))
+    if not res:
+        return "", ""
+    rule = (
+        "\n【录取参考表】下方【录取参考】里的表格来自省级教育考试院官方投档线（%s %s 本科普通批），"
+        "表内数字可以原样引用，但**只能引用表里有的院校与数字**：\n"
+        "①家长问「能上哪些大学」时，按表里的冲/稳/保三类给院校，并写清是按**位次**比对"
+        "（分数会随年份浮动，位次更可比）；\n"
+        "②表外的院校、分数、位次一律不得凭印象补；家长点名的院校不在表里，就直说"
+        "「这次的表里没有这一所」；\n"
+        "③必须说明表里是院校专业组的**最低投档分**，不等于具体专业的录取线，同分还要比"
+        "语文/数学/外语；\n"
+        "④不要把这称为「录取预测」或承诺，用「按上一年的位次看」「参考」这类说法；\n"
+        "⑤标「需核对选科」的行表示还不知道孩子的选科，给建议时提醒家长对照专业组要求；\n"
+        "⑥表里是从全部院校专业组中按档位挑出的参考条目（冲/稳/保各取最贴近的几条），"
+        "**不是北京全部招生计划**，不要说成「抽样」，也不要说「只有这些学校」，"
+        "写「以下是按位次筛出的参考」即可。\n"
+        % (doc.get("province") or prov, doc.get("year"))
+    )
+    return admission.format_pick(res, doc), rule
+
+
 def build_messages(question, agent, child, slots, evidence, gate, kind, intent=None, coverage=None,
                    mode=None, note=None, brief=None, curriculum=None):
     # 槽位用中文标签给模型看：传 country/grade 这种英文 key，模型会当变量名而不是事实
@@ -486,6 +527,11 @@ def build_messages(question, agent, child, slots, evidence, gate, kind, intent=N
     if _extra:
         expert_rule = "\n【本题专属判断标准】\n%s\n" % _extra
 
+    # 「能不能上」的官方参考表（ADR-0080）：只在问题带总分且有本省投档线时给。
+    # 表内数字是官方原文，模型可原样引用；表外一律禁止补——分数线是模型最容易编的东西。
+    adm_md, adm_rule = admission_block(question, child)
+    adm_section = ("\n【录取参考】\n" + adm_md) if adm_md else ""
+
     system = """你在给家长写一份拿走就能执行的方案，不是写科普文章，也不是聊天。
 你是「{name}」，负责{persona}。服务对象是中小学生家长。
 
@@ -509,7 +555,7 @@ def build_messages(question, agent, child, slots, evidence, gate, kind, intent=N
 17. 通用规律优先，本地例外只作补充：回答「学校开班」类问题，首句必须写通用规律，句式为「从全国多数地区看，学校能不能开一个选科组合，硬限制是选科人数是否达到开班底线——人数达不到底线，学校就组不了班、开不了这个组合」，写完通用规律之后才写本地例外（如北京不设人数下限、改用走班和分层）；本地例外只能补充、不能推翻或替换通用规律，即使下方参考资料以本地文件为主也要先写通用规律，禁止把本地例外写成首句结论，也禁止用本地制度否定通用规律。
 18. 判断学校能否撑住所选组合，先看往届有没有稳定开班、班额是否合理（常年挤班、合班要谨慎），再看本届人数与分层安排；不要只问本届人数。
 19. 解释固定班与走班时，固定班写「行政班建制：教室、同学、课程相对固定」，走班写「学科教室固定、学生按选科跨教室流动」，不要只说「走班流动」。
-{intent_block}{mode_block}{note_block}{gate_rule}{cover_rule}{evidence_state_rule}{no_occ_rule}{ref_rule}{medical_rule}{expert_rule}
+{intent_block}{mode_block}{note_block}{gate_rule}{cover_rule}{evidence_state_rule}{no_occ_rule}{ref_rule}{adm_rule}{medical_rule}{expert_rule}
 【孩子档案】
 {brief}
 
@@ -517,7 +563,7 @@ def build_messages(question, agent, child, slots, evidence, gate, kind, intent=N
 {slots}
 {status_block}
 【参考资料】
-{evidence}
+{evidence}{adm_section}
 """.format(
         name=agent["name"],
         persona=agent["persona"],
@@ -530,6 +576,8 @@ def build_messages(question, agent, child, slots, evidence, gate, kind, intent=N
         evidence_state_rule=evidence_state_rule,
         no_occ_rule=no_occ_rule,
         ref_rule=ref_rule,
+        adm_rule=adm_rule,
+        adm_section=adm_section,
         medical_rule=medical_rule,
         expert_rule=expert_rule,
         brief=profile_facts(child),
