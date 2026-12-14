@@ -6,7 +6,8 @@
 
 检查项：
   1. 语料文件齐全（doc/ruku/选科/院校优势/*.md，含 00 说明与各学科文件）；
-  2. 入库清单（入库清单.jsonl）有这 12 份文件，且 src_ids 指向学科评估与双一流；
+  2. 入库清单（入库清单.jsonl）有全部学科卡（不含 _ 开头的任务书/生成脚本），
+     且 src_ids 指向学科评估与双一流；
   3. sources.jsonl 有 S-N60（第四轮学科评估）与 S-N61（第二轮双一流）两条来源；
   4. kb_files.jsonl 已收录，cred 为官方口径、year 为 2017；
   5. kb_scope.json 里 learning 与 career 都能检索到该目录；
@@ -57,6 +58,8 @@ def read_jsonl(path):
 def main():
     print("== 1/5 语料文件 ==")
     md = sorted(x for x in os.listdir(CORPUS_DIR) if x.endswith(".md")) if os.path.isdir(CORPUS_DIR) else []
+    # _ 开头的是任务书/生成脚本，不是语料，不入清单
+    md = [x for x in md if not x.startswith("_")]
     check(len(md) >= 12, "语料文件数 %d（应 ≥12）" % len(md))
     for need in ("物理学", "生物学"):
         check(any(need in x for x in md), "存在 %s 学科文件" % need)
