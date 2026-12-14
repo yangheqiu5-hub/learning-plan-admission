@@ -61,7 +61,9 @@ def _uni_catalog():
 
 # 「方向」语境词：学科名只在家长这句话里说到方向时才算他选的方向，
 # 否则「数学要求高」「物理化学都要选」这类顺带一提会把名单一起拉进来。
-_DIR_WORDS = re.compile(r"方向|学科|专业|想往|想学|想走|考虑|报考|报什么|读|发展|倾向|喜欢|感兴趣|适合")
+_DIR_WORDS = re.compile(
+    r"方向|学科|专业|想往|想学|想走|考虑|报考|报什么|读|发展|倾向|喜欢|感兴趣|适合"
+    r"|研究人员|工程师|干什么|做什么|职业|岗位|从业|就业|前景|出路")
 
 
 def _match_subjects(messages, catalog, limit=3):
@@ -215,8 +217,9 @@ def school_appendix(cfg, child, messages, limit=3):
     head = ["## 附：目标院校与学科优势（高中阶段参考）", "",
             "以下名单直接取自院校学科优势卡，不做改写：档位来自教育部第四轮学科评估"
             "（2017 年公布），建设学科来自第二轮“双一流”名单（2022 年）。"
+            "档位是学科实力，不等于录取分数——同一档里各校录取分可能差很多；"
             "第五轮评估结果官方未公开发布，报考以目标高校当年公布的招生专业目录为准。", ""]
-    return "\n".join(head + blocks)
+    return "\n\n".join(head + blocks)
 
 def build_report(question, agent, child, slots, evidence, gate, kind, cfg):
     brief = {k: v for k, v in child.items() if k not in ("id", "learned")}
