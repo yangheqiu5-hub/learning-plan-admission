@@ -235,7 +235,7 @@ def _profile_province_list(child):
 def append_official_links(text, evidence, question="", profile_province=None):
     """正文没自带官方链接时，在末尾补一份「政策原文」清单。
 
-    只列正文真正引用到的编号，不把检索结果全倒出来；模型已经写出链接的不重复列。
+    默认只列正文真正引用到的编号，不把检索结果全倒出来；模型已经写出链接的不重复列。
     提示词里要求过模型自己附链，但实测不稳（同一份资料有时写有时不写），
     所以这条由代码兜底，保证政策类回答一定能点到原文。
 
@@ -244,12 +244,18 @@ def append_official_links(text, evidence, question="", profile_province=None):
     「北京市 2026 年招生规定」，兜底挂链把北京文件列进了「政策原文」清单，
     家长点开发现答非所问。判定口径：链接标题里抽得到省名 = 地方性文件，
     抽不到（「国发〔2014〕35号」这类部委文号）= 国家层面，放行。
+
+    ADR-0082：问题点名了省份（任意选科问题：模式、赋分、志愿、选考要求…）
+    时，官方页不再看正文引用——按证据补最多 3 条本省官方页。旧行为只看 cite，
+    实测同一题两次回答一次只挂「国发〔2014〕35号」一条泛链接、一次挂 5 条
+    （2026-12-08，154514/154554）——搜到的广东官方页没被正文点名就进不了清单。
+    省份判定不写死：标题/文号点名该省，或域名命中 data/province_official.json
+    的该省官方域；31 省同一套，他省域一律不补。
     """
     body = text or ""
     cited = {int(m) for m in _LINK_CITE_RE.findall(body)}
-    if not cited:
-        return ""
-    provs = child_explicit_province(question)
+    explicit_provs = child_explicit_province(question)
+    provs = explicit_provs
     if not provs:
         # ADR-0075：问题没点名省份时用档案省份兜底过滤。否则本地题（本校资源）
         # 会挂上他省考试院的官方链接，家长点开发现答非所问（2026-12-09 实测
@@ -291,6 +297,43 @@ def append_official_links(text, evidence, question="", profile_province=None):
                     continue
             seen.add(url)
             rows.append("- [%s](%s)" % (label, url))
+    # ADR-0082：问题点名了省份，就按证据补最多 3 条本省官方页——不看正文引用、
+    # 不看题面是模式还是赋分/志愿、也不写死省份。判定：标题/文号点名本省，
+    # 或域名命中本省官方域；他省域、归不到本省的国家层面页一律不补
+    # （补了又是家长眼里的「通用链接」）。本地证据同样参与（src_list 里的
+    # 政策原文链接），但只认官方域（gov.cn/教育部/省域表），不认媒体/院校站。
+    if explicit_provs:
+        prov_set = set(explicit_provs)
+        table = websearch.province_official_map()
+        other_provs = [p for p in table if p not in prov_set]
+        extra = 0
+        for e in evidence or []:
+            if extra >= 3:
+                break
+            # 联网条目：非官方一律不补；本地证据没有 tier，靠下面的官方域闸门。
+            if e.get("web") and str(e.get("tier") or "") != "official":
+                continue
+            for link in (e.get("links") or []):
+                url = str(link.get("url") or "")
+                if not url.startswith("http") or url in seen or url in body:
+                    continue
+                host = _link_host(url)
+                if websearch.domain_in_province(host, other_provs):
+                    continue
+                label = link.get("no") or link.get("title") or e.get("org") or "官方原文"
+                named = set(child_explicit_province("%s %s" % (label, e.get("title") or "")))
+                if named and not (named & prov_set):
+                    continue
+                if not (websearch.is_national_domain(host)
+                        or host == "gov.cn" or host.endswith(".gov.cn")
+                        or websearch.domain_in_province(host, explicit_provs)):
+                    continue
+                if not ((named & prov_set) or websearch.domain_in_province(host, explicit_provs)):
+                    continue
+                seen.add(url)
+                rows.append("- [%s](%s)" % (label, url))
+                extra += 1
+                LOG.info("[L-03] 政策原文补链 | %s | %s", "、".join(explicit_provs), str(label)[:40])
     if not rows:
         return ""
     return "\n\n---\n\n**政策原文（可点开核对）**\n" + "\n".join(rows) + "\n"
@@ -998,7 +1041,8 @@ class Handler(BaseHTTPRequestHandler):
                     LOG.info("[%s] G-14 数字溯源 | %d 个数字全部能在资料里对上",
                              rid, _nc["numbers"])
             closed = consult.is_closed(text)
-            tail = append_official_links(text, evidence, question, _profile_province_list(child_for_prompt))
+            tail = append_official_links(text, evidence, question,
+                                         _profile_province_list(child_for_prompt))
             if tail:
                 out.append(tail)
                 self._sse_send({"t": tail})
@@ -2527,7 +2571,8 @@ class Handler(BaseHTTPRequestHandler):
                     for i in range(0, len(text), 8):
                         self._sse_send({"t": text[i:i + 8]})
                         time.sleep(0 if FAST else 0.014)
-                tail = append_official_links("".join(out_text), evidence, question, _profile_province_list(child_for_prompt))
+                tail = append_official_links("".join(out_text), evidence, question,
+                                             _profile_province_list(child_for_prompt))
                 if tail:
                     out_chars[0] += len(tail)
                     out_text.append(tail)

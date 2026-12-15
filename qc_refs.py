@@ -184,8 +184,35 @@ def main():
                                                      "孩子选科怎么选", ["北京"])
           and "bjeea.cn" in append_official_links(links_body, ev_links,
                                                  "孩子选科怎么选", ["北京"]))
+    # ㉑ADR-0082 省份缺口联网轮补链：2026-12-08 同题两次，一次只挂「国发〔2014〕35号」
+    #   一条泛链接、一次挂 5 条——搜到的广东官方页没被正文点名就进不了清单。
+    ev_gap_links = [
+        {"id": 1, "title": "1.1 模式总览对比", "links": [
+            {"url": "http://www.gov.cn/gongbao/content/2014/content_2750413.htm",
+             "no": "国发〔2014〕35号"}]},
+        {"id": 2, "web": True, "tier": "official", "title": "高考志愿填报系列问答",
+         "links": [{"url": "https://eea.gd.gov.cn/index/xgkgg/content/post_3957207.html",
+                    "title": "高考志愿填报系列问答 广东省教育考试院"}]},
+        {"id": 3, "web": True, "tier": "official", "title": "北京市 2026 年招生规定",
+         "links": [{"url": "https://www.bjeea.cn/html/gkgz/tzgg/2026/0505/88114.html",
+                    "title": "北京市 2026 年招生规定"}]},
+    ]
+    out_gap = append_official_links("广东实行3+1+2，共12种组合。", ev_gap_links,
+                                    "广东采用哪一种选科模式")
+    check("ADR-0082：正文零引用也补广东官方页", "eea.gd.gov.cn" in out_gap, out_gap)
+    check("ADR-0082：补链不挂他省官方页（泛国家页也不补）",
+          "bjeea.cn" not in out_gap and "content_2750413" not in out_gap, out_gap)
+    # 不写死省份/题面：河北的赋分题、库内证据（非联网）也按同一张省域表补链
+    ev_hb_gap = [{"id": 5, "title": "河北省教育厅 2026 年选科通知",
+                  "links": [{"url": "http://jw.hebei.gov.cn/x/2026.html",
+                             "no": "河北省教育厅 2026 年选科通知"}]}]
+    check("ADR-0082：其他省份/其他选科题同样补链",
+          "hebei.gov.cn" in append_official_links("河北实行3+1+2。", ev_hb_gap, "河北的赋分怎么算"))
+    # 补链只在问题点名省份时做；档案省只用于过滤，不因档案去补链（ADR-0075 口径不变）
+    check("ADR-0082：问题没点名省份不按档案补链",
+          append_official_links("选科按3+1+2。", ev_gap_links, "孩子选科怎么选", ["广东"]) == "")
 
-    # ㉑ADR-0076 实体缺口判据收窄 + 查询词去硬编码省（2026-12-09 审查：
+    # ㉒ADR-0076 实体缺口判据收窄 + 查询词去硬编码省（2026-12-09 审查：
     #   Q1「考分数高就能报考目标专业」、Q4「不确定未来专业」被当实体触发联网）
     from server import _entity_gap, entity_gap_query  # noqa: E402
     check("实体缺口：'报考目标专业'不产生实体",
