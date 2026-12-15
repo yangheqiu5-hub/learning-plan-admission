@@ -325,8 +325,9 @@ def school_section(cfg, child, messages, limit=3):
             pick_md = admission.format_pick(
                 admission.pick(doc, score, _find_subjects(messages)), doc)
         elif prov:
-            pick_md = ("本次只收录了北京的录取数据，%s 的投档线还没收，"
-                       "列不出按分数（%d 分）的院校参考。" % (prov, score))
+            pick_md = ("本次只收录了 %s 的录取数据，%s 的投档线还没收，"
+                       "列不出按分数（%d 分）的院校参考。"
+                       % (admission.covered_provinces(), prov, score))
     parts = []
     if gap:
         parts.append(gap)

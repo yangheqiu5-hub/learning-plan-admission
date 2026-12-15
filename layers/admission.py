@@ -24,8 +24,8 @@ import re
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 ADMISSION_ROOT = os.path.join(HERE, "data", "admission")
 
-# 已收录的省份（数据目录名 → 中文名）；报告里按档案省份落地
-PROVINCE_DIR = {"北京": "beijing"}
+# 已收录的省份（中文名 → 数据目录名）；报告里按档案省份落地
+PROVINCE_DIR = {"北京": "beijing", "上海": "shanghai"}
 
 _CN_SUBJECT = {"物理": "物理", "化学": "化学", "生物": "生物", "历史": "历史",
                "政治": "思想政治", "思想政治": "思想政治", "地理": "地理"}
@@ -33,6 +33,11 @@ _SUBJECT_ALIAS = {"物": "物理", "化": "化学", "生": "生物", "史": "历
                   "地": "地理"}
 
 _CACHE = {}
+
+
+def covered_provinces():
+    """已收录录取数据的省份（中文名，顿号连接）；外省题靠这句话明说没有数据。"""
+    return "、".join(PROVINCE_DIR)
 
 
 def _norm_prov(prov):
@@ -149,17 +154,38 @@ def pick(doc, score, subjects=(), per_bucket=6):
 
     同校多个专业组只保留最贴近你位次的一个（避免一张表全是同一所大学）。
     选科未知时不过滤，行上标 need_check，让家长自己核对专业组要求。
+
+    两种省份差异（2026-12-15 接上海）：
+    - 投档线表不带选科要求（doc.subjects_included=False）→ 一律不过滤、整表需核对；
+    - 580 分以上只公布「N分及以上」（g["gte"]）→ 真实线未知，只按「冲」保守列出，
+      且位次比按 N 分算；比我位次还靠后的（够不着 N 分线）直接不列。
     """
+    top = int((doc or {}).get("score_max") or 750)
+    if int(score) > top:  # 外省分数误填（上海 660 制 vs 北京 750 制）
+        return None
     urank = rank_for_score(doc, score)
     if not urank:
         return None
+    has_req = bool((doc or {}).get("subjects_included", True))
     buckets = {"冲": [], "稳": [], "保": []}
     for g in (doc or {}).get("groups") or []:
-        ok = requirements_ok(g.get("require"), subjects)
+        ok = requirements_ok(g.get("require"), subjects) if has_req else None
         if ok is False:
             continue
         gr = rank_for_score(doc, g.get("score"))
         if not gr:
+            continue
+        if g.get("gte"):
+            # 只公布了「N分及以上」：真实投档线未知，按 N 分当最宽松的线；
+            # 连 N 分线都够不着（位次更靠后）的直接不列，够得着的只算「冲」。
+            if urank > gr:
+                continue
+            buckets["冲"].append({
+                "school": g.get("school"), "group": g.get("group"),
+                "require": g.get("require"), "score": g.get("score"), "rank": gr,
+                "ratio": round(gr / float(urank), 3), "sino": is_sino(g.get("require")),
+                "need_check": ok is None, "gte": True,
+            })
             continue
         r = gr / float(urank)
         bucket = next((b for b, lo, hi in _BUCKETS
@@ -240,20 +266,32 @@ def format_pick(res, doc):
     y = (doc or {}).get("year")
     prov = (doc or {}).get("province") or "北京"
     rank = res["user_rank"]
+    rank_scope = (doc or {}).get("rank_scope") or "全部考生"
+    scope_txt = "" if rank_scope == "全部考生" else "（%s中的位次）" % rank_scope
+    has_req = bool((doc or {}).get("subjects_included", True))
+    has_gte = any(r.get("gte") for rows in (res.get("buckets") or {}).values() for r in rows)
     head = ["### 按本次分数的院校专业组参考（%s %s 本科普通批）" % (prov, y), "",
-            "你的分数 %d 分，对应全市约第 %d 名（一分一段累计位次）。下表按**位次**比对，"
+            "你的分数 %d 分，对应全市约第 %d 名%s。下表按**位次**比对，"
             "分数与位次换算取自同一年的一分一段；「冲」= 录取位次比你靠前，"
             "「稳」= 与你相当，「保」= 比你靠后（不设距离上限，每档按贴近度列前 6 个）。"
-            % (res["score"], rank), "",
+            % (res["score"], rank, scope_txt), "",
             "> 投档线是院校专业组的最低投档总分，不等于某个专业的录取线；同分再比语文/数学/外语。"
-            "标注「需核对选科」的行表示尚未确认孩子的选科，请对照专业组要求。", ""]
+            + ("" if has_req else
+               "本省投档线表**不带选科要求**，下表没有按选科过滤，每一行都要对照当年招生专业目录核对。")
+            + ("标注「需核对选科」的行表示尚未确认孩子的选科，请对照专业组要求。" if has_req else ""), ""]
+    if has_gte:
+        head.insert(4, "> 标注「N分及以上」的院校专业组只公布了分数下限（高分考生逐人告知），"
+                       "真实投档线未公布；这些组按 N 分估算位次，只列在「冲」档，仅供参考。")
     if res.get("below_floor"):
         head.insert(4, "> 你的分数低于一分一段表覆盖范围（表中最低 %d 分），下表只说明与本科表内"
                        "最低分院校组的差距，不代表录取希望。" % res["floor"])
     lines = list(head)
     gaps = {
         "冲": "「冲」档空缺：表内没有录取位次比你更靠前的院校专业组。",
-        "稳": "「稳」档空缺：位次与你相当的院校专业组不在表内（多为选科要求不符或该年未投档）。",
+        "稳": ("「稳」档空缺：位次与你相当的院校专业组不在表内（多为选科要求不符或该年未投档）。"
+               if has_req else
+               "「稳」档空缺：位次与你相当的院校专业组不在表内（该年未投档或未收录；"
+               "本省投档线表不含选科要求，这里没有按选科过滤）。"),
         "保": "「保」档空缺：表内没有比你位次更靠后的院校专业组（投档线表最低 %d 分），"
               "保底院校请按本省当年招生计划另行选择。" % (res.get("table_min") or res.get("floor") or 0),
     }
@@ -268,10 +306,14 @@ def format_pick(res, doc):
             flags = []
             if r["sino"]:
                 flags.append("中外合办")
-            if r["need_check"]:
+            if r["need_check"] and has_req:
                 flags.append("需核对选科")
+            if r.get("gte"):
+                flags.append("投档线未公布")
             note = ("（%s）" % "、".join(flags)) if flags else ""
-            lines.append("| %s | %s%s | %s | %s | %d | %d |" % (
-                bucket, r["school"], note, r["group"], r["require"], r["score"], r["rank"]))
+            lines.append("| %s | %s%s | %s | %s | %s | %s |" % (
+                bucket, r["school"], note, r["group"], r["require"] or "—",
+                ("%d分及以上" % r["score"]) if r.get("gte") else "%d" % r["score"],
+                "—" if r.get("gte") else "%d" % r["rank"]))
         lines.append("")
     return "\n".join(lines).strip()

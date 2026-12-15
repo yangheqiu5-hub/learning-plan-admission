@@ -312,9 +312,14 @@ def admission_block(question, child):
     if not doc:
         if not prov:
             return "", ""
-        return "", ("\n【录取数据】本地只收录了北京的院校投档线，本题涉及 %s。涉及分数线、位次、"
+        return "", ("\n【录取数据】本地只收录了 %s 的院校投档线，本题涉及 %s。涉及分数线、位次、"
                     "「能不能上」的判断一律写「以 %s 当年公布为准」，不得给出任何具体院校的"
-                    "投档分、位次或「稳上/有希望」的结论。\n" % (prov, prov))
+                    "投档分、位次或「稳上/有希望」的结论。\n"
+                    % (admission.covered_provinces(), prov, prov))
+    top = int(doc.get("score_max") or 750)
+    if score > top:
+        return "", ("\n【录取数据】本题分数 %d 分超出%s总分（%d 分制），请先与家长确认分数；"
+                    "不要据此给院校、投档分或位次结论。\n" % (score, doc.get("province") or prov, top))
     res = admission.pick(doc, score, admission.find_subjects(question))
     if not res:
         return "", ""

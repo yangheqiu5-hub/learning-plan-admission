@@ -48,8 +48,18 @@ PAGES = {
             "fenduan": "https://www.bjeea.cn/html/gkgz/tzgg/2025/0625/87165.html",
         },
     },
+    # 上海考试院直接把 PDF 挂在 CDN 上（没有可解析的公告页 /uploads 结构）。
+    # 2025 的一分一段是**纯图片 PDF**（8MB、无文字层），不落地；2026 的表格是文本层。
+    "shanghai": {
+        2026: {
+            "toudang": "https://cdn.shmeea.edu.cn/resource/upload/www/20260706/53767.pdf",
+            "fenduan": "https://www.shmeea.edu.cn/download/20260623/2/0.pdf",
+        },
+    },
 }
-PROVINCE_NAME = {"beijing": "北京"}
+PROVINCE_NAME = {"beijing": "北京", "shanghai": "上海"}
+# 各省总分（校验分数上界、表头口径用）
+SCORE_MAX = {"beijing": 750, "shanghai": 660}
 
 
 def _open(url, timeout=120):
@@ -191,6 +201,66 @@ def parse_toudang(pdf_path):
     return rows, bad, missing
 
 
+# ── 解析：上海投档线（表格无文字状态机，逐单元格成行）─────────────────────
+_SH_CODE = re.compile(r"^(\d{3}(?:\d{2}|Q\d))$")
+_SH_NAME = re.compile(r"^(.+?)\((\d{2}|Q\d)\)$")
+_SH_GTE = re.compile(r"^(\d{3})分及以上$")
+
+
+def parse_toudang_sh(pdf_path, gte_line=580):
+    """上海投档线 PDF → 组行。表格没有选科要求列，选科一律「未知」（需核对）。
+
+    版式：院校专业组代码 / 院校专业组名称 / 投档线 / 末位投档考生对应成绩 7 项。
+    580 分以上只写「580分及以上」（逐人告知）→ score 记为 580、gte=True，选档时
+    只按「冲」保守处理（见 admission.pick）。
+    """
+    import fitz
+
+    doc = fitz.open(pdf_path)
+    lines = [ln.strip() for page in doc for ln in page.get_text("text").splitlines() if ln.strip()]
+    n = len(lines)
+    rows, bad, i = [], [], 0
+    while i < n:
+        if not (_SH_CODE.fullmatch(lines[i]) and i + 1 < n and _SH_NAME.fullmatch(lines[i + 1])):
+            i += 1
+            continue
+        code, name = lines[i], lines[i + 1]
+        m = _SH_NAME.fullmatch(name)
+        group = m.group(2)
+        if code[3:] != group:  # 代码后两位 = 专业组号
+            bad.append((code, name, "code-group-mismatch"))
+            i += 1
+            continue
+        j = i + 2
+        score, gte = None, False
+        mg = _SH_GTE.fullmatch(lines[j]) if j < n else None
+        if mg:
+            score, gte = int(mg.group(1)), True
+            j += 1
+        elif j < n and re.fullmatch(r"\d{3}", lines[j]):
+            score = int(lines[j])
+            j += 1
+        detail = []
+        while j < n and len(detail) < 7 and re.fullmatch(r"\d{1,3}", lines[j]) \
+                and not _SH_CODE.fullmatch(lines[j]):
+            detail.append(int(lines[j]))
+            j += 1
+        if score is None:
+            bad.append((code, name, "no-score"))
+            i = j if j > i else i + 1
+            continue
+        if gte and detail:
+            bad.append((code, name, "gte-with-detail"))
+        row = {"seq": len(rows) + 1, "school_code": code[:3], "school": m.group(1),
+               "group": group, "require": "", "score": score, "gte": gte}
+        if len(detail) == 7:
+            row.update(cn_math=detail[0], cn_or_math=detail[1], en=detail[2],
+                       elective=detail[3:6], bonus=detail[6])
+        rows.append(row)
+        i = j
+    return rows, bad, []
+
+
 # ── 解析：一分一段 ────────────────────────────────────────────────────────
 def parse_fenduan(pdf_path):
     """分数分布 PDF → [{score, gt, count, cum}]；首行「NNN分以上」记 gt=True。"""
@@ -200,7 +270,7 @@ def parse_fenduan(pdf_path):
     lines = [ln.strip() for page in doc for ln in page.get_text("text").splitlines() if ln.strip()]
     out, i = [], 0
     while i < len(lines):
-        m = re.fullmatch(r"(\d{3})分以上", lines[i])
+        m = re.fullmatch(r"(\d{3})分及?以上", lines[i])
         if m and i + 2 < len(lines) and lines[i + 1].isdigit() and lines[i + 2].isdigit():
             out.append({"score": int(m.group(1)), "gt": True,
                         "count": int(lines[i + 1]), "cum": int(lines[i + 2])})
@@ -216,17 +286,20 @@ def parse_fenduan(pdf_path):
     return out
 
 
-def _validate(groups, rank):
+def _validate(groups, rank, province="beijing"):
     problems = []
+    top = SCORE_MAX.get(province, 750)
     if not groups:
         problems.append("投档线为空")
     else:
         seqs = [r["seq"] for r in groups]
         if sorted(seqs) != list(range(1, max(seqs) + 1)):
             problems.append("序号不连续 1..%d（有 %d 条）" % (max(seqs), len(seqs)))
-        bad_score = [r for r in groups if not (200 <= r.get("score", 0) <= 750)]
+        bad_score = [r for r in groups if not (200 <= (r.get("score") or 0) <= top)]
         if bad_score:
             problems.append("分数越界 %d 条" % len(bad_score))
+        if any(r.get("score") is None for r in groups):
+            problems.append("有行没有投档分")
         dup = len({(r["school_code"], r["group"]) for r in groups})
         if dup != len(groups):
             problems.append("院校专业组重复：%d/%d" % (dup, len(groups)))
@@ -241,42 +314,64 @@ def _validate(groups, rank):
     return problems
 
 
+def _source_pdf(conf, key, must, avoid, label):
+    """配置给的是公告页就按链接文字挑附件；给的是 PDF 直链就直接用。"""
+    url = conf[key]
+    if url.lower().endswith(".pdf"):
+        return url
+    html, links = _pdf_links(url)
+    if label == "投档线" and "本科普通批" not in html:
+        raise SystemExit("%s 公告页里没有「本科普通批」字样，页面可能改版" % label)
+    got = _pick_pdf(links, must, avoid)
+    if not got:
+        raise SystemExit("%s 附件没找到" % label)
+    return got
+
+
+PARSE = {"beijing": (parse_toudang, parse_fenduan),
+         "shanghai": (parse_toudang_sh, parse_fenduan)}
+
+
 def fetch_year(province, year, force=False):
     conf = PAGES[province][year]
-    html_t, links_t = _pdf_links(conf["toudang"])
-    html_f, links_f = _pdf_links(conf["fenduan"])
-    for label, html in (("投档线", html_t), ("分数分布", html_f)):
-        if "本科普通批" not in html and label == "投档线":
-            raise SystemExit("%d %s 公告页里没有「本科普通批」字样，页面可能改版" % (year, label))
-    url_t = _pick_pdf(links_t, ("本科普通批", "投档线"))
-    url_f = _pick_pdf(links_f, ("考生分数分布",), avoid=("单考",))
-    if not url_t or not url_f:
-        raise SystemExit("%d 附件没找到：投档线=%s 分数分布=%s" % (year, url_t, url_f))
+    url_t = _source_pdf(conf, "toudang", ("本科普通批", "投档线"), (), "投档线")
+    if province == "beijing":
+        url_f = _source_pdf(conf, "fenduan", ("考生分数分布",), ("单考",), "分数分布")
+    else:
+        url_f = _source_pdf(conf, "fenduan", (), (), "分数分布")
 
     path_t, data_t = _download(url_t, "%s_%d_toudang.pdf" % (province, year), force)
     path_f, data_f = _download(url_f, "%s_%d_fenduan.pdf" % (province, year), force)
-    groups, bad, missing = parse_toudang(path_t)
-    rank = parse_fenduan(path_f)
-    problems = _validate(groups, rank)
+    parse_t, parse_f = PARSE[province]
+    groups, bad, missing = parse_t(path_t)
+    rank = parse_f(path_f)
+    problems = _validate(groups, rank, province)
 
     os.makedirs(os.path.join(OUT_ROOT, province), exist_ok=True)
     out_path = os.path.join(OUT_ROOT, province, "%d.json" % year)
+    rank_scope = "本科录取控制分数线上考生" if province == "shanghai" else "全部考生"
     doc = {
         "_doc": "省级考试院官方「本科普通批投档线 + 考生分数分布（一分一段）」解析结果。"
                 "投档线=院校专业组最低投档总分（同分再比语文/数学/外语单科），不是录取承诺；"
-                "一分一段的 cum 为该分数的全市累计位次上限。跨年只能看趋势，不能直接套用。",
+                "一分一段的 cum 为该分数的累计位次上限（上海为%s）。跨年只能看趋势，不能直接套用。"
+                % rank_scope,
         "province": PROVINCE_NAME.get(province, province),
         "year": year,
         "batch": "本科普通批",
+        "score_max": SCORE_MAX.get(province, 750),
+        # 上海投档线表不带选科要求列：pick 不过滤、逐行标「需核对选科」
+        "subjects_included": province != "shanghai",
+        "rank_scope": rank_scope,
         "fetched": time.strftime("%Y-%m-%dT%H:%M:%S"),
         "sources": {
-            "toudang": {"page": conf["toudang"], "pdf": url_t, "md5": hashlib.md5(data_t).hexdigest(),
-                        "bytes": len(data_t)},
-            "fenduan": {"page": conf["fenduan"], "pdf": url_f, "md5": hashlib.md5(data_f).hexdigest(),
-                        "bytes": len(data_f)},
+            "toudang": {"page": "" if conf["toudang"].lower().endswith(".pdf") else conf["toudang"],
+                        "pdf": url_t, "md5": hashlib.md5(data_t).hexdigest(), "bytes": len(data_t)},
+            "fenduan": {"page": "" if conf["fenduan"].lower().endswith(".pdf") else conf["fenduan"],
+                        "pdf": url_f, "md5": hashlib.md5(data_f).hexdigest(), "bytes": len(data_f)},
         },
-        "parser": {"name": "fetch_admission.py", "version": 1},
+        "parser": {"name": "fetch_admission.py", "version": 2 if province == "shanghai" else 1},
         "stats": {"groups": len(groups), "schools": len({r["school_code"] for r in groups}),
+                  "gte_groups": sum(1 for r in groups if r.get("gte")),
                   "score_rows": len(rank),
                   "score_min": min((r["score"] for r in groups), default=None),
                   "score_max": max((r["score"] for r in groups), default=None),
@@ -302,7 +397,8 @@ def check_all():
                 continue
             path = os.path.join(dirpath, fn)
             doc = json.load(open(path, encoding="utf-8"))
-            pr = _validate(doc.get("groups") or [], doc.get("score_rank") or [])
+            pr = _validate(doc.get("groups") or [], doc.get("score_rank") or [],
+                          "shanghai" if doc.get("province") == "上海" else "beijing")
             print("%s | 专业组 %d | 一分一段 %d | %s" % (
                 os.path.relpath(path, HERE), len(doc.get("groups") or []),
                 len(doc.get("score_rank") or []), "✅" if not pr else "❌ " + "；".join(pr)))

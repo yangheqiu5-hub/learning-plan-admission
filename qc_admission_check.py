@@ -27,7 +27,7 @@ def check(name, cond, detail=""):
 def main():
     doc = A.load("北京")
     check("省份归一化：北京市 → 北京", A.load("北京市") is not None and A.load("北京市")["year"] == 2026)
-    check("省份归一化：上海市无数据返回 None", A.load("上海市") is None)
+    check("省份归一化：无数据省份返回 None", A.load("河北省") is None)
     check("数据可加载", bool(doc) and doc.get("year") == 2026,
           doc and (doc.get("year"), len(doc.get("groups") or [])))
     check("院校专业组 > 1000", len(doc["groups"]) > 1000, len(doc["groups"]))
@@ -78,6 +78,30 @@ def main():
     check("表里有冲稳保与小标题", all(k in md for k in ("冲", "稳", "保", "最低投档分", "位次")))
     check("表里写明「不等于专业录取线」", "不等于某个专业的录取线" in md)
 
+    # 上海（2026-12-15 接入）：投档线表无选科列；580 分及以上只公布下限
+    sh = A.load("上海市")
+    check("上海数据可加载（2026）", bool(sh) and sh["year"] == 2026, sh and sh["year"])
+    check("上海标注「无选科列」", sh.get("subjects_included") is False)
+    check("上海专业组 > 1000", len(sh["groups"]) > 1000, len(sh["groups"]))
+    check("上海位次口径=本科线上考生", "本科录取控制分数线" in (sh.get("rank_scope") or ""))
+    check("上海总分 660：700 分越界不出表", A.pick(sh, 700, ["物理"]) is None)
+    sh_res = A.pick(sh, 550, ["物理", "化学", "生物"])
+    check("上海 550 分冲稳保齐全", all(sh_res["buckets"][k] for k in ("冲", "稳", "保")))
+    check("上海位次与一分一段一致", sh_res["user_rank"] == A.rank_for_score(sh, 550))
+    check("上海所有行标需核对选科（无选科列）",
+          all(r["need_check"] for rows in sh_res["buckets"].values() for r in rows))
+    sh_620 = A.pick(sh, 620, ["物理"])
+    check("580 分及以上只进冲档",
+          any(r.get("gte") for r in sh_620["buckets"]["冲"])
+          and not any(r.get("gte") for k in ("稳", "保") for r in sh_620["buckets"][k]))
+    check("够不着 580 分线的组不列",
+          not any(r.get("gte") for rows in A.pick(sh, 500, ["物理"])["buckets"].values() for r in rows))
+    sh_md = A.format_pick(sh_res, sh)
+    check("上海表头说明无选科列", "不带选科要求" in sh_md)
+    check("上海表头位次口径", "本科录取控制分数线上考生" in sh_md)
+    sh_md620 = A.format_pick(sh_620, sh)
+    check("580+ 行显示「分及以上」且位次未公布", "580分及以上" in sh_md620 and "| — |" in sh_md620)
+
     cfg = {"rag": {"enabled": False}}
     kid = {"grade": "高二", "province": "北京"}
     got = school_section(cfg, kid, [{"role": "user", "content": "孩子这次考了620分，能上哪些大学？"}])
@@ -89,6 +113,12 @@ def main():
     check("初中不出院校块", got3 == "", len(got3))
     got4 = school_section(cfg, kid, [{"role": "user", "content": "孩子最近状态不好"}])
     check("既无方向也无分数 → 空板声明", "没有涉及具体学科方向" in got4)
+    got_sh = school_section(cfg, {"grade": "高三", "province": "上海"},
+                            [{"role": "user", "content": "孩子考了550分，选科是物化生，能上哪些上海的大学？"}])
+    check("上海报告出冲稳保板块", "最低投档分" in got_sh and "550" in got_sh, len(got_sh))
+    got_sh2 = school_section(cfg, {"grade": "高三", "province": "上海"},
+                             [{"role": "user", "content": "孩子考了550分，能上哪些上海的大学？"}])
+    check("上海报告不谎称有选科过滤", "不带选科要求" in got_sh2, got_sh2[:60])
 
     # 问答侧注入（ADR-0080）：带分数才给表，外省只给「不得编」的约束
     from layers.compose.prompt import admission_block, build_messages
@@ -99,6 +129,8 @@ def main():
     check("问答侧带禁编约束", "只能引用表里有的院校" in rule)
     md2, rule2 = admission_block("孩子考了620分", {"grade": "高二", "province": "河北"})
     check("外省不出表只出约束", md2 == "" and "不得给出任何具体院校" in rule2)
+    md_sh, rule_sh = admission_block("孩子考了700分，能上哪里？", {"grade": "高三", "province": "上海"})
+    check("上海超总分不出表、只让确认分数", md_sh == "" and "超出上海总分" in rule_sh, rule_sh[:40])
     md3, rule3 = admission_block("孩子成绩一般怎么办", kid2)
     check("无分数不出表", md3 == "" and rule3 == "")
     sysmsg = build_messages("孩子考了620分，能上哪些大学？", agent, kid2, {}, [], {}, "GENERAL")[0]["content"]
