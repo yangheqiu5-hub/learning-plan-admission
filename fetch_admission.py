@@ -58,6 +58,14 @@ PAGES = {
     },
     # 江苏：物理/历史两套投档线与逐分段表（3+1+2，首选科目决定用哪张表）。
     # 逐分段只有 JPG（官方页面就是 jpg），用 OCR 还原；需要 rapidocr-onnxruntime。
+    # 浙江：普通类第一段是「专业平行志愿」（一行一个专业，带官方位次），没有专业组。
+    # 投档线是 .xls（需要 xlrd），成绩分数段表是文本 PDF；表里不含选科要求。
+    "zhejiang": {
+        2026: {
+            "toudang": "https://www.zjzs.net/module/download/downfile.jsp?classid=0&showname=%E6%B5%99%E6%B1%9F%E7%9C%812026%E5%B9%B4%E6%99%AE%E9%80%9A%E9%AB%98%E6%A0%A1%E6%8B%9B%E7%94%9F%E6%99%AE%E9%80%9A%E7%B1%BB%E7%AC%AC%E4%B8%80%E6%AE%B5%E5%B9%B3%E8%A1%8C%E6%8A%95%E6%A1%A3%E5%88%86%E6%95%B0%E7%BA%BF%E8%A1%A8.xls&filename=22238acf41fe4b17b534e4c1f258846d.xls",
+            "fenduan": "https://www.zjzs.net/module/download/downfile.jsp?classid=0&showname=%E6%B5%99%E6%B1%9F%E7%9C%812026%E5%B9%B4%E6%99%AE%E9%80%9A%E9%AB%98%E6%A0%A1%E6%8B%9B%E7%94%9F%E6%88%90%E7%BB%A9%E5%88%86%E6%95%B0%E6%AE%B5%E8%A1%A8(%E6%80%BB%E5%88%86).pdf&filename=2af4db3ba885492fa7a607469eb75800.pdf",
+        },
+    },
     "jiangsu": {
         2026: {
             "tracks": {
@@ -73,7 +81,7 @@ PAGES = {
         },
     },
 }
-PROVINCE_NAME = {"beijing": "北京", "shanghai": "上海", "jiangsu": "江苏"}
+PROVINCE_NAME = {"beijing": "北京", "shanghai": "上海", "jiangsu": "江苏", "zhejiang": "浙江"}
 # 各省总分（校验分数上界、表头口径用）
 SCORE_MAX = {"beijing": 750, "shanghai": 660}
 
@@ -277,6 +285,91 @@ def parse_toudang_sh(pdf_path, gte_line=580):
     return rows, bad, []
 
 
+# ── 解析：浙江投档线（XLS，一行一个专业；官方给位次）────────────────────
+def parse_toudang_zj(path):
+    """浙江普通类第一段平行投档线 XLS → 专业行。
+
+    表头：学校代号/学校名称/专业代号/专业名称/计划数/分数线/位次。
+    没有选科要求列、没有专业组（浙江是专业平行志愿）→ require 留空、整表需核对选科。
+    """
+    import xlrd
+
+    book = xlrd.open_workbook(path)
+    sh = book.sheet_by_index(0)
+    head = [str(sh.cell_value(0, c)).strip() for c in range(sh.ncols)]
+    want = ["学校代号", "学校名称", "专业代号", "专业名称", "分数线", "位次"]
+    if not all(w in head for w in want):
+        raise SystemExit("浙江投档线表头不符：%s" % head)
+    idx = {w: head.index(w) for w in want}
+    rows, bad = [], []
+    for r in range(1, sh.nrows):
+        vals = [sh.cell_value(r, c) for c in range(sh.ncols)]
+        code = str(vals[idx["学校代号"]]).strip()
+        if not code:
+            continue
+        try:
+            score = int(float(vals[idx["分数线"]]))
+        except (TypeError, ValueError):
+            bad.append((code, "no-score"))
+            continue
+        raw_rank = vals[idx["位次"]]
+        try:
+            rank = int(float(raw_rank)) if str(raw_rank).strip() else None
+        except (TypeError, ValueError):
+            rank = None
+        row = {"seq": len(rows) + 1,
+               "school_code": code,
+               "school": str(vals[idx["学校名称"]]).strip(),
+               "group": str(vals[idx["专业代号"]]).strip(),
+               "major": str(vals[idx["专业名称"]]).strip(),
+               "require": "",
+               "score": score}
+        # 官方位次（浙江投档线自带）；一段线压线未招满的行为空 → 查询时按分数折位次
+        if rank is not None:
+            row["rank_pub"] = rank
+        rows.append(row)
+    return rows, bad, []
+
+
+# ── 解析：浙江成绩分数段表（总分，逐分；首行「693↑」）────────────────
+def parse_fenduan_zj(pdf_path):
+    import fitz
+
+    doc = fitz.open(pdf_path)
+    lines = [ln.strip() for ln in "\n".join(pg.get_text("text") for pg in doc).splitlines()
+             if ln.strip()]
+    out, i = [], 0
+    while i < len(lines):
+        m = re.fullmatch(r"(\d{3})(?:↑|分及以上)", lines[i])
+        if m:
+            # 首行有两种版式：北京/上海印两列（人数、累计），浙江只印一个数（两者相同）
+            top = int(m.group(1))
+            if i + 1 < len(lines) and lines[i + 1].isdigit():
+                n = int(lines[i + 1])
+                nxt = int(lines[i + 2]) if i + 2 < len(lines) and lines[i + 2].isdigit() else None
+                if nxt == n:                       # 两列且相同
+                    out.append({"score": top, "gt": True, "count": n, "cum": n})
+                    i += 3
+                    continue
+                if nxt is None or nxt <= top - 1:  # 单列；下一行是下一分数
+                    out.append({"score": top, "gt": True, "count": n, "cum": n})
+                    i += 2
+                    continue
+                # 两列不同（理论上首行不会）→ 两列都取
+                if nxt is not None:
+                    out.append({"score": top, "gt": True, "count": n, "cum": nxt})
+                    i += 3
+                    continue
+        elif re.fullmatch(r"\d{3}", lines[i]) and i + 2 < len(lines):
+            a, b, c = lines[i], lines[i + 1], lines[i + 2]
+            if a.isdigit() and b.isdigit() and c.isdigit():
+                out.append({"score": int(a), "gt": False, "count": int(b), "cum": int(c)})
+                i += 3
+                continue
+        i += 1
+    return out
+
+
 # ── 解析：江苏投档线（一行一组，分数与同分项分行；括号尾巴会折行）──────────
 _JS_ROW = re.compile(r"^(\d{4})\s+(.+?)(\d{2})专业组(\(.*)$")
 
@@ -465,7 +558,8 @@ def _validate(groups, rank, province="beijing"):
 def _source_pdf(conf, key, must, avoid, label):
     """配置给的是公告页就按链接文字挑附件；给的是 PDF 直链就直接用。"""
     url = conf[key]
-    if url.lower().endswith(".pdf"):
+    low = url.lower()
+    if low.endswith((".pdf", ".xls", ".xlsx")) or "downfile.jsp" in low:
         return url
     html, links = _pdf_links(url)
     if label == "投档线" and "本科普通批" not in html:
@@ -477,7 +571,8 @@ def _source_pdf(conf, key, must, avoid, label):
 
 
 PARSE = {"beijing": (parse_toudang, parse_fenduan),
-         "shanghai": (parse_toudang_sh, parse_fenduan)}
+         "shanghai": (parse_toudang_sh, parse_fenduan),
+         "zhejiang": (parse_toudang_zj, parse_fenduan_zj)}
 
 
 def _write_doc(path, doc):
@@ -553,7 +648,12 @@ def fetch_year(province, year, force=False):
     else:
         url_f = _source_pdf(conf, "fenduan", (), (), "分数分布")
 
-    path_t, data_t = _download(url_t, "%s_%d_toudang.pdf" % (province, year), force)
+    qs = urllib.parse.parse_qs(urllib.parse.urlparse(url_t).query)
+    ext_t = os.path.splitext((qs.get("filename") or [""])[0])[1].lower() or \
+        os.path.splitext(urllib.parse.urlparse(url_t).path)[1].lower() or ".pdf"
+    if ext_t not in (".pdf", ".xls", ".xlsx"):
+        ext_t = ".pdf"
+    path_t, data_t = _download(url_t, "%s_%d_toudang%s" % (province, year, ext_t), force)
     path_f, data_f = _download(url_f, "%s_%d_fenduan.pdf" % (province, year), force)
     parse_t, parse_f = PARSE[province]
     groups, bad, missing = parse_t(path_t)
@@ -561,7 +661,9 @@ def fetch_year(province, year, force=False):
     problems = _validate(groups, rank, province)
 
     out_path = os.path.join(OUT_ROOT, province, "%d.json" % year)
-    rank_scope = "本科录取控制分数线上考生" if province == "shanghai" else "全部考生"
+    rank_scope = {"shanghai": "本科录取控制分数线上考生",
+                  "zhejiang": "全部普通类考生"}.get(province, "全部考生")
+    batch = "普通类第一段" if province == "zhejiang" else "本科普通批"
     doc = {
         "_doc": "省级考试院官方「本科普通批投档线 + 考生分数分布（一分一段）」解析结果。"
                 "投档线=院校专业组最低投档总分（同分再比语文/数学/外语单科），不是录取承诺；"
@@ -569,15 +671,19 @@ def fetch_year(province, year, force=False):
                 % rank_scope,
         "province": PROVINCE_NAME.get(province, province),
         "year": year,
-        "batch": "本科普通批",
+        "batch": batch,
         "score_max": SCORE_MAX.get(province, 750),
-        "subjects_included": province != "shanghai",
+        "subjects_included": province not in ("shanghai", "zhejiang"),
         "rank_scope": rank_scope,
         "fetched": time.strftime("%Y-%m-%dT%H:%M:%S"),
         "sources": {
-            "toudang": {"page": "" if conf["toudang"].lower().endswith(".pdf") else conf["toudang"],
+            "toudang": {"page": "" if ("downfile.jsp" in conf["toudang"].lower()
+                                       or conf["toudang"].lower().endswith((".pdf", ".xls", ".xlsx")))
+                               else conf["toudang"],
                         "pdf": url_t, "md5": hashlib.md5(data_t).hexdigest(), "bytes": len(data_t)},
-            "fenduan": {"page": "" if conf["fenduan"].lower().endswith(".pdf") else conf["fenduan"],
+            "fenduan": {"page": "" if ("downfile.jsp" in conf["fenduan"].lower()
+                                       or conf["fenduan"].lower().endswith((".pdf", ".xls", ".xlsx")))
+                               else conf["fenduan"],
                         "pdf": url_f, "md5": hashlib.md5(data_f).hexdigest(), "bytes": len(data_f)},
         },
         "parser": {"name": "fetch_admission.py", "version": 2 if province == "shanghai" else 1},

@@ -132,6 +132,26 @@ def main():
     md_js_p = A.format_pick(js_p, js)
     check("江苏表格带中外合作办学备注", "中外合作办学" in md_js_p, md_js_p[:0])
 
+    # 浙江（2026-12-15 接入）：专业平行志愿（一行一个专业，官方给位次），表内无选科要求
+    zj = A.load("浙江")
+    check("浙江数据可加载（第一段）", bool(zj) and zj.get("batch") == "普通类第一段")
+    check("浙江专业行 > 15000", len(zj["groups"]) > 15000, len(zj["groups"]))
+    check("浙江标注无选科列", zj.get("subjects_included") is False)
+    check("浙江位次锚点：650 → 12659", A.rank_for_score(zj, 650) == 12659)
+    check("浙江位次锚点：494 → 184816", A.rank_for_score(zj, 494) == 184816)
+    zj_res = A.pick(zj, 620, ["物理", "化学", "生物"])
+    check("浙江 620 分冲稳保齐全", all(zj_res["buckets"][k] for k in ("冲", "稳", "保")))
+    pub = [r for rows in zj_res["buckets"].values() for r in rows if r.get("rank")]
+    check("浙江优先用官方位次（不等于分数折位次）",
+          any(r["rank"] != A.rank_for_score(zj, r["score"]) for r in pub)
+          and A.rank_for_score(zj, 620) == 34105)
+    check("浙江行带专业名", all(r.get("major") for rows in zj_res["buckets"].values() for r in rows))
+    zj_md = A.format_pick(zj_res, zj)
+    check("浙江表头写「院校专业参考」与批次", "院校专业参考" in zj_md and "普通类第一段" in zj_md)
+    check("浙江表头列名是「专业」", "| 院校 | 专业 |" in zj_md)
+    zj_md500 = A.format_pick(A.pick(zj, 500, []), zj)
+    check("浙江 500 分保档空缺有说明", "「保」档空缺" in zj_md500 and "494" in zj_md500)
+
     cfg = {"rag": {"enabled": False}}
     kid = {"grade": "高二", "province": "北京"}
     got = school_section(cfg, kid, [{"role": "user", "content": "孩子这次考了620分，能上哪些大学？"}])
@@ -152,6 +172,9 @@ def main():
     got_js2 = school_section(cfg, {"grade": "高三", "province": "江苏"},
                              [{"role": "user", "content": "孩子考了550分，选科是政史地，能上哪些大学？"}])
     check("江苏报告政史地走历史类", "·历史类" in got_js2, len(got_js2))
+    got_zj = school_section(cfg, {"grade": "高三", "province": "浙江"},
+                            [{"role": "user", "content": "孩子考了620分，选科是物化生，能上哪些浙江的大学？"}])
+    check("浙江报告出专业参考", "院校专业参考" in got_zj and "最低投档分" in got_zj, len(got_zj))
     got_sh2 = school_section(cfg, {"grade": "高三", "province": "上海"},
                              [{"role": "user", "content": "孩子考了550分，能上哪些上海的大学？"}])
     check("上海报告不谎称有选科过滤", "不带选科要求" in got_sh2, got_sh2[:60])

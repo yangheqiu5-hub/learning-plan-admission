@@ -34,13 +34,15 @@ ADR-0032）；联网兜底升级为答案级触发（挑证模型判 `answerable
 `/api/report/prepare` 盘点（主题 + 九板块缺口，补问一轮 ≤3 条、总 ≤2 轮由代码硬卡，可跳过）
 → 按主题重检索一轮 → 九板块报告 + 缺板明示，同会话覆盖式重生成；问诊**已收口**时点则跳过盘点。
 高中报告在「阶段执行规划」之后固定多一块「目标院校与学科优势」（名单代码注入，ADR-0079）
-录取数据：`python fetch_admission.py --province beijing|shanghai|jiangsu`（用 `rag/kotaemon/.venv` 跑，需 pymupdf；
+录取数据：`python fetch_admission.py --province beijing|shanghai|jiangsu|zhejiang`（用 `rag/kotaemon/.venv` 跑，需 pymupdf；
 江苏逐分段是 JPG，另需 `rapidocr-onnxruntime`）
 每年 7 月更新投档线+一分一段到 `data/admission/<省>/<年>.json`，`--check` 复核（ADR-0080）
 上海 2026 已接入：投档线表**没有选科列**（整表标「需核对选科」，不过滤）、580 分及以上只公布下限
 （只进「冲」档、位次显示 —）、位次口径是**本科线上考生**；2025 一分一段是纯图片 PDF，暂未落地
 江苏 2026 已接入：3+1+2 **物理/历史双科类**（按首选科目选表，认不出首选默认物理并明示）、
 选科「化学和生物」= 都要、「A或B」= 任一；逐分段由 JPG OCR 还原（累计链校验，锚点数与官方通稿一致）
+浙江 2026 已接入：普通类第一段是**专业平行志愿**（一行一个专业，XLS 自带官方位次，查询优先用官方位次）、
+表内无选科要求（整表需核对）；一段线压线的行位次为空，按分数折位次
 查询层 `layers/admission.py`（位次为主、分数为辅，冲/稳/保），离线校验 `python qc_admission_check.py`（55 断言）
 直连生成（信息已够）；两版同口径重检索；旧 JSON 报告退役。
 验收：`qc_flow_check.py`（六题）+ `node qc_deep_mode_check.js`（29 断言）+ `qc_type_flow_check.py`（off/auto 双口径 27 断言）。
