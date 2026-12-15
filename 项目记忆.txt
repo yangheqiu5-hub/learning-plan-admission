@@ -1,5 +1,5 @@
 启程 · 学业规划助手（本地版）—— 项目记忆
-最后更新：2026-12-14
+最后更新：2026-12-15
 维护人：产品 + AI 协作
 用途：给后续接手的人或 AI 快速建立上下文。改动代码/规则前先读这里，再看 README。
 
@@ -2121,5 +2121,20 @@ doc/企微问答知识库.xlsx  394 条阿留/e生涯实测问答（字数基准
   院校块恢复 1549 字（学科表 + 冲稳保 + 位次）。
 【未做/待办】① ~~其余 317 份语料仍是旧切块代码入库~~ 2026-12-14 已全量重入，见上段；
   ② 其他省份录取数据（目前只有北京）；
-  ③ 冲/稳/保区间 0.75–1.35 用 2025→2026 回测校准；④ config.example.json 与
-  core/websearch.py 有用户未提交改动（发布时曾 stash 后原样还回，未动）。
+  ③ 冲/稳/保区间 0.75–1.35 用 2025→2026 回测校准；④ ~~config.example.json 与
+  core/websearch.py 有用户未提交改动~~ 2026-12-15 已按 12-14 口径提交，见下段。
+
+【2026-12-15 提交 edu.cn 退出官方域（ADR-0081）】
+  12-14 用户已把 config.json 的 web_search.official_domains 从四项改成三项（去掉 edu.cn，
+  mtime 12-14 15:43），core/websearch.py 的 DEFAULT_OFFICIAL 与 config.example.json 同步
+  落了工作区但未提交，发布时 stash 过。12-15 校验后提交：DEFAULT_OFFICIAL=
+  (gov.cn, bjeea.cn, moe.gov.cn)；省级考试院仍走 data/province_official.json（点名省份补进
+  tier_rules，shmeea.edu.cn 在「上海呢」里仍是官方）；is_national_domain 不变。
+  **覆盖 2026-12-12 批 2.8 拍板 ⑨「院校网站算官方可以挂」**——院校站/研究中心/媒体转载
+  的联网条目降为「公开资料」，不挂 links、无官方角标（ADR-0058 的口径）。
+  校验：临时分档用例 19 条全过（moe/bjeea/gov.cn official、院校 edu.cn unknown、省域补档
+  生效、显式 [] 不回落、NATIONAL_HOSTS 五个判定不变）；qc_llm_conf 11/11；
+  qc_deep_plan_check 91/91；make_example 重生成模板 diff 只有 official_domains 与行尾。
+  已知预先失败（非本次引入）：qc_refs 两条「沿用检索声明」仍按旧文案「检索资料生成」断言，
+  实际文案 12-10 起是「参考本地资料与公开信息生成」——待单独修断言。
+  云端 config 是否仍含 edu.cn 待随发布核对。
