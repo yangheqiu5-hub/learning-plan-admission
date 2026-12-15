@@ -1,6 +1,7 @@
 {
   "id": "learning",
   "name": "学习指导师",
+  "display_name": "学科规划",
   "persona": "学习方法、作业习惯、专注力、学科提升",
   "keywords": [
     "作业",

@@ -374,6 +374,26 @@ def school_section(cfg, child, messages, limit=3):
     return "\n\n".join(parts)
 
 
+def career_chain_section(cfg, child, messages):
+    """「选科与专业就业关联提醒」固定块正文（ADR-0086）；非高中/关闭返回空串。"""
+    c = ((cfg.get("intent") or {}).get("career_chain") or {})
+    if not isinstance(c, dict) or not c.get("enabled", True):
+        return ""
+    text = str(c.get("report_text") or "").strip()
+    if not text:
+        return ""
+    from core.child import plan_target
+    transcript = "\n".join(
+        str(m.get("content") or "") for m in (messages or [])
+        if isinstance(m, dict) and m.get("role") in ("user", "assistant"))
+    if not transcript.strip():
+        return ""
+    span = str(c.get("report_span") or "高中")
+    if (plan_target(transcript, child) or {}).get("span") != span:
+        return ""
+    return text
+
+
 # 板块标题是「## 五、阶段执行规划」这种中文序号形态；插入后要把后面的板块顺延。
 _CN_NUM = "一二三四五六七八九十"
 _BLOCK_HEAD = re.compile(r"^#{1,3}\s*\**\s*(十|[一二三四五六七八九])\s*[、.]\s*\**\s*(.+?)\s*$", re.M)
@@ -448,7 +468,7 @@ def build_report(question, agent, child, slots, evidence, gate, kind, cfg):
                 data = json.loads(m.group(0))
                 data["evidence"] = evidence
                 data["gate"] = gate
-                data["agent"] = agent["name"]
+                data["agent"] = (agent.get("display_name") or agent["name"])
                 data["child_brief"] = child_brief(child)
                 return data
         except Exception as exc:
@@ -470,7 +490,7 @@ def build_report(question, agent, child, slots, evidence, gate, kind, cfg):
         "first_step": "今晚用 5 分钟记下一条基线数据。",
         "evidence": evidence,
         "gate": gate,
-        "agent": agent["name"],
+        "agent": (agent.get("display_name") or agent["name"]),
         "child_brief": child_brief(child),
     }
 
@@ -524,7 +544,7 @@ def build_report_consult(cfg, agent, child, question, messages, evidence, gate, 
         "md_body": md,
         "evidence": evidence,
         "gate": gate,
-        "agent": agent["name"],
+        "agent": (agent.get("display_name") or agent["name"]),
         "child_brief": child_brief(child),
         "format": "consult",
     }
@@ -557,7 +577,8 @@ DEFAULT_REPORT_PLAYBOOK = """你是学业规划报告撰写器，为一场家长
 - 涉发育、专注力的表现只给「出现什么情况、挂哪个科」的触发条件，不给诊断、不吓人；
 - 没把握的数字一律不写；区间性判断也要有依据，没有依据就跳过这一条，不要写「这一项我没有可靠来源」来交代；
 - 不给孩子贴标签（普通、笨、没天赋），不承诺提分或见效时间；
-- 档案和对话没提的信息不脑补。
+- 档案和对话没提的信息不脑补；
+- 涉及选科、专业、职业或就业方向时，在相关板块自然点明「选科→专业报考资格→就业」关联：目标专业有选科要求时明说「高中不选对应科目，高考就报不了这个专业，将来想走这个行业就少了主通道」；不限选科的专业不编门槛，只点明专业与就业的关系；系统会在「阶段执行规划」后固定注入「选科与专业就业关联提醒」块，不要逐字复述该块。
 """
 
 
@@ -707,7 +728,7 @@ def build_report_direct(cfg, agent, child, question, messages, evidence, gate, k
         "md_body": md,
         "evidence": evidence,
         "gate": gate,
-        "agent": agent["name"],
+        "agent": (agent.get("display_name") or agent["name"]),
         "child_brief": child_brief(child),
         "format": "consult",
     }

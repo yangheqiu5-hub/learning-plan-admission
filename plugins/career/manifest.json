@@ -65,7 +65,7 @@
       "required": false
     }
   ],
-  "enabled": true,
+  "enabled": false,
   "priority": 50,
   "version": 2
 }

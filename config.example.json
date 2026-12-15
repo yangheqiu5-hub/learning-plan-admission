@@ -9,6 +9,39 @@
     "open_ui": true,
     "auth_mode": "pin",
     "safety_gate": true,
+    "entries": {
+      "admission": {
+        "desc": "选科组合 · 等级赋分 · 专业选科要求与政策",
+        "opening": "说说孩子的选科情况和目标方向，我帮你分析怎么选、选哪些组合更合适。",
+        "examples": [
+          "物理和化学要不要一起选？",
+          "孩子想学计算机，新高考怎么选科？",
+          "新高考赋分制怎么算，选哪几科更占优势？"
+        ],
+        "group": "选科与政策",
+        "featured": true
+      },
+      "learning": {
+        "desc": "学习方法 · 学科提升 · 偏科与习惯",
+        "opening": "说说孩子哪一科最头疼、现在什么情况，我帮你找出问题并给可执行的提分安排。",
+        "examples": [
+          "数学总粗心，会做的题也做错，怎么办？",
+          "高一英语单词背不住，怎么安排才记得牢？",
+          "孩子偏科严重，物理和语文怎么平衡？"
+        ],
+        "group": "学科学习",
+        "featured": true
+      }
+    },
+    "entry_ui": {
+      "hero_title": "孩子的学业规划，从这里开始",
+      "hero_sub": "高中选科 · 学科规划",
+      "or_text": "或者不分入口，直接提问（自动匹配专家）",
+      "all_label": "全部专家",
+      "sheet_title": "选择专家入口",
+      "search_placeholder": "搜索专家或领域…",
+      "all_threshold": 8
+    },
     "host": "127.0.0.1",
     "share_pin": "",
     "trusted_proxy_header": ""
@@ -1479,6 +1512,54 @@
         "timeout": 120
       },
       "_note": "详细规划与直答定向检索（ADR-0052/0053/0055，2026-12-07 用户拍板）：①直答（learning+问题含 keywords 任一词）先做一轮轻量定向检索（direct_search，只发规划层查询、direct_per_query 条、合并后卡 direct_max_results），首答就有具体内容；②直答尾部出 offer_text 追问，点了才做两轮全量检索重排详细版（web_per_query 每条查询、web_max_results 总上限），之后不再注入（防套娃）。③目标年级由 plan_target 定：家长明说「现在三年级」等 → 按家长说的（作答与检索同源，use_profile_grade 只管「问题完全没提年级」时要不要回退档案）。两轮查询=规划层「{年级} {学科/板块} {场景} 学习规划 每天 具体安排」+ 教材层「{年级} 语文 必修 选择性必修 必背篇目 知识点」；板块词（文言文/作文/听力/函数）并入。official_first 恒关（教材与经验类内容不在官方域）。enabled=false 整链下线；answerable=no 自动联网兜底与 DEEP 问诊不受影响。"
+    },
+    "split": {
+      "enabled": false,
+      "max_subs": 2,
+      "timeout": 25,
+      "sub_max_tokens": 1600,
+      "assembly_max_tokens": 4000,
+      "_note": "通用入口复合问题拆分（ADR-0085）：无入口且直答新题时先判维度，跨 学科规划/高中选科 两域才拆；每路各自 kb_scope 检索 + 子答案 → 分节汇总 + 保真校验。enabled=false 一键回退单专家直答。"
+    },
+    "career_chain": {
+      "enabled": true,
+      "report_span": "高中",
+      "trigger_words": [
+        "选科",
+        "选考",
+        "改科",
+        "选什么科",
+        "选哪几门",
+        "选哪科",
+        "选物理",
+        "选历史",
+        "选化学",
+        "选生物",
+        "选政治",
+        "选地理",
+        "组合",
+        "专业",
+        "职业",
+        "就业",
+        "行业",
+        "志愿",
+        "生涯",
+        "升学",
+        "想当",
+        "想做",
+        "从事",
+        "干什么",
+        "做什么工作",
+        "前景",
+        "出路",
+        "大学",
+        "高校"
+      ],
+      "dialog_head": "重要提醒",
+      "dialog_text": "选科直接决定你能报哪些专业：目标专业如果有选科要求，高中不选对应科目，高考就报不了这个专业，将来想走这个行业就少了主通道；专业又是进入行业的基础——选科、专业、就业是一条线。",
+      "report_title": "选科与专业就业关联提醒",
+      "report_text": "选科直接决定你能报哪些专业：目标专业如果有选科要求，高中不选对应科目，高考就报不了这个专业，将来想走这个行业就少了主通道；专业又是进入行业的基础——选科、专业、就业是一条线。",
+      "_note": "2026-12-15 新增（ADR-0086）：让家长看清「选科→专业报考资格→就业」的关联。对话：问题命中 trigger_words 时在回答末尾由代码追加 dialog_head/dialog_text 固定提醒（模型已在正文自然点明也不影响；答案已含该句不重复）；报告：高中阶段（report_span）在「阶段执行规划」后固定注入 report_title 块（report_text）。提示词/问诊剧本另要求相关题自然点明：有选科要求的专业用硬说法（不选对应科目高考报不了该专业、走该行业少主通道），不限选科的专业不编门槛。enabled=false 一键全关；文案均可热改。"
     }
   },
   "ops": {
@@ -1522,7 +1603,11 @@
     "policy_only": true,
     "followup_bridge": true,
     "province_gap_full_only": true,
-    "policy_topic_gate": true
+    "policy_topic_gate": true,
+    "provider": "tavily",
+    "serper_api_key": "",
+    "serper_gl": "cn",
+    "serper_hl": "zh-cn"
   },
   "watchdog": {
     "auto_restart": true,

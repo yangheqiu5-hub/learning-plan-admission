@@ -130,6 +130,52 @@ main::-webkit-scrollbar,.msgs::-webkit-scrollbar{width:0}
 }
 .preset:hover{border-color:#c3d2de;background:#fbfdfe}
 .preset span{display:block;font-size:12.5px;color:var(--hint);margin-top:2px}
+/* ---------- 智能体入口（ADR-0085） ---------- */
+.entry-bar{position:sticky;top:0;z-index:5;display:flex;align-items:center;justify-content:space-between;
+  gap:8px;padding:7px 14px;background:var(--brand-soft);border-bottom:1px solid var(--line);
+  font-size:13px;color:var(--sub)}
+.entry-bar b{color:var(--brand);font-weight:500}
+.entry-bar button{font:inherit;font-size:12.5px;color:var(--brand);background:#fff;border:1px solid var(--line);
+  border-radius:8px;padding:3px 9px;cursor:pointer}
+/* 卡片区横向滑动（ADR-0085 增节）：一屏 2 张，scroll-snap；>2 张时略窄露出下一张提示可滑 */
+.entry-cards{display:flex;gap:10px;margin:0 0 14px;overflow-x:auto;overflow-y:hidden;
+  scroll-snap-type:x mandatory;-webkit-overflow-scrolling:touch;scrollbar-width:none;padding-bottom:2px}
+.entry-cards::-webkit-scrollbar{display:none}
+.entry-card{font:inherit;text-align:left;padding:12px 12px 10px;border-radius:13px;border:1px solid var(--line);
+  background:var(--card);color:var(--ink);cursor:pointer;box-shadow:var(--shadow);display:flex;flex-direction:column;
+  gap:5px;min-height:102px;flex:0 0 calc(50% - 5px);scroll-snap-align:start}
+.entry-cards.multi .entry-card{flex-basis:calc(50% - 18px)}
+.entry-card:hover{border-color:var(--brand);background:#fff}
+.entry-card b{font-size:15px;font-weight:500}
+.entry-card span{font-size:12px;color:var(--hint);line-height:1.45;flex:1}
+.entry-card i{font-style:normal;font-size:12.5px;color:var(--brand)}
+.entry-or{display:flex;align-items:center;gap:8px;margin:0 0 12px;font-size:12.5px;color:var(--hint);justify-content:center}
+.entry-or::before,.entry-or::after{content:"";height:1px;background:var(--line);flex:1}
+.entry-intro{margin:0 0 16px;text-align:left}
+.entry-intro small{display:block;font-size:12px;color:var(--brand);margin-bottom:4px}
+.entry-intro h2{font-size:19px;font-weight:500;margin:0 0 6px}
+.entry-intro p{margin:0;font-size:13.5px;color:var(--sub);line-height:1.6}
+/* 全部专家入口（ADR-0085 增节）：超过常用卡片数才出现，点开底部弹层分组+搜索 */
+.entry-all{display:none;align-items:center;justify-content:center;gap:5px;width:100%;margin:0 0 12px;
+  font:inherit;font-size:13px;color:var(--brand);background:none;border:1px dashed var(--line);
+  border-radius:10px;padding:8px 10px;cursor:pointer}
+.entry-all:hover{border-color:var(--brand);background:var(--brand-soft)}
+.entry-sheet .es-head{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:10px}
+.entry-sheet .es-head h4{margin:0}
+.entry-sheet .es-close{border:none;background:none;font-size:18px;line-height:1;color:var(--hint);cursor:pointer;padding:4px 6px}
+.entry-sheet input{width:100%;font:inherit;font-size:14px;padding:9px 11px;border-radius:9px;border:1px solid var(--line);
+  background:#fafcfd;outline:none;margin-bottom:12px}
+.entry-group{margin:0 0 12px}
+.entry-group h5{margin:0 0 7px;font-size:12px;font-weight:500;color:var(--hint);letter-spacing:.02em}
+.entry-opt{display:block;width:100%;text-align:left;font:inherit;padding:10px 11px;border-radius:11px;
+  border:1px solid var(--line);background:#fff;color:var(--ink);cursor:pointer;margin-bottom:8px}
+.entry-opt:hover{border-color:var(--brand);background:var(--brand-soft)}
+.entry-opt:last-child{margin-bottom:0}
+.entry-opt b{display:block;font-size:14.5px;font-weight:500}
+.entry-opt small{display:block;font-size:12.5px;color:var(--hint);line-height:1.5;margin-top:2px}
+.entry-sheet .es-empty{color:var(--hint);font-size:13px;text-align:center;padding:14px 0}
+.msg-hint{margin:8px 14px 12px;font-size:12.5px;color:var(--sub);background:var(--brand-soft);
+  border-radius:9px;padding:7px 10px;line-height:1.5}
 /* ---------- 消息 ---------- */
 .msgs{padding:18px 14px 6px;display:flex;flex-direction:column;gap:16px}
 .msg-user{display:flex;justify-content:flex-end}
@@ -604,11 +650,23 @@ a.ref:hover{background:var(--brand);color:#fff}
   </div>
 
   <main id="view-chat" class="view active">
+    <div class="entry-bar" id="entryBar" style="display:none">
+      <span>当前入口：<b id="entryBarName"></b></span>
+      <button type="button" id="entrySwitch">换入口</button>
+    </div>
     <div class="empty" id="chatEmpty">
       <div class="hero">
-        <h2>孩子的成长难题，专家帮你答</h2>
-        <p class="hero-sub">升学政策 · 学习方法 · 特长培养 · 留学与职业</p>
-        <p class="hero-note">不用自己挑专家，把情况说清楚就行</p>
+        <h2 id="heroTitle">孩子的成长难题，专家帮你答</h2>
+        <p class="hero-sub" id="heroSub">升学政策 · 学习方法 · 特长培养 · 留学与职业</p>
+        <p class="hero-note">先选一个入口，或直接把问题说清楚</p>
+      </div>
+      <div class="entry-cards" id="entryCards"></div>
+      <button type="button" class="entry-all" id="entryAll" style="display:none"></button>
+      <div class="entry-or" id="entryOr" style="display:none"></div>
+      <div class="entry-intro" id="entryIntro" style="display:none">
+        <small>当前入口</small>
+        <h2 id="entryTitle"></h2>
+        <p id="entryOpening"></p>
       </div>
       <div class="greet">
         <img class="avatar avatar-logo" src="/assets/logo96.png" alt="成长罗盘" width="26" height="26">
@@ -656,6 +714,11 @@ a.ref:hover{background:var(--brand);color:#fff}
 
   <div class="mask hidden" id="sheetMask">
     <div class="sheet" id="sheet"></div>
+  </div>
+
+  <!-- 全部专家选择弹层（ADR-0085 增节）：入口增多后的分组+搜索列表，复用 .mask/.sheet 样式 -->
+  <div class="mask hidden" id="entrySheetMask">
+    <div class="sheet entry-sheet" id="entrySheet"></div>
   </div>
 
   <div class="reader hidden" id="reader">

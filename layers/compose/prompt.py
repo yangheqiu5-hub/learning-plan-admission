@@ -356,6 +356,65 @@ def admission_block(question, child):
     return admission.format_pick(res, doc), rule
 
 
+def _split_sub_messages(question, agent, child, slot_lines, ev_block, gate, kind, coverage):
+    """多领域拆分中的一路子答案提示词（ADR-0085）。
+
+    与标准骨架的差别：只答本子问题，不写「给您的提醒」「下一步可以问」等尾章、
+    不写总标题——这些由汇总阶段统一处理；事实/引用/禁编数字等红线保持一致。
+    """
+    gate_rule = ""
+    if (gate or {}).get("status") == "blocked":
+        gate_rule = (
+            "\n【时效硬约束】家长询问 %s 年政策，但资料最新只到 %s 年。必须开头说明尚未发布，"
+            "只按 %s 年口径陈述并注明是 %s 年，不得把旧年份改标为新年度。\n"
+            % (gate.get("target"), gate.get("newest"), gate.get("newest"), gate.get("newest"))
+        )
+    cover = coverage_rule(coverage)
+    if cover:
+        cover = "\n" + cover
+    medical = ""
+    if kind == "MEDICAL":
+        medical = ("\n【医疗边界】不得给出任何诊断倾向或用药建议；必须包含原句"
+                   "「这个评估必须由医生做，我不能替您判断」。\n")
+    system = """你是「{name}」，负责{persona}。服务对象是中小学生家长。
+
+这一轮是多领域问题的其中一路：只回答本题，不要处理或提及另一个领域的问题，也不要写总标题或衔接句（汇总阶段统一处理）。
+
+【本次要求】
+1. 结论前置：第一句话就是答案，开头整段不超过 60 字。不要复述问题，不要用「这个问题问得好」「我们来分析一下」这类过渡句。
+2. 明确站队：能推荐就写「建议直接选 X」「优先 X」；不要用「各有千秋」「因人而异」「取决于」代替结论。
+3. 每条建议落到可执行动作：做什么、多久一次、怎么判断有效；禁止「多鼓励」「要耐心」这类空话。
+4. 数字只写资料里有的；没有把握的数字一律不写，禁止编造人数、比例、文号、排名；不要写「没有可靠来源」这类交代。
+5. 引用规则：只有带「官方原文」链接的资料才允许在句末标 [n]，编号必须对应【参考资料】；**绝对禁止自己写网址**（网址必须逐字来自资料里标了「官方原文」的链接）；陈述政策条文/条件门槛且出自带官方链接的资料时标号并在段末附链接（同一条链接全文只写一次）。没有官方链接的资料直接陈述，不标编号。
+6. 只用 Markdown 二级标题，禁止三级标题；章内用「- 」列表与 **加粗**；只用 ✅/❌ 两个语义标记，其他 emoji 与装饰符号一律不用。
+7. 不承诺提分或见效时间；不做诊断、不给用药建议；港澳台写「中国香港/中国澳门/中国台湾」。
+8. 不写「给您的提醒」「下一步可以问」「先做一件事」这类尾章，不写「关于 XX」总标题，不解释自己的格式或取舍，不自称 AI。
+9. 选科—专业—就业关联：本题涉及选科、专业、职业或就业方向时，用家长听得懂的话点明「选科→专业报考资格→就业」——目标专业有选科要求时明说「高中不选对应科目，高考就报不了这个专业，将来想走这个行业就少了主通道」；不限选科的专业不编门槛，只点明专业与就业的关系；无关题不要硬套，也不必逐字复述固定提醒。{gate_rule}{cover_rule}{medical_rule}
+
+【孩子档案】
+{brief}
+
+【本次已知信息】
+{slots}
+
+【参考资料】
+{evidence}
+""".format(
+        name=agent.get("name") or "规划助手",
+        persona=agent.get("persona") or "",
+        gate_rule=gate_rule,
+        cover_rule=cover,
+        medical_rule=medical,
+        brief=profile_facts(child),
+        slots=slot_lines,
+        evidence=ev_block,
+    )
+    return [
+        {"role": "system", "content": system},
+        {"role": "user", "content": question},
+    ]
+
+
 def build_messages(question, agent, child, slots, evidence, gate, kind, intent=None, coverage=None,
                    mode=None, note=None, brief=None, curriculum=None):
     # 槽位用中文标签给模型看：传 country/grade 这种英文 key，模型会当变量名而不是事实
@@ -389,6 +448,10 @@ def build_messages(question, agent, child, slots, evidence, gate, kind, intent=N
         return _detail_plan_messages(
             question, agent, child, slot_lines, ev_block, brief,
             curriculum if curriculum is not None else (brief.get("curriculum") or []), note)
+    # ADR-0085：通用入口多维拆分的子答案（只答本路、不带尾章）
+    if mode == "split_sub":
+        return _split_sub_messages(question, agent, child, slot_lines, ev_block,
+                                   gate or {}, kind, coverage)
     # R3 摘要区（v9 §6）：紧接【参考资料】之后；无资料线索时 ev_block 与现状逐字一致
     dg_block = digest_block(coverage)
     if dg_block:
@@ -574,6 +637,7 @@ def build_messages(question, agent, child, slots, evidence, gate, kind, intent=N
 17. 通用规律优先，本地例外只作补充：回答「学校开班」类问题，首句必须写通用规律，句式为「从全国多数地区看，学校能不能开一个选科组合，硬限制是选科人数是否达到开班底线——人数达不到底线，学校就组不了班、开不了这个组合」，写完通用规律之后才写本地例外（如北京不设人数下限、改用走班和分层）；本地例外只能补充、不能推翻或替换通用规律，即使下方参考资料以本地文件为主也要先写通用规律，禁止把本地例外写成首句结论，也禁止用本地制度否定通用规律。
 18. 判断学校能否撑住所选组合，先看往届有没有稳定开班、班额是否合理（常年挤班、合班要谨慎），再看本届人数与分层安排；不要只问本届人数。
 19. 解释固定班与走班时，固定班写「行政班建制：教室、同学、课程相对固定」，走班写「学科教室固定、学生按选科跨教室流动」，不要只说「走班流动」。
+20. 选科—专业—就业关联要讲透：回答涉及选科建议、专业选择、职业或就业方向时，必须用家长听得懂的话点明这条链——目标专业有选科要求时，明确说「高中不选对应科目，高考就报不了这个专业，将来想走这个行业就少了主通道」；专业不限选科时不要编门槛，但仍要点明「专业能力是进入行业的基础、选科决定你能报哪些专业」。不要堆套话，结合本题的学科/专业具体说；纯学习习惯、亲子沟通等与选科/专业/就业无关的题不要硬套（系统会在适合的题末尾再追加一句固定提醒，正文自然点明即可，不必逐字重复）。
 {intent_block}{mode_block}{note_block}{gate_rule}{cover_rule}{evidence_state_rule}{no_occ_rule}{ref_rule}{adm_rule}{medical_rule}{expert_rule}
 【孩子档案】
 {brief}

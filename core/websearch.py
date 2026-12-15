@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""联网检索适配器（lan-share 票07）：Tavily 只读适配。
+"""联网检索适配器（lan-share 票07）：Tavily / Serper 适配（2026-12-15 加 Serper）。
 
 联网范围与次数全部在编排层控制（server.py prepare 在 E-05 none / V-03
 blocked 时才调用），不作为模型的自由工具——触发条件是机器可判定的缺口，
@@ -540,8 +540,25 @@ def web_cfg(cfg):
     return w if isinstance(w, dict) else {}
 
 
+def _provider(w):
+    """联网 provider：缺省 tavily；serper 用于 2026-12-15 起的临时顶档。"""
+    p = str((w or {}).get("provider") or "tavily").strip().lower()
+    return p if p in ("tavily", "serper") else "tavily"
+
+
+def _api_key(w):
+    """按 provider 取密钥：tavily 读 api_key，serper 读 serper_api_key。
+
+    两把 key 分开存——切换 provider 只改 provider 一个键，不丢另一家的密钥。
+    """
+    if _provider(w) == "serper":
+        return str((w or {}).get("serper_api_key") or "").strip()
+    return str((w or {}).get("api_key") or "").strip()
+
+
 def enabled(cfg):
-    return bool(web_cfg(cfg).get("enabled")) and bool(str(web_cfg(cfg).get("api_key") or "").strip())
+    w = web_cfg(cfg)
+    return bool(w.get("enabled")) and bool(_api_key(w))
 
 
 def _rules(w, key, default):
@@ -636,31 +653,69 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
+def _serper_query(q, include_domains):
+    """Serper 是 Google SERP，没有 include_domains 参数，用 site: 语法限定：
+    多域写成 (site:a OR site:b)。域名表截前 8 个，避免查询词过长。"""
+    base = str(q or "").strip()[:400]
+    doms = []
+    for d in include_domains or []:
+        d = str(d or "").strip().lstrip(".")
+        if d and d not in doms:
+            doms.append(d)
+    if not doms:
+        return base
+    return "%s (%s)" % (base, " OR ".join("site:" + d for d in doms[:8]))
+
+
+def _post_json(url, body, headers, timeout):
+    """POST 一个 JSON 请求；强制绕过系统代理，并拒绝重定向（防 api_key 被转发）。"""
+    req = urllib.request.Request(
+        url,
+        data=json.dumps(body, ensure_ascii=False).encode("utf-8"),
+        headers=headers,
+        method="POST")
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect())
+    with opener.open(req, timeout=timeout) as r:
+        return json.loads(r.read().decode("utf-8", "ignore"))
+
+
 def _fetch(q, w, rid, include_domains, timeout):
-    """发一次 Tavily 请求；返回原始 results 列表，失败/格式异常返回 None。
+    """按 web_search.provider 调对应检索厂商；统一返回原始结果列表
+    [{title,url,content}]（失败/格式异常返回 None），上游 search() 不感知厂商差异。
+
+    tavily：include_domains 走请求体；serper：走 site: 语法拼进查询词，
+    organic[].link/snippet 映射成 url/content。
 
     非 dict 响应（网关改版、错误页返回列表）当作失败处理，不能让它冒到
     prepare 层变成 500。失败日志只在最终一段记 W-02，避免两段检索时翻倍。
     """
-    body = {
-        "query": q[:400],
-        "search_depth": "basic",
-        "max_results": max(1, _int(w, "max_results", 4)),
-        "include_answer": False,
-    }
-    if include_domains:
-        body["include_domains"] = list(include_domains)  # 调用方已归一化
-    req = urllib.request.Request(
-        "https://api.tavily.com/search",
-        data=json.dumps(body, ensure_ascii=False).encode("utf-8"),
-        headers={"Content-Type": "application/json",
-                 "Authorization": "Bearer " + str(w.get("api_key")).strip()},
-        method="POST")
-    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect())
+    provider = _provider(w)
+    limit = max(1, _int(w, "max_results", 4))
+    if provider == "serper":
+        url = "https://google.serper.dev/search"
+        body = {
+            "q": _serper_query(q, include_domains),
+            "gl": str(w.get("serper_gl") or "cn"),
+            "hl": str(w.get("serper_hl") or "zh-cn"),
+            "num": min(100, limit),
+        }
+        headers = {"Content-Type": "application/json",
+                   "X-API-KEY": _api_key(w)}
+    else:
+        url = "https://api.tavily.com/search"
+        body = {
+            "query": q[:400],
+            "search_depth": "basic",
+            "max_results": limit,
+            "include_answer": False,
+        }
+        if include_domains:
+            body["include_domains"] = list(include_domains)  # 调用方已归一化
+        headers = {"Content-Type": "application/json",
+                   "Authorization": "Bearer " + _api_key(w)}
     t0 = time.time()
     try:
-        with opener.open(req, timeout=timeout) as r:
-            data = json.loads(r.read().decode("utf-8", "ignore"))
+        data = _post_json(url, body, headers, timeout)
     except Exception as exc:
         if include_domains:
             # 官方域优先只是加分项，失败就静默回落全网，不单独记 W-02
@@ -674,6 +729,17 @@ def _fetch(q, w, rid, include_domains, timeout):
         if not include_domains:
             LOG.warning("[%s] W-02 联网检索响应格式异常（%s）", rid, type(data).__name__)
         return None
+    if provider == "serper":
+        organic = data.get("organic")
+        if not isinstance(organic, list):
+            if not include_domains:
+                LOG.warning("[%s] W-02 联网检索响应缺 organic：%s",
+                            rid, str(data)[:120])
+            return None
+        return [{"title": it.get("title") or "",
+                 "url": it.get("link") or "",
+                 "content": it.get("snippet") or ""}
+                for it in organic if isinstance(it, dict)]
     return data.get("results") or []
 
 
@@ -700,9 +766,10 @@ def _relevance_ok(results, query):
 
 
 def search(question, cfg, rid="-", provinces=None):
-    """Tavily 检索，返回 [{title,url,content,domain,tier,official}]；失败返回 []。
+    """联网检索（provider 见 web_search.provider，支持 tavily / serper），
+    返回 [{title,url,content,domain,tier,official}]；失败返回 []。
 
-    只取 max_results 条、content 原样（Tavily 已做正文抽取），域名按规则表
+    只取 max_results 条、content 原样（厂商已做正文/摘要抽取），域名按规则表
     打三档标签。问题原样作为查询词——编排层已保证只在「本地没有」时才来。
 
     official_first 打开时先限定官方域搜一次（超时压到 6 秒），空手**或搜到的

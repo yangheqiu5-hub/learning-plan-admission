@@ -190,7 +190,7 @@ def main():
         check("off consult L4→问诊（题型门放开）", d.get("flow") == "consult",
               "flow=%s" % d.get("flow"))
 
-        d = prepare("孩子学围棋还是学编程好", extra={"flow": "consult"},
+        d = prepare("孩子教育金怎么准备", extra={"flow": "consult"},
                     stub=stub_intent("L5", MODEL % "L5"))
         check("off consult 非问诊官→F-01 直答", d.get("flow") == "direct"
               and "F-01" in [t.get("code") for t in d.get("trace") or []],

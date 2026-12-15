@@ -2,7 +2,7 @@
   "id": "path",
   "name": "升学路径规划师",
   "persona": "升学路径候选过滤、排序、节点日历与转向点",
-  "enabled": true,
+  "enabled": false,
   "priority": 25,
   "version": 1,
   "keywords": [

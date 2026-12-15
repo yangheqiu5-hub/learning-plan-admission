@@ -27,6 +27,8 @@ const S = {
   deepMode: false,    // DEEP 开关（ADR-0036）：按整场对话生效，localStorage 记忆
   deepAllowed: true,  // 急停（app.deep_mode=false）时置 false：入口隐藏、一律按 auto
   reporting: false,   // 报告生成/盘点中（ADR-0045）：入口按钮隐藏，防重复触发
+  entries: [],        // 智能体入口列表（ADR-0085，/api/health 下发：id/name/desc/opening/examples）
+  entryUi: {},        // 首页入口文案（hero_title/hero_sub/or_text，config 热改）
 };
 
 const AGENT_COLOR = {
@@ -348,6 +350,7 @@ async function boot() {
   renderKidChip();
   renderPresets();
   renderMsgs();
+  renderEntryUI();
   updateReportRowVisibility();
   renderProfile();
   renderReports();
@@ -369,6 +372,10 @@ async function boot() {
 /* ---------------- 连接本地服务 ---------------- */
 function applyHealth(h) {
   S.health = h; S.online = true;
+  // 智能体入口（ADR-0085）：列表与文案随 health 下发；缺字段（旧服务/测试桩）按空处理
+  S.entries = Array.isArray(h.entries) ? h.entries : [];
+  S.entryUi = (h.entry_ui && typeof h.entry_ui === 'object') ? h.entry_ui : {};
+  applyEntryCopy();
   // DEEP（ADR-0036）：app.deep_mode=false 为急停——入口隐藏，后端也会把 consult 按 auto
   S.deepAllowed = !(h.app && h.app.deep_mode === false);
   updateDeepRowVisibility();
@@ -724,11 +731,13 @@ function initConvs() {
     // 兼容旧版单会话数据
     const legacy = load(LS.sessions, null);
     const msgs = (legacy && legacy.msgs) || [];
-    const c = { id: uid(), title: convTitle(msgs), msgs: msgs, updatedAt: Date.now() };
+    const c = { id: uid(), title: convTitle(msgs), msgs: msgs, updatedAt: Date.now(), entryId: null };
     S.convs = [c];
     S.activeConvId = c.id;
     save(LS.convs, { activeId: c.id, list: S.convs });
   }
+  // 旧会话没有 entryId → 归一成通用入口（null），渲染处不用到处判 undefined
+  (S.convs || []).forEach(c => { if (c.entryId === undefined) c.entryId = null; });
   S.msgs = curConv().msgs;
 }
 
@@ -750,9 +759,11 @@ function saveConv() {
   save(LS.convs, { activeId: S.activeConvId, list: S.convs });
 }
 
-function newConv() {
+function newConv(entryId) {
   if (S.streaming) { toast('当前回答还在生成，稍等一下'); return; }
-  const c = { id: uid(), title: '新对话', msgs: [], updatedAt: Date.now() };
+  // entryId 可选（ADR-0085）：从入口卡片进入时带入；无参/事件对象传入 = 通用入口
+  const eid = (typeof entryId === 'string' && entryId) ? entryId : null;
+  const c = { id: uid(), title: '新对话', msgs: [], updatedAt: Date.now(), entryId: eid };
   S.convs.unshift(c);
   S.activeConvId = c.id;
   S.msgs = c.msgs;
@@ -760,6 +771,9 @@ function newConv() {
   $('#convPanel').classList.add('hidden');
   renderMsgs();
   switchTab('chat');
+  renderEntryUI();
+  renderPresets();
+  updatePlaceholder();
   setTimeout(() => $('#input').focus(), 60);
 }
 
@@ -771,6 +785,9 @@ function switchConv(id) {
   S.msgs = curConv().msgs;
   saveConv();
   renderMsgs();
+  renderEntryUI();
+  renderPresets();
+  updatePlaceholder();
   updateReportRowVisibility();
 }
 
@@ -786,10 +803,12 @@ function renderConvList() {
     const n = (c.msgs || []).filter(m => m.role === 'user').length;
     const d = new Date(c.updatedAt || Date.now());
     const time = d.toLocaleString('zh-CN', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false });
+    const ent = c.entryId ? entryById(c.entryId) : null;
+    const entTag = ent ? ent.name + ' · ' : '通用 · ';
     // 行本身是 div：里面要放两个按钮，嵌套 button 在 HTML 里是非法的
     return '<div class="conv-item' + (c.id === S.activeConvId ? ' on' : '') + '" data-id="' + c.id + '">'
       + '<button class="conv-open" data-id="' + c.id + '">'
-      + '<b>' + esc(c.title || '新对话') + '</b><small>' + n + ' 轮 · ' + esc(time) + '</small></button>'
+      + '<b>' + esc(c.title || '新对话') + '</b><small>' + esc(entTag) + n + ' 轮 · ' + esc(time) + '</small></button>'
       + '<button class="conv-del" data-id="' + c.id + '" title="删除这条对话" aria-label="删除这条对话">'
       + '<svg viewBox="0 0 12 12" width="11" height="11" fill="none" stroke="currentColor" '
       + 'stroke-width="1.5" stroke-linecap="round"><path d="M2.6 2.6l6.8 6.8M9.4 2.6l-6.8 6.8"/></svg>'
@@ -810,7 +829,7 @@ function delConv(id) {
   S.convs = S.convs.filter(x => x.id !== id);
   if (!S.convs.length) {
     // 全部删完就留一个空对话，否则界面上没有可写的地方
-    const nc = { id: uid(), title: '新对话', msgs: [], updatedAt: Date.now() };
+    const nc = { id: uid(), title: '新对话', msgs: [], updatedAt: Date.now(), entryId: null };
     S.convs = [nc];
     S.activeConvId = nc.id;
   } else if (S.activeConvId === id) {
@@ -831,21 +850,250 @@ $('#convBtn').onclick = (e) => {
 };
 $('#newConvBtn').onclick = newConv;
 $('#convNew').onclick = newConv;
+{ const _es = $('#entrySwitch'); if (_es) _es.onclick = switchEntry; }
+{ const _esm = $('#entrySheetMask'); if (_esm) _esm.onclick = (e) => { if (e.target && e.target.id === 'entrySheetMask') closeEntrySheet(); }; }
 document.addEventListener('click', (e) => {
   const p = $('#convPanel');
   if (!p || p.classList.contains('hidden')) return;
   if (!p.contains(e.target) && !e.target.closest('#convBtn')) p.classList.add('hidden');
 });
 
+/* ---------------- 智能体入口（ADR-0085） ---------------- */
+function applyEntryCopy() {
+  const ui = S.entryUi || {};
+  const t = $('#heroTitle'), s = $('#heroSub');
+  if (t && ui.hero_title) t.textContent = ui.hero_title;
+  if (s && ui.hero_sub) s.textContent = ui.hero_sub;
+  const o = $('#entryOr');
+  if (o && ui.or_text) o.textContent = ui.or_text;
+}
+
+function entryById(id) {
+  return (S.entries || []).find(e => e && e.id === id) || null;
+}
+
+/* 入口排序（ADR-0085 增节）：featured 靠前、其余按配置顺序；卡片区横向滑动展示全部 */
+function orderedEntries() {
+  const list = (S.entries || []).filter(Boolean);
+  return list.filter(e => e.featured !== false).concat(list.filter(e => e.featured === false));
+}
+
+function curEntry() {
+  const c = curConv();
+  return (c && c.entryId) ? entryById(c.entryId) : null;
+}
+
+/* 入口 UI 总开关：通用空态显示入口卡片 + hero；入口态显示上下文条 + 入口开场白。
+   所有节点都做空值保护——qc_* 的 DOM 桩环境里这些节点可能不存在。 */
+function renderEntryUI() {
+  try {
+    applyEntryCopy();
+    const ent = curEntry();
+    const cards = $('#entryCards');
+    const allBtn = $('#entryAll');
+    const bar = $('#entryBar');
+    const barName = $('#entryBarName');
+    const intro = $('#entryIntro');
+    const entTitle = $('#entryTitle');
+    const entOpen = $('#entryOpening');
+    const or = $('#entryOr');
+    const hero = $('#chatEmpty .hero');
+    const greet = $('#chatEmpty .greet');
+    const hasHistory = (S.convs || []).some(x => x.msgs && x.msgs.length);
+    if (cards) {
+      const list = orderedEntries();
+      cards.innerHTML = list.map(e =>
+        '<button class="entry-card" data-entry="' + esc(e.id) + '">'
+        + '<b>' + esc(e.name || '') + '</b>'
+        + '<span>' + esc(e.desc || '') + '</span>'
+        + '<i>进入 →</i></button>').join('');
+      cards.style.display = (ent || !list.length) ? 'none' : 'flex';
+      cards.classList.toggle('multi', list.length > 2);
+      $$('.entry-card', cards).forEach(b => b.onclick = () => enterEntry(b.dataset.entry));
+    }
+    if (allBtn) {
+      const total = (S.entries || []).length;
+      const ui = S.entryUi || {};
+      const threshold = Math.max(1, Number(ui.all_threshold) || 8);
+      const needAll = total > threshold;
+      allBtn.textContent = (ui.all_label || '全部专家') + '（' + total + '）▾';
+      allBtn.style.display = (ent || !needAll) ? 'none' : 'flex';
+      allBtn.onclick = openEntrySheet;
+    }
+    if (or) or.style.display = ent ? 'none' : 'flex';
+    if (bar) {
+      bar.style.display = ent ? 'flex' : 'none';
+      if (barName && ent) barName.textContent = ent.name || '';
+    }
+    if (intro) {
+      intro.style.display = ent ? 'block' : 'none';
+      if (ent) {
+        if (entTitle) entTitle.textContent = ent.name || '';
+        if (entOpen) entOpen.textContent = ent.opening || '';
+      }
+    }
+    if (hero) hero.style.display = ent ? 'none' : (hasHistory ? 'none' : 'block');
+    if (greet) greet.style.display = ent ? 'none' : 'flex';
+  } catch (e) { /* DOM 桩环境缺节点不影响主流程 */ }
+}
+
+/* ---------------- 全部专家弹层（分组 + 搜索） ---------------- */
+let entryQuery = '';
+
+function openEntrySheet() {
+  if (!(S.entries || []).length) return;
+  entryQuery = '';
+  renderEntrySheet();
+  const m = $('#entrySheetMask');
+  if (m) m.classList.remove('hidden');
+}
+
+function closeEntrySheet() {
+  const m = $('#entrySheetMask');
+  if (m) m.classList.add('hidden');
+}
+
+function renderEntrySheetList() {
+  const box = $('#entrySheetList');
+  if (!box) return;
+  const q = String(entryQuery || '').trim().toLowerCase();
+  const list = (S.entries || []).filter(e => {
+    if (!q) return true;
+    return [e.name, e.desc, e.group].join(' ').toLowerCase().indexOf(q) >= 0;
+  });
+  if (!list.length) {
+    box.innerHTML = '<div class="es-empty">没有匹配的专家</div>';
+    return;
+  }
+  const groups = [], map = {};
+  list.forEach(e => {
+    const g = e.group || '其他';
+    if (!map[g]) { map[g] = []; groups.push(g); }
+    map[g].push(e);
+  });
+  box.innerHTML = groups.map(g =>
+    '<div class="entry-group"><h5>' + esc(g) + '</h5>'
+    + map[g].map(e => '<button type="button" class="entry-opt" data-entry="' + esc(e.id) + '">'
+      + '<b>' + esc(e.name || '') + '</b>'
+      + (e.desc ? '<small>' + esc(e.desc) + '</small>' : '')
+      + '</button>').join('')
+    + '</div>').join('');
+  $$('.entry-opt', box).forEach(b => b.onclick = () => {
+    const aid = b.dataset.entry;
+    closeEntrySheet();
+    enterEntry(aid);
+  });
+}
+
+function renderEntrySheet() {
+  const box = $('#entrySheet');
+  if (!box) return;
+  const ui = S.entryUi || {};
+  box.innerHTML = '<div class="es-head"><h4>' + esc(ui.sheet_title || '选择专家入口') + '</h4>'
+    + '<button type="button" class="es-close" id="entrySheetClose" aria-label="关闭">✕</button></div>'
+    + '<input id="entrySheetSearch" type="search" placeholder="'
+    + esc(ui.search_placeholder || '搜索专家或领域…') + '" value="' + esc(entryQuery) + '">'
+    + '<div id="entrySheetList"></div>';
+  const inp = $('#entrySheetSearch');
+  if (inp) inp.oninput = () => { entryQuery = inp.value || ''; renderEntrySheetList(); };
+  const cl = $('#entrySheetClose');
+  if (cl) cl.onclick = closeEntrySheet;
+  renderEntrySheetList();
+}
+
+function enterEntry(id) {
+  if (!entryById(id)) return;
+  closeEntrySheet();
+  if (S.streaming) { toast('当前回答还在生成，稍等一下'); return; }
+  if (S.reporting) { toast('报告正在生成中，稍等一下'); return; }
+  const c = curConv();
+  if (c && (!c.msgs || !c.msgs.length)) {
+    c.entryId = id;
+    saveConv();
+  } else {
+    newConv(id);
+  }
+  switchTab('chat');
+  renderEntryUI();
+  renderPresets();
+  updatePlaceholder();
+}
+
+/* 入口内他领域引导卡（ADR-0085 ① 方案 B）：去目标入口重问 / 仍在这里问 */
+function goEntrySwitch(m) {
+  const es = m && m.entrySwitch;
+  if (!es || !entryById(es.to)) return;
+  if (S.streaming || S.reporting) { toast('当前任务进行中，稍等一下'); return; }
+  const q = es.question || m.question || '';
+  const conv = curConv();
+  const msgs = S.msgs || [];
+  const idx = msgs.indexOf(m);
+  // 移除本轮（用户提问 + 引导卡），避免新旧会话重复出现同一问
+  if (idx > 0 && msgs[idx - 1] && msgs[idx - 1].role === 'user') msgs.splice(idx - 1, 2);
+  else if (idx >= 0) msgs.splice(idx, 1);
+  if (conv && (!conv.msgs || !conv.msgs.length)) {
+    // 当前会话原本为空：原地切入口后重问
+    conv.entryId = es.to;
+    saveConv();
+    renderMsgs();
+    renderEntryUI();
+    renderPresets();
+    updatePlaceholder();
+  } else {
+    saveConv();          // 旧会话保留原有历史与入口归属
+    newConv(es.to);      // 新会话锁定目标入口
+  }
+  switchTab('chat');
+  if (q) send(q);
+}
+
+function forceEntryAnswer(m) {
+  if (S.streaming || S.reporting) { toast('当前回答还在生成，稍等一下'); return; }
+  const q = (m.entrySwitch && m.entrySwitch.question) || m.question || '';
+  m.entryForce = true;
+  m.entrySwitch = null;
+  m.safety = null;
+  m.text = '';
+  m.done = false; m.failed = false; m.errorMsg = '';
+  m.trace = [];
+  runTurn(m, q, {}, false, false, null, true);
+}
+
+function switchEntry() {
+  if (S.streaming) { toast('当前回答还在生成，稍等一下'); return; }
+  if (S.reporting) { toast('报告正在生成中，稍等一下'); return; }
+  const c = curConv();
+  if (c && (!c.msgs || !c.msgs.length)) {
+    c.entryId = null;
+    saveConv();
+    renderMsgs();
+  } else {
+    newConv();   // 回到通用空态（卡片），旧会话留在对话记录
+  }
+  switchTab('chat');
+  renderEntryUI();
+  renderPresets();
+  updatePlaceholder();
+  setTimeout(() => { const i = $('#input'); if (i && i.focus) i.focus(); }, 60);
+}
+
 /* ---------------- 空态 ---------------- */
 function renderPresets() {
   const box = $('#presets');
   if (!box) return;
-  // 按档案里的年级挑一组；没档案或年级空着 → 通用组
-  const c = activeChild();
-  const list = PRESET_GROUPS[presetBand(c && c.grade)] || PRESET_GROUPS.general;
+  let list;
+  const ent = curEntry();
+  if (ent && Array.isArray(ent.examples) && ent.examples.length) {
+    // 入口态：只给该入口的示例问题（config app.entries 热改）
+    list = ent.examples.map(q => ({ q: String(q), tip: '' }));
+  } else {
+    // 按档案里的年级挑一组；没档案或年级空着 → 通用组
+    const c = activeChild();
+    list = PRESET_GROUPS[presetBand(c && c.grade)] || PRESET_GROUPS.general;
+  }
   box.innerHTML = list.map((p, i) =>
-    '<button class="preset" data-i="' + i + '">' + esc(p.q) + '<span>' + esc(p.tip) + '</span></button>'
+    '<button class="preset" data-i="' + i + '">' + esc(p.q)
+    + (p.tip ? '<span>' + esc(p.tip) + '</span>' : '') + '</button>'
   ).join('');
   $$('.preset', box).forEach(b => b.onclick = () => {
     const p = list[+b.dataset.i];
@@ -864,8 +1112,11 @@ function updatePlaceholder() {
   const blank = !grade && !(c && (c.district || c.province || c.city));
   // 问诊进行中（ADR-0022）：提示语切到「回答顾问的追问」
   const cvq = curConv();
+  const ent = curEntry();
   if (cvq && cvq.consult && !cvq.consult.closed) {
     $('#input').placeholder = '问诊进行中，直接回答顾问刚才的问题…';
+  } else if (ent) {
+    $('#input').placeholder = '在「' + (ent.name || '') + '」入口提问，会结合档案来答…';
   } else {
     $('#input').placeholder = blank
       ? '直接说问题，我就题作答…'
@@ -1094,8 +1345,12 @@ function nextQChips(html) {
   // 少于 3 个不补——宁可少一个，也不拿凑数的问题占位置。
   const chips = '<div class="next-qs">' + qs.slice(0, 3).map(q =>
     '<button class="chip next-q" data-q="' + esc(q) + '">' + esc(q) + '</button>').join('') + '</div>';
-  return html.slice(0, m.index) + '<' + m[1] + '>' + m[2] + '</' + m[1] + '>'
-    + out + chips
+  // 2026-12-15 位置修正：代码在「下一步可以问」章后面追加的固定提醒/政策原文，
+  // 不能压在「下一步可以问」标题下面（标题会孤零零跟着别的内容，chips 却到最底）。
+  // 把非问句内容（提醒、政策原文清单）移到标题前，标题+chips 放最后：
+  // 正文 → 选科与专业就业提醒 → 政策原文 → 下一步可以问（标题+chips）。
+  return html.slice(0, m.index) + out
+    + '<' + m[1] + '>' + m[2] + '</' + m[1] + '>' + chips
     + html.slice(m.index + m[0].length);
 }
 
@@ -1240,6 +1495,7 @@ function renderMsgs() {
     const hasHistory = (S.convs || []).some(c => c.msgs && c.msgs.length);
     hero.style.display = hasHistory ? 'none' : 'block';
   }
+  renderEntryUI();
   S.msgs.forEach(m => box.appendChild(m.role === 'user' ? userEl(m) : aiEl(m)));
   box.scrollIntoView({ block: 'end' });
   if (S.msgs.length) window.scrollTo(0, document.body.scrollHeight);
@@ -1322,7 +1578,14 @@ function aiEl(m) {
 
   let actions = '';
   if (m.done) {
-    if (m.failed) {
+    if (m.entrySwitch) {
+      // ADR-0085 ①：入口内他领域引导卡——一键切入口 / 仍在这里问
+      const es = m.entrySwitch || {};
+      actions = '<div class="ai-actions">'
+        + '<button class="act primary" data-act="switchEntry">去「' + esc(es.to_name || '') + '」入口</button>'
+        + '<button class="act" data-act="entryForce">仍在这里问</button>'
+        + '</div>';
+    } else if (m.failed) {
       actions = '<div class="ai-actions"><button class="act primary" data-act="retry">重试这次回答</button></div>';
     } else {
       // 报告按钮（ADR-0045）：direct/auto 会话常显（整场会话汇总 + 报告前盘点补问）；
@@ -1339,12 +1602,16 @@ function aiEl(m) {
     }
   }
 
+  // 入口他领域提示（ADR-0085）：回答完成后在正文下方给一句「可到 XX 入口细聊」
+  const hint = (m.entryHint && m.done) ? '<div class="msg-hint">' + esc(m.entryHint) + '</div>' : '';
   // 资料溯源（2026-12-09）：回答完成后展开可见；生成中不占位
   const evp = (m.done && !m.streaming) ? evPanel(m) : '';
-  d.innerHTML = head + think + gate + body + evp + (m.done && m.kind !== 'MEDICAL' ? '' : '') + ev + actions;
+  d.innerHTML = head + think + gate + body + hint + evp + (m.done && m.kind !== 'MEDICAL' ? '' : '') + ev + actions;
   $$('button[data-act]', d).forEach(b => b.onclick = () => {
     if (b.dataset.act === 'report') makeReport(m);
     if (b.dataset.act === 'reportSkip') skipReportAsks();
+    if (b.dataset.act === 'switchEntry') goEntrySwitch(m);
+    if (b.dataset.act === 'entryForce') forceEntryAnswer(m);
     if (b.dataset.act === 'copy') { navigator.clipboard.writeText(renumberText(m.text || '', refs)).then(() => toast('已复制')); }
     if (b.dataset.act === 'form' && m.form) openSheet(m);
     if (b.dataset.act === 'retry') { runTurn(m, m.question, m.extra || {}, false, false, null, true); }
@@ -1511,6 +1778,10 @@ async function runTurn(m, question, extra, keepText, skipForm, touched, retry) {
       extra_slots: extra || {}, session_slots: (curConv() || {}).ctx || {},
       ask_round: askRound, force_answer: !!retry,
       prev_agent: prevAgent,
+      // ADR-0085：入口即路由——选了什么入口就锁定该专家（整条会话都传同一个 entry）
+      entry: (curConv() && curConv().entryId) || '',
+      // 入口内他领域引导卡（ADR-0085 ①）：点「仍在这里问」后带 true，跳过引导按当前入口硬答
+      entry_force: !!m.entryForce,
       // ADR-0065：追问还原的上文链（从新到旧）。多级追问时紧邻上文本身零主题，
       // 服务端需沿链往回找第一条带主题的发言。
       prev_questions: prevQuestionChain(m),
@@ -1545,6 +1816,26 @@ async function runTurn(m, question, extra, keepText, skipForm, touched, retry) {
   m.profileMask = prep.profile_mask || [];
   m.answerMode = prep.answer_mode || null;
   m.answerNote = prep.answer_note || '';
+  // 通用入口多维度拆分（ADR-0085）：回传 split 给 /api/chat/stream；入口他领域提示
+  m.split = (prep.split && Array.isArray(prep.split) && prep.split.length >= 2) ? prep.split : null;
+  m.entryHint = prep.entry_hint || '';
+  m.entrySwitch = prep.entry_switch || null;
+  // 入口内他领域引导卡（ADR-0085 ① 方案 B）：不硬答错库，先问是否切到目标入口
+  if (prep.entry_switch) {
+    const es = prep.entry_switch || {};
+    m.text = es.text || ('这看起来是「' + (es.to_name || '') + '」的问题。要切换到「' + (es.to_name || '') + '」入口回答吗？');
+    m.done = true; m.streaming = false; m.thinking = false;
+    m.agent = prep.agent || m.agent;
+    m.safety = 'entry_switch';   // 不给报告入口
+    m.evidence = []; m.pool = []; m.coverage = {};
+    patchAi(m);
+    S.streaming = false;
+    if (curCtrl === ctrl) curCtrl = null;
+    setBusy(false);
+    persistSession();
+    updateReportRowVisibility();
+    return;
+  }
   // 内容安全闸门（2026-12-11）：命中越界请求时服务端直接给固定文案，
   // 不调 /api/chat/stream（省一次生成，也避免模型改写话术）。
   // 前端按普通完成态渲染：done=true、无依据链、无报告入口。
@@ -1657,6 +1948,8 @@ async function runTurn(m, question, extra, keepText, skipForm, touched, retry) {
         consult_pending: m.pendingConflict || '',
         // 详细规划轮（ADR-0052）：生成侧同样要按原问题判型/组提示词
         deep_plan: m.deepPlan || null,
+        // 通用入口多维度拆分（ADR-0085）：每路子问题 + 证据子集 + 子专家
+        split: m.split || undefined,
       }),
     });
     if (res.status === 401) {

@@ -14,6 +14,7 @@
 import ipaddress
 import json
 import os
+from concurrent.futures import ThreadPoolExecutor
 import subprocess
 import re
 import socket
@@ -41,10 +42,12 @@ from core.plugins import load_experts
 from core.store import active_child, read_json, write_json
 from layers.compose.mock import mock_answer
 from layers.compose.prompt import build_messages
-from layers.compose.report import (build_report_consult, build_report_direct, insert_school_block,
-                                   plan_report, report_cfg, school_section)
+from layers.compose.report import (build_report_consult, build_report_direct, career_chain_section,
+                                   insert_school_block, plan_report, report_cfg, school_section)
+from layers.compose import split as compose_split
 from layers.dispatch import route_agent, route_agent_ex
 from layers.intake import consult
+from layers.intake import split as split_judge
 from layers.intake.conditions import checklist_from_model, condition_mode
 from layers.intake.intent import (ask_next, detect_intent, intent_postcheck,
                                   set_length_policy, set_opening_gate)
@@ -538,6 +541,242 @@ def _intent_guard(question, cfg, child=None, agent=None):
         return None, "判定异常（%s）" % type(exc).__name__
 
 
+def _display_name(agent):
+    """对外展示名：manifest display_name 优先，缺省回内名（ADR-0085）。"""
+    a = agent or {}
+    return str(a.get("display_name") or a.get("name") or a.get("id") or "")
+
+
+def _career_chain_cfg(cfg):
+    c = ((cfg or {}).get("intent") or {}).get("career_chain") or {}
+    return c if isinstance(c, dict) else {}
+
+
+def _career_chain_note(question, cfg, answer=""):
+    """对话结尾固定提醒（ADR-0086）：命中触发词时追加 config 的 dialog_text。
+
+    只对涉及选科/专业/职业/就业/升学等问题追加；答案里已含该句不重复。
+    固定句不含数字与 [n]，不影响 G-12/G-13/G-14 校验。
+    """
+    c = _career_chain_cfg(cfg)
+    if not c.get("enabled", True):
+        return ""
+    text = str(c.get("dialog_text") or "").strip()
+    if not text:
+        return ""
+    words = c.get("trigger_words") or []
+    if not isinstance(words, list):
+        words = []
+    q = str(question or "")
+    if not any(str(w).strip() and str(w) in q for w in words):
+        return ""
+    if text in str(answer or ""):
+        return ""
+    head = str(c.get("dialog_head") or "重要提醒").strip()
+    return "\n\n**%s**\n\n%s" % (head, text)
+
+
+def _public_agent(agent):
+    """返回给前端的专家对象：name 用对外展示名，内部提示词仍用 manifest.name。"""
+    return {"id": (agent or {}).get("id"), "name": _display_name(agent),
+            "persona": (agent or {}).get("persona", "")}
+
+
+def _health_entries(cfg):
+    """前端入口列表（ADR-0085）：app.entries 的顺序与文案 + manifest display_name。"""
+    raw = (cfg.get("app") or {}).get("entries") or {}
+    if not isinstance(raw, dict):
+        return []
+    try:
+        exps = {a["id"]: a for a in load_experts(cfg=cfg)}
+    except Exception:
+        exps = {}
+    out = []
+    for eid, item in raw.items():
+        exp = exps.get(eid)
+        if not exp or not isinstance(item, dict):
+            continue
+        out.append({
+            "id": eid,
+            "name": _display_name(exp),
+            "desc": str(item.get("desc") or ""),
+            "opening": str(item.get("opening") or ""),
+            "examples": [str(x) for x in (item.get("examples") or []) if str(x).strip()],
+            # 入口扩展（ADR-0085 增节）：首页只展示 featured 卡片（最多 4 张），
+            # 其余/全部走底部弹层，按 group 分组 —— 专家多了也不挤占首屏。
+            "group": str(item.get("group") or "其他"),
+            "featured": bool(item.get("featured", True)),
+        })
+    return out
+
+
+def _prepare_split_response(cfg, rid, question, search_query, child, trace, subs, entry_hint=""):
+    """通用入口多维度的 prepare 响应（ADR-0085）。
+
+    每路子问题各自 rag_search(kb_scope=子专家) + 省籍过滤；证据合并成全局统一编号
+    （chunk_id 去重），每路保留自己的 evidence 子集（全局 id）。返回 split 供
+    /api/chat/stream 生成子答案与汇总；任何一路检索异常返回 None 回退单链路。
+    """
+    rag_cfg = cfg.get("rag") or {}
+    use_pool = bool(rag_cfg.get("rerank", True))
+    per_doc_cap = max(1, int(rag_cfg.get("per_doc_cap") or 3))
+    pool_top_k = int(rag_cfg.get("candidates") or 20) if use_pool else None
+    exps = {a["id"]: a for a in load_experts(cfg=cfg)}
+    ws_cfg = cfg.get("web_search") or {}
+    pprov = _profile_province_list(child)
+    lanes = []
+    for it in subs:
+        ag = exps.get(it.get("agent"))
+        if not ag or not it.get("query"):
+            continue
+        try:
+            ev, ev_src, cov, _pool = rag_search(
+                it["query"], cfg, rid, top_k=pool_top_k, per_doc_cap=per_doc_cap,
+                agent=ag["id"])
+            ev, _dropped = _filter_evidence_by_province(ev, it["query"], rid)
+        except Exception as exc:
+            LOG.warning("[%s] D-02 子问题检索失败（%s），放弃拆分：%s",
+                        rid, ag["id"], str(exc)[:120])
+            return None
+        ev = ev or []
+        cov = cov or {}
+        web_trace = []
+        # ADR-0085 增节：省份缺口联网白名单——复合问法里某一路点名了省份、而该路
+        # 本地 kb_scope 没有该省文件时，沿用 ADR-0061 同口径补该省官方源。否则
+        # 「河北采用什么模式」换个复合问法就丢了省考试院链接（与单链路不一致）。
+        if ws_cfg.get("on_province_gap") and websearch.enabled(cfg):
+            pmiss = _province_gap(it["query"], ev)
+            if pmiss:
+                _pk = cov.get("pick") or {}
+                if not province_gap_needs_web(_pk, cfg):
+                    LOG.info("[%s] W-06 拆分路本地资料够用，不联网 | 路=%s | 省=%s | %s",
+                             rid, ag["id"], "、".join(pmiss), _pk.get("province_note") or "-")
+                    web_trace.append(("W-06", "拆分路 %s 本地资料可用，未联网（本地无%s官方文件）"
+                                      % (_display_name(ag), "、".join(pmiss))))
+                else:
+                    _wcfg = dict(cfg)
+                    _wcfg["web_search"] = dict(ws_cfg)
+                    _wcfg["web_search"]["official_first"] = True
+                    LOG.info("[%s] W-01 拆分路省份缺口联网 | 路=%s | 省=%s",
+                             rid, ag["id"], "、".join(pmiss))
+                    web_res = websearch.search(it["query"], _wcfg, rid, pprov)
+                    if web_res:
+                        cred = {"official": "网络来源（官方）",
+                                "unofficial": "网络来源（非官方平台）",
+                                "unknown": "网络来源（公开资料）"}
+                        base = len(ev)
+                        for j, r in enumerate(web_res, 1):
+                            tier = r.get("tier") or ("official" if r.get("official") else "unknown")
+                            _ev = {
+                                "id": base + j,
+                                "title": r["title"],
+                                "content": r["content"],
+                                "source": "web:%s" % r["domain"],
+                                "org": r["domain"],
+                                "credibility": cred.get(tier, cred["unknown"]),
+                                "tier": tier,
+                                "year": "",
+                                "score": None,
+                                "web": True,
+                            }
+                            if tier == "official":
+                                _ev["links"] = [{"url": r["url"], "title": r["title"]}]
+                            ev.append(_ev)
+                        cov = dict(cov)
+                        cov["web"] = {
+                            "trigger": "province-gap", "n": len(web_res),
+                            "official": sum(1 for r in web_res if r.get("tier") == "official"),
+                            "unofficial": sum(1 for r in web_res if r.get("tier") == "unofficial"),
+                            "unknown": sum(1 for r in web_res if (r.get("tier") or "unknown") == "unknown"),
+                        }
+                        if cov.get("status") in ("none", "skipped"):
+                            cov["status"] = "web"
+                        web_trace.append(("W-01", "拆分路 %s 省份缺口联网补充 %d 条（官方 %d）"
+                                          % (_display_name(ag), len(web_res), cov["web"]["official"])))
+                    else:
+                        LOG.warning("[%s] W-02 拆分路联网空手（路=%s | 省=%s）",
+                                    rid, ag["id"], "、".join(pmiss))
+                        web_trace.append(("W-02", "拆分路 %s 省份缺口联网空手，按原路径作答"
+                                          % _display_name(ag)))
+        lanes.append({"agent_obj": ag, "question": it["query"], "evidence": ev,
+                      "coverage": cov, "rag_source": ev_src or "rag", "web_trace": web_trace})
+    if len(lanes) < 2:
+        return None
+    merged, key2id, per_ids = [], {}, []
+    for lane in lanes:
+        ids = []
+        for e in lane["evidence"]:
+            key = str(e.get("chunk_id") or "") or (
+                str(e.get("title") or "") + "|" + str(e.get("content") or "")[:80])
+            gid = key2id.get(key)
+            if gid is None:
+                e2 = dict(e)
+                gid = len(merged) + 1
+                e2["id"] = gid
+                key2id[key] = gid
+                merged.append(e2)
+            if gid not in ids:
+                ids.append(gid)
+        per_ids.append([merged[gid - 1] for gid in ids])
+    out_subs, trace_tail = [], []
+    for i, lane in enumerate(lanes):
+        ag = lane["agent_obj"]
+        ag_ev = per_ids[i]
+        sub_gate = validity_gate(lane["question"], ag_ev)
+        sub_kind = disclaimer_for(lane["question"], ag)
+        sub_intent, _why = _intent_guard(lane["question"], cfg, child, ag)
+        out_subs.append({
+            "question": lane["question"],
+            "agent": _public_agent(ag),
+            "evidence": ag_ev,
+            "coverage": lane["coverage"],
+            "gate": sub_gate,
+            "kind": sub_kind,
+            "intent": {"id": sub_intent["id"], "name": sub_intent["name"]} if sub_intent else None,
+        })
+        trace_tail.append({"code": "D-02", "text": "子问题「%s」→ %s（%s 段）" % (
+            lane["question"][:24], _display_name(ag), len(ag_ev))})
+        for _wc, _wt in (lane.get("web_trace") or []):
+            trace_tail.append({"code": _wc, "text": _wt})
+    primary = lanes[0]["agent_obj"]
+    primary_intent, _ = _intent_guard(question, cfg, child, primary)
+    top_kind = disclaimer_for(question, primary)
+    top_gate = validity_gate(question, merged)
+    trace_out = list(trace) + [{"code": "D-01", "text": "通用入口多维拆分：%s" % " + ".join(
+        "%s（%s）" % (_display_name(l["agent_obj"]), l["question"][:20]) for l in lanes)}] + trace_tail
+    LOG.info("[%s] D-01 通用入口多维拆分 | %d 路 | 合并证据 %d 段", rid, len(lanes), len(merged))
+    return {
+        "agent": _public_agent(primary),
+        "trace": trace_out,
+        "slots": {},
+        "missing": [],
+        "form": None,
+        "post_form": None,
+        "answer_mode": "multi",
+        "profile_mask": [],
+        "answer_note": "",
+        "grade_conflict_note": "",
+        "flow": "direct",
+        "flow_note": "",
+        "evidence": merged,
+        "coverage": lanes[0]["coverage"],
+        "retrieval": (lanes[0]["coverage"] or {}).get("retrieval") or {},
+        "evidence_pool": [],
+        "gate": top_gate,
+        "kind": top_kind,
+        "child_brief": child_brief(child),
+        "intent": {"id": primary_intent["id"], "name": primary_intent["name"]} if primary_intent else None,
+        "session_context": {},
+        "mode": "real",
+        "rag_source": lanes[0].get("rag_source") or "rag",
+        "suggestion": "",
+        "deep_plan_offer": False,
+        "deep_plan_text": "",
+        "split": out_subs,
+        "entry_hint": entry_hint or "",
+    }
+
+
 def _filter_evidence_by_province(evidence, question, rid="-"):
     """问题点名省份时，丢掉**标题属于别的省**的本地证据（ADR-0068）。
 
@@ -681,6 +920,162 @@ class Handler(BaseHTTPRequestHandler):
         except (BrokenPipeError, ConnectionResetError):
             raise
 
+    def _chat_split(self, cfg, rid, qid, question, child_for_prompt, split_in,
+                    evidence, t_gen):
+        """通用入口多维度拆分生成（ADR-0085）：每路子答案独立生成 → 汇总组装
+        → 保真校验（缺 → 重试一次 → 仍缺原样拼接）→ 12 字/帧伪流式推送。
+
+        返回 True 表示已完整处理（含 done 帧）；False 表示子答案生成失败，
+        调用方回落现有标准单链路（同一请求里主问题/主专家/合并证据都已就绪）。
+        """
+        sp_cfg = (cfg.get("intent") or {}).get("split") or {}
+        if not isinstance(sp_cfg, dict):
+            sp_cfg = {}
+        exps = {a["id"]: a for a in load_experts(cfg=cfg)}
+        lanes = []
+        for it in split_in or []:
+            if not isinstance(it, dict):
+                continue
+            sub_q = str(it.get("question") or "").strip()
+            ag = it.get("agent") if isinstance(it.get("agent"), dict) else {}
+            exp = exps.get(str(ag.get("id") or "").strip())
+            if not sub_q or not exp:
+                continue
+            lanes.append({
+                "question": sub_q, "expert": exp,
+                "evidence": it.get("evidence") or [],
+                "coverage": it.get("coverage") or {},
+                "gate": it.get("gate") or {},
+                "kind": it.get("kind") or "GENERAL",
+            })
+        if len(lanes) < 2:
+            return False
+        sub_max = max(400, int(sp_cfg.get("sub_max_tokens") or 1600))
+        # 汇总要放下两路子答案且提示词要求不删减：上限至少 2×子答案上限 + 800 余量
+        # （ADR-0085 ②：2026-12-15 复核发现 1800×2 > 2400 会把汇总逼成删减/截断）
+        asm_max = max(600, int(sp_cfg.get("assembly_max_tokens") or 4000))
+        asm_max = max(asm_max, 2 * sub_max + 800)
+
+        def _gen(ln):
+            # 线程换了：重新绑 rid，日志才落到同一问文件
+            qclog.bind(qid, question)
+            try:
+                msgs = build_messages(ln["question"], ln["expert"], child_for_prompt, {},
+                                      ln["evidence"], ln["gate"], ln["kind"], intent=None,
+                                      coverage=ln["coverage"], mode="split_sub")
+            except Exception as exc:
+                return "", "prompt: %s" % exc
+            err = ""
+            for att in (1, 2):
+                try:
+                    out = (llm_complete(cfg, msgs, max_tokens=sub_max,
+                                        temperature=0.3) or "").strip()
+                    if out:
+                        LOG.info("[%s] D-02 子答案完成 | %s | %d 字", rid,
+                                 _display_name(ln["expert"]), len(out))
+                        return out, ""
+                    err = "空输出"
+                    LOG.warning("[%s] D-02 子答案第 %d 次空输出（%s）", rid, att,
+                                _display_name(ln["expert"]))
+                except Exception as exc:
+                    err = str(exc)[:120]
+                    LOG.warning("[%s] D-02 子答案第 %d 次调用失败（%s）：%s", rid, att,
+                                _display_name(ln["expert"]), err)
+            return "", err
+
+        qclog.bind(qid, question)
+        answers = []
+        try:
+            with ThreadPoolExecutor(max_workers=len(lanes)) as pool:
+                futures = [pool.submit(_gen, ln) for ln in lanes]
+                for f in futures:
+                    answers.append(f.result())
+        except Exception as exc:
+            LOG.warning("[%s] D-04 子答案并行生成异常，回退单路：%s", rid, str(exc)[:120])
+            return False
+        if any(not a for a, _e in answers):
+            LOG.warning("[%s] D-04 子答案生成失败，回退单路：%s", rid,
+                        "；".join(_e for _a, _e in answers if _e)[:160])
+            return False
+
+        pairs = [{"agent_name": _display_name(ln["expert"]),
+                  "question": ln["question"],
+                  "answer": (ans or "").strip()}
+                 for ln, (ans, _e) in zip(lanes, answers)]
+        asm_msgs = compose_split.assembly_messages(question, pairs)
+        draft = ""
+        for att in (1, 2):
+            try:
+                draft = (llm_complete(cfg, asm_msgs, max_tokens=asm_max,
+                                      temperature=0.3) or "").strip()
+            except Exception as exc:
+                draft = ""
+                LOG.warning("[%s] D-02 汇总组装第 %d 次调用失败：%s", rid, att, str(exc)[:120])
+            if not draft:
+                LOG.warning("[%s] D-02 汇总组装第 %d 次空输出", rid, att)
+                continue
+            miss = compose_split.fidelity_missing([p["answer"] for p in pairs], draft)
+            if not miss:
+                LOG.info("[%s] D-03 汇总保真校验通过 | 子答案 %s → 汇总 %d 字", rid,
+                         "+".join(str(len(p["answer"])) for p in pairs), len(draft))
+                break
+            LOG.warning("[%s] D-03 汇总保真校验缺失 %d 项：%s", rid, len(miss),
+                        "、".join(miss[:12]))
+            draft = ""
+            if att == 1:
+                asm_msgs = list(asm_msgs) + [{
+                    "role": "user",
+                    "content": "上一稿遗漏了以下内容，必须全部原样保留并补回：%s" % "、".join(miss),
+                }]
+        if not draft:
+            draft = compose_split.raw_concat(pairs)
+            LOG.warning("[%s] D-04 汇总降级：组装稿缺失/为空 → 原样拼接子答案", rid)
+
+        # 伪流式（同标准流 _pre_text 路径）：整稿已经过保真校验，再 12 字/帧推给前端
+        guard = LinkGuard(evidence or [])
+        out_text = []
+        first_at = None
+        for piece in [draft[i:i + 12] for i in range(0, len(draft), 12)]:
+            if first_at is None:
+                first_at = time.time() - t_gen
+                LOG.info("[%s] G-08 首字到达 %.1fs", rid, first_at)
+            safe = guard.feed(piece)
+            if not safe:
+                continue
+            out_text.append(safe)
+            self._sse_send({"t": safe})
+        tail_guard = guard.flush()
+        if tail_guard:
+            out_text.append(tail_guard)
+            self._sse_send({"t": tail_guard})
+        _cc_note = _career_chain_note(question, cfg, "".join(out_text))
+        if _cc_note:
+            out_text.append(_cc_note)
+            self._sse_send({"t": _cc_note})
+        tail = append_official_links("".join(out_text), evidence or [], question,
+                                     _profile_province_list(child_for_prompt))
+        if tail:
+            out_text.append(tail)
+            self._sse_send({"t": tail})
+        _hay = (json.dumps(child_for_prompt or {}, ensure_ascii=False)
+                + child_brief(child_for_prompt or {}))
+        _r = refcheck.report(rid, "".join(out_text), evidence or [], career=False, extra=_hay)
+        fix = refcheck.correction(rid, _r, evidence or [])
+        if fix:
+            out_text.append(fix)
+            self._sse_send({"t": fix})
+        nfix = refcheck.number_correction(rid, _r, evidence or [])
+        if nfix:
+            out_text.append(nfix)
+            self._sse_send({"t": nfix})
+        self._sse_send({"done": True})
+        LOG.info("[%s] G-10 生成完成 | 首字=%s | 总耗时=%.1fs | 输出=%d字", rid,
+                 ("%.1fs" % first_at) if first_at else "-",
+                 time.time() - t_gen, sum(len(x) for x in out_text))
+        LOG.info("[%s] G-15 回答全文｜%s", rid,
+                 json.dumps("".join(out_text), ensure_ascii=True))
+        return True
+
     # --- 轻账号闸门（lan-share 02）
     AUTH_EXEMPT = ("/api/health", "/api/auth/login", "/api/ui/ping")
 
@@ -784,6 +1179,9 @@ class Handler(BaseHTTPRequestHandler):
                 # health 是免登录口：app 段必须脱敏——share_pin 回传等于把口令发给内网任何人
                 # （2026-11-26 实测 8777 可未登录读到 share_pin，一并修）
                 "app": {k: v for k, v in (cfg.get("app") or {}).items() if k != "share_pin"},
+                # ADR-0085：前端入口卡片（名字来自 manifest display_name，文案来自 app.entries）
+                "entries": _health_entries(cfg),
+                "entry_ui": dict((cfg.get("app") or {}).get("entry_ui") or {}),
                 # 前端据此决定要不要弹登录页（lan-share 02）；
                 # local=本机回环（2026-11-27）：本机免登录直接进，同事从内网 IP 进来才弹。
                 # open 模式（需求 7）取消回环免登录——账号=身份，本机也要登录，故 local 恒 false。
@@ -1041,6 +1439,10 @@ class Handler(BaseHTTPRequestHandler):
                     LOG.info("[%s] G-14 数字溯源 | %d 个数字全部能在资料里对上",
                              rid, _nc["numbers"])
             closed = consult.is_closed(text)
+            _cc_note = _career_chain_note(question, cfg, text)
+            if _cc_note:
+                out.append(_cc_note)
+                self._sse_send({"t": _cc_note})
             tail = append_official_links(text, evidence, question,
                                          _profile_province_list(child_for_prompt))
             if tail:
@@ -1258,6 +1660,17 @@ class Handler(BaseHTTPRequestHandler):
             restricted = str(policy.get("mode") or "restricted").lower() != "legacy"
             gap_keys = [k for k in extra if k.startswith("条件：") and extra[k]]
 
+            # ── 智能体入口（ADR-0085）────────────────────────────────────
+            # entry 必须命中 app.entries（当前 admission/learning）才生效；非法/空 = 通用入口。
+            entry_id = str(data.get("entry") or "").strip()
+            _entry_cfg = (cfg.get("app") or {}).get("entries") or {}
+            if not isinstance(_entry_cfg, dict) or entry_id not in _entry_cfg:
+                entry_id = ""
+            entry_hint = ""
+            # 入口内他领域引导卡（ADR-0085 ①）：家长点「仍在这里问」后带 entry_force=true
+            # 再请求一次，跳过引导、按当前入口硬答。
+            entry_force = bool(data.get("entry_force"))
+
             t = time.time()
             if dp_on:
                 # 详细规划轮直派 learning：这条追问只在 learning+规划词的直答后出现
@@ -1275,6 +1688,55 @@ class Handler(BaseHTTPRequestHandler):
                     search_query, cfg,
                     prev_agent=((data.get("prev_agent") or "").strip() or None),
                     ask_round=ask_round)
+                if entry_id:
+                    # 入口即路由（ADR-0085）：答题专家锁定入口专家；上面那次路由调用
+                    # 只用于业务范围门（_scope）与「他入口」判定，不改变答题专家。
+                    _ags = load_experts(cfg=cfg)
+                    _locked = next((a for a in _ags if a["id"] == entry_id), None)
+                    if _locked:
+                        _other = None
+                        if (_scope and how != "inherit" and agent.get("id") != entry_id
+                                and agent.get("id") in _entry_cfg):
+                            _other = agent
+                            entry_hint = "这类问题更适合到「%s」入口细聊。" % _display_name(agent)
+                        if _other is not None and not entry_force:
+                            # ADR-0085 ①：入口内他领域问题不硬答（方案 B）——先给引导卡；
+                            # 前端可一键切到目标入口带原问题重问，或选「仍在这里问」
+                            # （带 entry_force=true 再来，跳过本分支按当前入口硬答）。
+                            LOG.info("[%s] R-03 入口内他领域引导 | 入口=%s | 路由=%s | %s",
+                                     rid, _display_name(_locked), _display_name(_other),
+                                     qclog.brief(question, 24))
+                            return self._json({
+                                "agent": {"id": "general", "name": "成长罗盘规划助手",
+                                          "persona": "入口引导"},
+                                "trace": [
+                                    {"code": "R-01", "text": "路由「%s」→ 入口锁定「%s」" % (
+                                        _display_name(_other), _display_name(_locked))},
+                                    {"code": "R-03", "text": "入口内他领域问题：建议切换到「%s」入口" % (
+                                        _display_name(_other))},
+                                ],
+                                "entry_switch": {
+                                    "from": entry_id, "from_name": _display_name(_locked),
+                                    "to": _other["id"], "to_name": _display_name(_other),
+                                    "question": question,
+                                    "text": "这看起来是「%s」的问题。要切换到「%s」入口回答吗？" % (
+                                        _display_name(_other), _display_name(_other)),
+                                },
+                                "slots": {}, "missing": [],
+                                "form": None, "post_form": None,
+                                "answer_mode": "entry_switch", "profile_mask": [],
+                                "answer_note": "", "grade_conflict_note": "",
+                                "flow": "direct", "flow_note": "",
+                                "evidence": [], "coverage": {"status": "none"}, "retrieval": {},
+                                "evidence_pool": [], "gate": {"status": "skip"}, "kind": "GENERAL",
+                                "child_brief": child_brief(child),
+                                "intent": None, "session_context": {},
+                                "mode": "real" if llm_ready(cfg) else "mock",
+                                "rag_source": "-", "suggestion": "",
+                                "deep_plan_offer": False, "deep_plan_text": "",
+                                "entry_hint": "",
+                            })
+                        agent, how, why = _locked, "entry", "入口锁定「%s」" % _display_name(_locked)
                 # ── 业务范围判断（2026-12-11）──────────────────────────────
                 # 跑题处理不是成本问题，是内容边界问题：「没有护照如何过境」这类
                 # 问句原来会走完整链路并输出 940 字出入境流程，出现在学业规划产品里很怪。
@@ -1301,6 +1763,23 @@ class Handler(BaseHTTPRequestHandler):
                     })
             trace = [{"code": "R-01", "text": "路由「%s」→ %s（%s）" % (agent["name"], how, why)}]
             LOG.info("[%s] R-01 路由 → %s | 方式=%s | %s | %.2fs", rid, agent["name"], how, why, time.time() - t)
+
+            # ── 通用入口复合问题拆分（ADR-0085）────────────────────────────
+            # 只在：通用入口（无 entry）+ 直答新题 + 非详细规划 + 非 DEEP + 开关开 + 模型可用。
+            # 单领域 / 失败 / 非拆 → 不拦截，继续走现有单专家链路。
+            _sp_cfg = (cfg.get("intent") or {}).get("split") or {}
+            if not isinstance(_sp_cfg, dict):
+                _sp_cfg = {}
+            _want_flow = str(data.get("flow") or "auto").strip().lower()
+            if (not entry_id and not dp_on and ask_round == 0 and _sp_cfg.get("enabled")
+                    and llm_ready(cfg) and _want_flow != "consult"
+                    and consult.consult_default_mode(cfg) != "auto"):
+                _subs = split_judge.split_question(search_query, cfg, rid)
+                if _subs:
+                    _split_resp = _prepare_split_response(
+                        cfg, rid, question, search_query, child, trace, _subs, entry_hint)
+                    if _split_resp:
+                        return self._json(_split_resp)
 
             rag_cfg = cfg.get("rag") or {}
             use_pool = bool(rag_cfg.get("rerank", True))
@@ -2023,7 +2502,7 @@ class Handler(BaseHTTPRequestHandler):
                     LOG.info("[%s] T-00 类型（问诊首轮）| %s | %s", rid,
                              (intent or {}).get("name", "未启用"), intent_why)
                 return self._json({
-                    "agent": {"id": agent["id"], "name": agent["name"], "persona": agent["persona"]},
+                    "agent": _public_agent(agent),
                     "trace": trace,
                     "slots": slots,
                     "missing": [s["key"] for s in missing],
@@ -2056,6 +2535,7 @@ class Handler(BaseHTTPRequestHandler):
                     "mode": "mock" if not llm_ready(cfg) else "real",
                     "rag_source": ev_src,
                     "suggestion": "跳过" if missing else "",
+                    "entry_hint": entry_hint,
                 })
 
             # 追问规划用的 llm_ask / ack / tree 已在类型判定前置段（ADR-0045）产出。
@@ -2323,7 +2803,7 @@ class Handler(BaseHTTPRequestHandler):
             } for it in (pool or [])]
 
             return self._json({
-                "agent": {"id": agent["id"], "name": agent["name"], "persona": agent["persona"]},
+                "agent": _public_agent(agent),
                 "trace": trace,
                 "slots": slots,
                 "missing": [s["key"] for s in missing],
@@ -2355,6 +2835,7 @@ class Handler(BaseHTTPRequestHandler):
                     and agent.get("id") == "learning" and flow == "direct"
                     and any(k in question for k in (dp_cfg.get("keywords") or []))),
                 "deep_plan_text": str(dp_cfg.get("offer_text") or ""),
+                "entry_hint": entry_hint,
             })
 
         if path == "/api/checklist":
@@ -2478,6 +2959,20 @@ class Handler(BaseHTTPRequestHandler):
             # 放在 _sse_start 之后家长端连接迟迟不建立、中途断线只能干等；先开流（前端
             # 等待气泡继续轮换生活化文案），生成完照旧 12 字/帧伪流式推送。
             self._sse_start()
+            # ── 通用入口多维拆分（ADR-0085）：子答案 → 汇总 → 保真校验 → 伪流式 ──
+            # 失败/异常返回 False 时继续走下面现有标准单链路（合并证据 + 主专家已就绪）。
+            _split_in = data.get("split")
+            if (_split_in and isinstance(_split_in, list) and len(_split_in) >= 2
+                    and llm_ready(cfg)):
+                try:
+                    if self._chat_split(cfg, rid, (data.get("qid") or ""), question,
+                                        child_for_prompt, _split_in, evidence, t_gen):
+                        return
+                except (BrokenPipeError, ConnectionResetError):
+                    LOG.warning("[%s] G-11 客户端断开，生成中断（拆分链路）", rid)
+                    return
+                except Exception as exc:
+                    LOG.warning("[%s] D-04 拆分生成异常，回退单路：%s", rid, str(exc)[:160])
             if llm_ready(cfg):  # 生成侧沿用 prepare 写入的类型缓存，不重发判定模型
 
                 try:
@@ -2571,6 +3066,11 @@ class Handler(BaseHTTPRequestHandler):
                     for i in range(0, len(text), 8):
                         self._sse_send({"t": text[i:i + 8]})
                         time.sleep(0 if FAST else 0.014)
+                _cc_note = _career_chain_note(question, cfg, "".join(out_text))
+                if _cc_note:
+                    out_chars[0] += len(_cc_note)
+                    out_text.append(_cc_note)
+                    self._sse_send({"t": _cc_note})
                 tail = append_official_links("".join(out_text), evidence, question,
                                              _profile_province_list(child_for_prompt))
                 if tail:
@@ -2660,23 +3160,34 @@ class Handler(BaseHTTPRequestHandler):
             msgs_all = data.get("messages") or []
 
             def _append_schools(report):
-                """高中阶段把「目标院校与学科优势」插成报告的一块（2026-12-14）。
+                """报告固定块注入：先院校优势块，再「选科—专业—就业关联提醒」块。
 
-                家长选了方向、报告讲清了「这个方向学什么」，却答不出「有哪些大学」
-                （2026-12-11 实测：他没问，报告就只能空着）。这一块的名单直接取自
-                院校优势卡，不经模型改写；取不到就整块不插，绝不影响九板块正文。
+                两次插入都锚在「阶段执行规划」之后——后插的排在前面，所以最终顺序是：
+                阶段执行规划 → 选科与专业就业关联提醒（ADR-0086）→ 目标院校与学科优势（ADR-0079）。
+                取不到/非高中就跳过对应块，绝不影响九板块正文。
                 """
+                md = report.get("md_body") or ""
                 try:
                     body = school_section(cfg, child, msgs_all)
                 except Exception as exc:  # noqa: BLE001
                     LOG.warning("[%s] RPT-06 院校板块失败：%s", rid, exc)
-                    return report
-                if not body:
-                    return report
-                md, placed = insert_school_block(report.get("md_body") or "", body)
+                    body = ""
+                if body:
+                    md, placed = insert_school_block(md, body)
+                    LOG.info("[%s] RPT-06 院校板块 | %d 字 | %s", rid, len(body),
+                             "插在阶段执行规划后" if placed else "追加在末尾")
+                try:
+                    chain_body = career_chain_section(cfg, child, msgs_all)
+                except Exception as exc:  # noqa: BLE001
+                    LOG.warning("[%s] RPT-07 关联提醒块失败：%s", rid, exc)
+                    chain_body = ""
+                if chain_body:
+                    title = str(_career_chain_cfg(cfg).get("report_title")
+                                or "选科与专业就业关联提醒").strip()
+                    md, placed_chain = insert_school_block(md, chain_body, title=title)
+                    LOG.info("[%s] RPT-07 选科-专业-就业关联块 | %d 字 | %s", rid,
+                             len(chain_body), "插在阶段执行规划后" if placed_chain else "追加在末尾")
                 report["md_body"] = md
-                LOG.info("[%s] RPT-06 院校板块 | %d 字 | %s", rid, len(body),
-                         "插在阶段执行规划后" if placed else "追加在末尾")
                 return report
 
             def _report_evidence(topic):

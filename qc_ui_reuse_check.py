@@ -142,11 +142,12 @@ time.sleep(0.3)
 # ============ A2. 窗口标题判断（纯函数，不依赖真实桌面） ============
 print("\n[A2] 窗口标题判断（外部事实，老页面也认）")
 cfg_real = C.load_config()
-ok("特征串 = name+subtitle", server._ui_title_parts(cfg_real) == ["启程", "学业规划助手"],
-   server._ui_title_parts(cfg_real))
-ok("主页面标题命中", server._title_matches("启程 · 学业规划助手", cfg_real) is True)
+_tp = server._ui_title_parts(cfg_real)
+_td = " · ".join(_tp)
+ok("特征串 = name+subtitle", _tp == [cfg_real["app"]["name"], cfg_real["app"]["subtitle"]], _tp)
+ok("主页面标题命中", server._title_matches(_td, cfg_real) is True)
 ok("普通浏览器标签（带浏览器后缀）也命中",
-   server._title_matches("启程 · 学业规划助手 - 个人 - Microsoft Edge", cfg_real) is True)
+   server._title_matches(_td + " - 个人 - Microsoft Edge", cfg_real) is True)
 ok("管理台不算主页面（不会把管理台提上来）",
    server._title_matches("启程 · 管理台", cfg_real) is False)
 ok("无关窗口不命中", server._title_matches("微信", cfg_real) is False)

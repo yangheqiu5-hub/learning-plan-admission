@@ -88,7 +88,9 @@ def main():
     # lan-share 07 联网检索：key 与 api_key 同级敏感，永不进模板；
     # 实验开关模板必须是关（同 pick/category_recall 口径）
     _ws = cfg.setdefault("web_search", {})
+    _ws["provider"] = "tavily"   # 2026-12-15：tavily / serper，密钥各存各的
     _ws["api_key"] = ""
+    _ws["serper_api_key"] = ""
     _ws["enabled"] = False
     # 官方优先检索是实验开关，模板恒关（同 pick/category_recall 口径）
     _ws["official_first"] = False
@@ -108,6 +110,10 @@ def main():
     # 是纪律参数（非开关），照原值进模板
     _rp = (cfg.setdefault("intent", {}).setdefault("report", {}))
     _rp["retrieval"] = False
+    # 复合问题拆分（ADR-0085）：新判据，模板按键开关口径恒关；app.entries / app.entry_ui
+    # 是可见文案（非密钥、非开关），照配置原值进模板。
+    _sp = (cfg.setdefault("intent", {}).setdefault("split", {}))
+    _sp["enabled"] = False
     if os.path.exists(DST):
         keep_notes(cfg, json.load(open(DST, encoding="utf-8")))
     for section, vals in TEMPLATE_OVERRIDE.items():

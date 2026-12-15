@@ -95,11 +95,16 @@ function split(html) {
   ok('一问不补齐成 3 个', chips.length === 1, String(chips.length));
 }
 
-/* 5. 非问句内容不丢（政策原文清单一类） */
+/* 5. 非问句内容不丢（政策原文清单一类），且代码追加的提醒/政策原文要排在
+   「下一步可以问」标题之前：正文 → 提醒 → 政策原文 → 下一步可以问（标题+chips） */
 {
-  const md = '## 下一步可以问\n\n「A 问题？」\n\n政策原文见教育局官网。';
+  const md = '## 下一步可以问\n\n「A 问题？」\n\n**选科与专业就业提醒**：选科决定你能报哪些专业。\n\n'
+    + '---\n\n**政策原文（可点开核对）**\n- [文件](https://www.example.gov.cn/x)\n';
   const { chips, rest } = split(T.nextQChips(T.md2html(md, [])));
-  ok('非问句正文保留', rest.indexOf('政策原文') >= 0, JSON.stringify(rest));
+  ok('非问句正文保留', rest.indexOf('政策原文') >= 0 && rest.indexOf('提醒') >= 0, JSON.stringify(rest));
+  ok('提醒/政策原文排在「下一步可以问」标题前',
+     rest.indexOf('提醒') < rest.indexOf('下一步可以问')
+     && rest.indexOf('政策原文') < rest.indexOf('下一步可以问'), JSON.stringify(rest));
   ok('非问句不影响 chip 数', chips.length === 1, String(chips.length));
 }
 

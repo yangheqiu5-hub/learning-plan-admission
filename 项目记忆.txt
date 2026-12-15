@@ -2232,3 +2232,103 @@ doc/企微问答知识库.xlsx  394 条阿留/e生涯实测问答（字数基准
   校验基线：qc_admission_check 95、qc_admission_backtest、qc_deep_plan_check 91、qc_refs、qc_llm_conf 11。
   已知待办：山东/广东等省未接；江苏 2025/征求志愿、浙江第二段/征求、上海 2025 未收；
   专业意向仅单方向、不改冲稳保阈值；云端发布需带 data/admission 与 major_alias.json。
+
+
+【2026-12-15 联网检索 provider：Serper 顶档（ADR-0084）】
+  背景：Tavily 免费额度 1000 credits/月用尽（按月重置，1 号恢复）；用户拍板本月用 Serper.dev 顶，下月换公司 DeepSeek 搜索 API。
+  改动（core/websearch.py）：web_search.provider 键回归（tavily 缺省 / serper）；两把 key 分开（api_key / serper_api_key），
+  enabled() 按当前 provider 取 key（没填 serper_api_key = 联网关，不拿 tavily key 冒充）；Serper 走 google.serper.dev/search +
+  X-API-KEY，gl=cn/hl=zh-cn，include_domains 用 site: 语法拼进查询词（多域 (site:a OR site:b)，最多 8 个域）；
+  organic[].link/snippet → url/content；上游 search() 两段官方域优先/tier/去重/截断不动。共用 _post_json（绕代理 + 拒重定向）。
+  make_example.py 模板同步：provider=tavily、serper_api_key=""。验证：离线单测+集成（河北题官方域命中、tier 分档）+ qc_refs/qc_llm_conf/qc_policy_need_check 全过。
+  落地：2026-12-15 15:31 本地+云端均已填 serper_api_key、provider=serper；云端已备份 config-backups/config.json.20261215-153110、
+  已 scp core/websearch.py（顺带补上云端落后一版的 ADR-0081 DEFAULT_OFFICIAL 去 edu.cn）并重启 qicheng-app；两端实测
+  「河北 2026 高考 选科模式」命中 hebeea.edu.cn 4 条（official 3 / unknown 1）3.6~4.9s。
+  注意：Serper 的 snippet 比 Tavily 正文抽取短（本次 77~81 字），证据正文可能偏短，需观察答案质量。
+  待办：下月 DeepSeek 搜索 API 来了按同一 provider 分发表加一家；Tavily 额度每月 1 日重置（1000 次/月）。
+
+
+【2026-12-15 双智能体入口 + 通用入口多维度拆分（ADR-0085）】
+  口径（三轮 grill 对齐）：只开放两个入口——高中选科=admission、学科规划=learning（manifest 加 display_name，内部 name 不动）；
+  career/abroad/path/talent manifest enabled=false，general 留末位兜底；kb_scope 语料不动；对外署名统一 display_name（prepare/报告）。
+  前端：不动顶栏；咨询空态放两张入口卡片 +「或直接提问」区（app.entries / app.entry_ui 经 /api/health 下发，热改）；
+  进入入口后同页出现 sticky 细条「当前入口：X · 换入口」+ 入口开场白/3 个示例问题；会话 conv.entryId 锁定，换入口回空态，旧会话对话记录标注入口名；
+  入口卡片只占咨询空态，不进已有消息页。
+  入口即路由：/api/prepare 收 entry（校验在 app.entries 内）→ 仍调一次 route_agent_ex 只用于 R-02 业务范围门与他入口提示（entry_hint），
+  答题专家强制锁入口专家；追问/新问题同会话都传 entry。
+  通用入口拆分：prepare 在无 entry+ask_round==0+非 dp+非 DEEP+开关开+llm_ready 时调 layers/intake/split.split_question（一次模型判维度，
+  ≥2 个互异开放领域才拆，最多 2 路）→ 每路子问题各自 rag_search(agent=子专家)+省籍过滤 → 证据合并全局编号（chunk_id 去重）→ 早退返回 split 响应；
+  /api/chat/stream 收 split：每路 build_messages(mode='split_sub') + llm_complete 生成子答案（并行、失败重试一次仍失败→回退标准单链路）→
+  layers/compose/split.py assembly_messages 汇总（只组装不概括）+ fidelity_missing（子答案数字/[n] 是否都在）→ 缺则重试一次 → 仍缺 raw_concat 原样拼接 →
+  LinkGuard 伪流式 12 字/帧 → append_official_links + refcheck.report/correction/number_correction → done。DEEP 与 ask_round>0 不拆。
+  回退开关：intent.split.enabled=false；清空 app.entries 隐藏入口并回通用自动路由；manifest enabled 可恢复专家。
+  边界：拆分链路 MVP 只走本地 kb_scope、不触发联网兜底；多维答案报告按主路专家+合并证据；入口态仍跑一次路由模型仅用于范围门/提示。
+  待办：本地/云端验收发布；前端浏览器手测（440px 窄屏）；线上观察分节答案质量与延迟。
+
+
+【2026-12-15 双智能体入口上线云端（ADR-0085）】
+  本地离线全绿 + 真实服务（deepseek-flash + 桥接 415 文档）14 个 prepare 用例全过 + 拆分流式 6.2s/1919 字（两节+两路各自引用）。
+  云端发布：备份 /opt/qicheng/config-backups/config.json.20261215-161849 与 /opt/qicheng/code-backups/20261215-161849/changed.tar.gz；
+  上传 server.py/app.js/index.html/config.example.json/layers 四文件/两个新 split 模块/6 个 manifest display_name+enabled；
+  config 仅补 app.entries、app.entry_ui、intent.split（保留 auth_mode=open / host=0.0.0.0）；systemctl restart qicheng-app 成功；
+  /api/health 已下发 entries（高中选科/学科规划）与 entry_ui；云端进程内实测 split 0.6s + learning 3 段 / admission 12 段各自 kb_scope 正常。
+  未做：git 提交（工作区未提交）；云端浏览器手测待用户在浏览器确认。
+
+
+【2026-12-15 入口扩展：常用卡片 + 全部专家弹层】
+  入口数 > featured 卡片数（最多 4 张）时，空态 hero 下自动出现「全部专家（N）▾」按钮 → 底部弹层（复用 .mask/.sheet 样式）：
+  按 config app.entries 的 group 分组 + 顶部搜索（匹配 name/desc/group）；选中即进入口。2 个入口时按钮隐藏，界面与之前完全一致。
+  config.json app.entries 每项加 group/featured；app.entry_ui 加 all_label/sheet_title/search_placeholder；/api/health entries 带 group/featured。
+  校验：qc_entry_check.js 32/32（新增多入口 6 项：只渲染 featured、最多 4 张、全部专家按钮、分组渲染、搜索过滤、无结果占位）；qc_entry_split_check 28、既有 JS/Python 离线全绿。
+  已同步云端并重启（备份 config.json.20261215-162817 + code-backups/20261215-162817/entry-ui.tar.gz），health entries 已带 group/featured。
+
+
+【2026-12-15 入口卡片改横向滑动 + >8 显示全部专家】
+  用户拍板：卡片区横向滑动（scroll-snap，一屏 2 张；>2 张时卡片略窄露出下一张提示可滑），全部入口按 featured 靠前渲染，不再截断 4 张；
+  入口总数 > app.entry_ui.all_threshold（默认 8）才显示「全部专家（N）▾」按钮打开分组+搜索弹层；≤8 纯滑动。
+  qc_entry_check.js 34/34（新增多入口卡片带/排序/≤8 不显示按钮/>8 显示弹层+搜索）；已同步云端（config.json.20261215-163131 备份，无需重启）。
+
+
+【2026-12-15 三问题复核修复（ADR-0085 增节）】
+  ② 拆分 token 预算：sub_max_tokens 1800→1600、assembly_max_tokens 2400→4000，代码另保底 asm>=2*sub+800；
+     保真比对前做全角/千分位格式归一（88%→约九成仍判缺失→重试→原样拼接，安全侧已是预期）。
+  ③ 拆分路省份缺口联网白名单：_prepare_split_response 每路同 ADR-0061 口径（on_province_gap + _province_gap +
+     province_gap_needs_web + official_first，只官方域挂 links，W-01/W-02/W-06 进 trace）；真实对照：河北单问与复合问
+     均补到 4 条 hebeea.edu.cn 官链；其余联网触发仍只在单链路。
+  ① 入口错库实测（待拍板）：入口=高中选科 问「高一数学怎么学？」→ 命中 admission 无关资料（职业反推选科）cov=skipped，
+     答案靠通识+末尾 hint；通用入口同题 → 数学规划资料 cov=full。待用户定：可接受 / 改为换入口引导不硬答。
+  校验：qc_entry_split_check 36 项、既有 JS/Python 离线全绿；已同步云端并重启（备份 config/code-backups 见下）。
+
+
+【2026-12-15 入口内他领域引导卡（ADR-0085 ① 方案 B）】
+  用户拍板 B：入口内问题命中另一开放入口（learning↔admission，how!=inherit、in_scope=true）→ prepare 返回 entry_switch
+  引导卡（from/to/to_name/question/text + trace R-03），不检索不硬答；前端渲染「去「XX」入口」/「仍在这里问」两个按钮。
+  去入口：移除本轮提问+引导卡，空会话原地切入口重发原问题；有历史则旧会话保留旧归属、新会话目标入口重发。
+  仍在这里问：m.entryForce=true 重跑本轮，prepare 带 entry_force=true 跳过引导按当前入口硬答（仍给 entry_hint）。
+  真实验证：入口=高中选科 问「高一数学怎么学？」0.7s 返引导卡；entry_force → 4.3s 锁 admission 正常 prep；同领域题 4.1s 无引导；
+  反向 entry=学科规划 问「物化要不要一起选」0.5s 引导到高中选科。测试：qc_entry_split_check 37、qc_entry_check 35（新增引导卡按钮渲染）。
+
+
+【2026-12-15 选科—专业—就业关联提醒（ADR-0086）】
+  用户要求：对话+报告向家长明示/暗示「选科→专业报考资格→就业」关联（不选某科高考报不了该专业、将来无法从事该行业）。
+  口径（grill 对齐）：按专业选科要求分说法——有选科要求明说「不选对应科目高考报不了该专业，将来想走该行业少了主通道」；
+  不限选科不编门槛，只点明专业是进入行业的基础、选科决定能报哪些专业。
+  实现：config intent.career_chain（enabled/report_span=高中/trigger_words/dialog_head+dialog_text/report_title+report_text，
+  全可热改；enabled=false 全关）。对话=提示词规则（prompt.py 统一要求#20 + split_sub#9 + admission/learning playbook 各一条）
+  + 代码兜底固定提醒 server._career_chain_note（标准流/拆分流/问诊流在 append_official_links 前追加，答案已含不重复，无关题不追加）。
+  报告=report.career_chain_section（只在高中出）+ server._append_schools 先插院校块再插本块 →
+  顺序：五 阶段执行规划 → 六 选科与专业就业关联提醒 → 七 目标院校与学科优势 → 原后续顺延；报告公共骨架/剧本同步要求自然呼应不复述固定块。
+  验证：qc_career_chain_check.py 15 项、全套离线+Node 桩回归全绿；真实 SSE：临床医学+选科命中追加（943字），写作业拖拉不追加（1666字）。
+
+【2026-12-15 回答尾部位置修正 + 「重要提醒」文案】
+  ① 家长反馈「下一步可以问」标题位置不对：正文自带「## 下一步可以问」收尾，后端随后追加
+     固定提醒与政策原文，导致提醒/政策原文落在标题下面、chips 在底部。前端 app.js nextQChips 改为
+     把非问句内容（提醒、政策原文）移到标题前，标题+chips 放最后：
+     正文 → 重要提醒 → 政策原文 → 下一步可以问（标题+chips）。
+  ② 提醒标题按用户要求改为独立一行「重要提醒」：config intent.career_chain.dialog_head=重要提醒，
+     server._career_chain_note 返回 `**{dialog_head}**
+
+{dialog_text}`；config.example.json/ADR-0086/
+     qc_career_chain_check.py 同步（15 项全过），Node 全部前端桩回归全绿。
+  已同步云端：app.js（备份 code-backups/app.js.20261215-tailfix）、server.py、config.json（备份
+  config-backups/config.json.20261215-1737）并重启 qicheng-app；云端进程内验证命中/无关题正确。
