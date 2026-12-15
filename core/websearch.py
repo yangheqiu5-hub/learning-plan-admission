@@ -26,7 +26,14 @@ LOG = qclog.get("app")
 
 # 默认官方域：命中即标「网络来源（官方）」，提示词里官方优先采信。
 # 规则语义统一为「相等或子域」——gov.cn 覆盖 *.gov.cn，不需要写星号。
-DEFAULT_OFFICIAL = ("gov.cn", "bjeea.cn", "moe.gov.cn", "edu.cn")
+#
+# ⚠ 2026-12-14 起**不含 edu.cn**（与 edu-harness 对齐）：edu.cn 是「中国教育和科研
+# 计算机网」，下面的考试院（shmeea/bjeea 之外的多数省）、院校、研究中心、媒体转载
+# 全在这一域里。按相等或子域判，武汉学院、西南大学研究中心、郑州大学、中国教育在线
+# 全被标成「官方」（2026-12-08 上海题 4 条「官方」全是这几家）。省级考试院走
+# data/province_official.json（问某省时只认该省域），国家层面只认 www.gov.cn /
+# moe.gov.cn / yz.chsi.com.cn（见 NATIONAL_HOSTS）。
+DEFAULT_OFFICIAL = ("gov.cn", "bjeea.cn", "moe.gov.cn")
 
 # 已知非官方平台：内容平台/UGC 只作线索，不当政策依据或数字出处。
 # 不列培训机构——它们可能是合法信息源，只是不该给政策背书，归 unknown。
