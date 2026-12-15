@@ -7,7 +7,7 @@ config.json
 
 # 改动前的一次性备份（config/server 都有）
 *.backup-*
-_old_intent.json
+/_old_intent.json
 
 # ---- 运行时数据 ----
 # data/* 而非 data/：目录本身被排除时 ! 白名单穿不透，git 不会进目录里看

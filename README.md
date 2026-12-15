@@ -3,7 +3,7 @@
 复刻 e生涯 的家长端 AI 咨询骨架，并把它的缺陷补成差异点：**时效校验闸门 + 依据链 + 可带走的报告**。
 已接通真实模型（现役 spark-x2.6，讯飞星辰 MaaS）与本地知识库（kotaemon）。
 
-> 接手先读 **`项目记忆.txt`**：项目定位、已定死的规则、当前进度与待办、踩过的坑，都在那一份里。
+> 接手先读 **`docs/internal/项目记忆.txt`**：项目定位、已定死的规则、当前进度与待办、踩过的坑，都在那一份里。
 > 本文档只讲怎么跑、骨架长什么样、日志怎么读。
 
 **当前进度（2026-11-26）**：五类策略（L1 检核求证五步 ADR-0033、L2 决策对比四形态 ADR-0034、
@@ -34,7 +34,7 @@ ADR-0032）；联网兜底升级为答案级触发（挑证模型判 `answerable
 `/api/report/prepare` 盘点（主题 + 九板块缺口，补问一轮 ≤3 条、总 ≤2 轮由代码硬卡，可跳过）
 → 按主题重检索一轮 → 九板块报告 + 缺板明示，同会话覆盖式重生成；问诊**已收口**时点则跳过盘点。
 高中报告在「阶段执行规划」之后固定多一块「目标院校与学科优势」（名单代码注入，ADR-0079）
-录取数据：`python fetch_admission.py --province beijing|shanghai|jiangsu|zhejiang`（用 `rag/kotaemon/.venv` 跑，需 pymupdf；
+录取数据：`python tools/fetch_admission.py --province beijing|shanghai|jiangsu|zhejiang`（用 `rag/kotaemon/.venv` 跑，需 pymupdf；
 江苏逐分段是 JPG，另需 `rapidocr-onnxruntime`）
 每年 7 月更新投档线+一分一段到 `data/admission/<省>/<年>.json`，`--check` 复核（ADR-0080）
 上海 2026 已接入：投档线表**没有选科列**（整表标「需核对选科」，不过滤）、580 分及以上只公布下限
@@ -45,7 +45,7 @@ ADR-0032）；联网兜底升级为答案级触发（挑证模型判 `answerable
 表内无选科要求（整表需核对）；一段线压线的行位次为空，按分数折位次
 专业意向过滤（`data/major_alias.json`）：问题里出现「想学计算机/学医/当老师…」时，按专业名关键词
 只列该方向；专业组口径的省份（北京/上海/江苏）表头明说无法按专业筛选；筛不到就直说没有，不退回全部专业
-查询层 `layers/admission.py`（位次为主、分数为辅，冲/稳/保），离线校验 `python qc_admission_check.py`（55 断言）
+查询层 `layers/admission.py`（位次为主、分数为辅，冲/稳/保），离线校验 `python tests/offline/qc_admission_check.py`（55 断言）
 直连生成（信息已够）；两版同口径重检索；旧 JSON 报告退役。
 验收：`qc_flow_check.py`（六题）+ `node qc_deep_mode_check.js`（29 断言）+ `qc_type_flow_check.py`（off/auto 双口径 27 断言）。
 **2026-11-11 起检索先行**：`rag_search` 前置，判定模型拿裁剪后的资料一次产出类型 + 追问 + 决策树，
@@ -76,7 +76,7 @@ ADR-0032）；联网兜底升级为答案级触发（挑证模型判 `answerable
 收到什么回答、用了哪些资料、有没有数字编造警告），点开看全链日志；也能按账号看档案与提问史。
 **内网分享（ADR-0028）**：`config.json` 填 `app.share_pin` 即启用轻账号（手机号自助登录、
 每账号独立档案），`app.host=0.0.0.0` 开放内网；**清空 share_pin 就回到单人模式，行为不变**。
-发链接前先跑 `python qc_share_check.py`（静态白名单/账号开关/档案隔离/令牌，34 断言）。
+发链接前先跑 `python tests/e2e/qc_share_check.py`（静态白名单/账号开关/档案隔离/令牌，34 断言）。
 **部署口径（2026-11-26 起）**：直接用本仓部署（config 开 host/share_pin 即对外），不再维护
 独立分享包；静态白名单保证 `/config.json`、`/server.py`、`/data/*`、`/logs` 都不可下载。
 
@@ -211,7 +211,7 @@ B 组纯规则序（漏检 7 比现状还差）。挑证开启后 admission/care
 
 ## 三、问题类型与回答骨架
 
-回答按问题类型换结构，不再一套骨架打天下。骨架依据《五类回答策略与提示词_阿留vs_e生涯》完整版重写（取舍记录见 `docs/adr/0001`，术语见 `GLOSSARY.md`）。
+回答按问题类型换结构，不再一套骨架打天下。骨架依据《五类回答策略与提示词_阿留vs_e生涯》完整版重写（取舍记录见 `docs/adr/0001`，术语见 `docs/GLOSSARY.md`）。
 
 **判定改为模型优先（`docs/adr/0005`）**。旧实现是纯词根 + 一条「句尾是吗就归 L1」，实测把「有什么途径吗」「有好的建议吗」全判成求证——「吗」只表示疑问，不表示求证。现在走四层：
 
@@ -268,7 +268,7 @@ B 组纯规则序（漏检 7 比现状还差）。挑证开启后 admission/care
 
 原来的「学业成绩」（语数英原始分）整段移除——它只写进档案，从未进入判定、骨架或追问；`profile_facts`、`server.py` 启动日志、`report.py` 里的引用一并摘掉。就读年级下拉（`app.js` 的 `GRADES`）必须与 `core/child.py` 的 `GRADE_SEQ` 完全一致：幼儿园三档排在最前，但**年级序号仍以「一年级」为 0**（幼儿园大班 = -1），`12-i` 那套高考 / 小升初 / 中考推算对全学段通用，公式一个字不用改。兴趣方向存成「体育类、科技类」一个字符串（与槽位映射、提示词注入的既有格式一致），选中「暂时没有方向」会清掉其他项。
 
-改档案字段后跑 **`node qc_profile_check.js`**（35 项，零依赖）：用最小 DOM 桩把 `app.js` 真实加载起来，跑真实的 `renderProfile` / `collectProfile`，检查分段、各段字段、下拉选项、多选互斥、「其他」输入框的展开与写回结构。本机沙箱下 `chrome --headless` 起不来（crashpad `OpenProcess` 与 mojo 命名管道都被拒），所以视觉部分仍要人工开页面看一眼。
+改档案字段后跑 **`node tests/frontend/qc_profile_check.js`**（35 项，零依赖）：用最小 DOM 桩把 `app.js` 真实加载起来，跑真实的 `renderProfile` / `collectProfile`，检查分段、各段字段、下拉选项、多选互斥、「其他」输入框的展开与写回结构。本机沙箱下 `chrome --headless` 起不来（crashpad `OpenProcess` 与 mojo 命名管道都被拒），所以视觉部分仍要人工开页面看一眼。
 
 **路由归属**：`国际学校 / 国际部 / 国际班 / 择校`属升学指导专家（国内择校），`国际课程 / A-Level / IB`才归留学咨询师。这两个词表之前混在一起，导致择校题由留学咨询师作答。
 
@@ -412,6 +412,8 @@ G-09 口径推错误帧（开流后不能裸抛半截挂死）；不推等待帧
 
 ### 语料评测与 FAQ 知识库
 
+> 验收脚本已归到 `tests/`（`offline/` 离线断言、`frontend/` Node 桩、`e2e/` 在线评测），下表及后文只写文件名，完整路径与分类见 `tests/README.md`。
+
 6731 位家长测评开放题拆出 7178 条真实提问（整理表在 `doc/整理/`），围绕它有四个脚本与三个产物：
 
 | 项 | 说明 |
@@ -419,7 +421,7 @@ G-09 口径推错误帧（开流后不能裸抛半截挂死）；不推等待帧
 | `qc_eval_corpus.py` | 离线判定评测：全量跑 detect_intent，产出五类分布/漏词 top30（`doc/整理/评测报告_判定分布_v1.md`） |
 | `qc_cluster_corpus.py` | 语义聚类：TF-IDF 去重 + bge 向量连通成簇，需用 rag/kotaemon/.venv 跑（产出 `doc/整理/问题簇_v1.xlsx`） |
 | `qc_llm_sample.py` | 100 条分层抽样走完整生成链路，产出实测报告与全文留档（test_results/100/） |
-| `qc_ab_test.py` | 新旧骨架 A/B 对比（依赖 `_old_intent.json` 快照） |
+| `qc_ab_test.py` | 新旧骨架 A/B 对比（依赖 `tests/fixtures/_old_intent.json` 快照） |
 | `qc_type_flow_check.py` | 题型分流 + 报告链（ADR-0045）：进程内 + 模型替身，27 断言——L5/L2→consult、L1/L3/L4→F-04 direct、词根兜底/判型失败→direct、ask_round>0 锚定、chat 剧本进没进 prompt、ADR-0076 首句句式进 L1/L2/L4 prompt 且 L5 不套、尾章强制二级标题规则进 prompt、报告盘点 ≤3 条/≤2 轮封顶、直答版九板块、主题进 prompt、桥接降级回退会话证据（离线，退出码 1） |
 | `qc_opening_check.py` | 首句句式与尾章格式（ADR-0076）：L1/L2/L4 渲染 opening、L3/L5 不套、`opening_gate=false` 回退、合成答案首句 ≤30 字/禁骑墙开头、`##` 尾章通过、`**` 尾章报「未用二级标题」（离线，退出码 1） |
 | `doc/整理/FAQ_家长高频问题_v1.md` | Top50 问题簇合并成 15 篇标准答案，**AI 起草待复核**，已索引进 kotaemon（30 chunks） |
@@ -622,8 +624,10 @@ logs/20261110/141228-qTEST-A-孩子现在高一，想转国际部插班，有什
 │                     profile.json、accounts/、tokens.json、accounts.json（运行时，gitignore）
 ├─ lab/               复刻实验台（独立 8778）：consult_lab.py + lab.html + 双剧本
 │                     （playbook.md / playbook-xuanke.md）+ 家长台本 + sessions/ 留痕
-├─ docs/              ADR（adr/）+ 案例拆解（cases/）+ 任务清单（tasks/）
-├─ 需求文档/           RAG 溯源接入需求与实现记录
+├─ docs/              ADR（adr/）+ 需求（requirements/）+ 策略（strategy/）+ 案例（cases/）
+│                     + 规范（specs/）+ 任务（tasks/）+ 内部记录（internal/）+ GLOSSARY.md
+├─ tests/             验收脚本：offline/ 离线断言、frontend/ 前端 DOM 桩、e2e/ 在线评测、fixtures/
+├─ tools/             数据与文档工具：fetch_admission.py、build_kb_files.py、md_to_docx.py 等
 └─ doc/               语料与评测资料（企微问答知识库.xlsx、竞品分析）
 
 rag/kotaemon/

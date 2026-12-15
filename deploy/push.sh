@@ -32,7 +32,7 @@ SSH_OPTS=(-o BatchMode=yes -o StrictHostKeyChecking=accept-new -i "$SSH_KEY")
 # assets/ 是品牌 logo 图片（2026-12-09 换标）：静态白名单里有登记，漏发就是裂图。
 release_files() {
   git ls-files \
-    | grep -E '^(server\.py|watchdog\.py|qclog\.py|make_example\.py|share_info\.py|config\.example\.json|requirements\.txt)$|^(core|layers|plugins|tools|data|deploy/systemd|assets)/|^(app\.js|index\.html|admin\.html)$|^deploy/(log_retention|hc_probe)\.py$|^qc_answer_audit\.py$|^qc_tunnel_check\.py$|^qc_ops_check\.py$|^qc_grade_check\.py$|^qc_llm_conf\.py$|^qc_empty_retry\.py$' \
+    | grep -E '^(server\.py|watchdog\.py|qclog\.py|make_example\.py|share_info\.py|config\.example\.json|requirements\.txt)$|^(core|layers|plugins|tools|data|deploy/systemd|assets)/|^(app\.js|index\.html|admin\.html)$|^deploy/(log_retention|hc_probe)\.py$|^tests/offline/(qc_answer_audit|qc_tunnel_check|qc_ops_check|qc_grade_check|qc_llm_conf|qc_empty_retry)\.py$' \
     | grep -vE '^data/(accounts|tokens)'
 }
 
