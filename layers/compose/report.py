@@ -322,8 +322,11 @@ def school_section(cfg, child, messages, limit=3):
         prov = str((child or {}).get("province") or "").strip()
         doc = admission.load(prov) if prov else None
         if doc:
+            last_q = next((str(m.get("content") or "") for m in reversed(messages or [])
+                           if isinstance(m, dict) and m.get("role") == "user"), "")
             pick_md = admission.format_pick(
-                admission.pick(doc, score, _find_subjects(messages)), doc)
+                admission.pick(doc, score, _find_subjects(messages),
+                               major=admission.detect_major(last_q)), doc)
         elif prov:
             pick_md = ("本次只收录了 %s 的录取数据，%s 的投档线还没收，"
                        "列不出按分数（%d 分）的院校参考。"

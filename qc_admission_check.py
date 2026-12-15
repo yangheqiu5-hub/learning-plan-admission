@@ -152,6 +152,41 @@ def main():
     zj_md500 = A.format_pick(A.pick(zj, 500, []), zj)
     check("浙江 500 分保档空缺有说明", "「保」档空缺" in zj_md500 and "494" in zj_md500)
 
+    # 专业意向过滤（2026-12-15）：口语方向 → 专业名关键词；专业组口径明说无法筛
+    labels = {q: (A.detect_major(q) or {}).get("id")
+              for q in ("想学计算机", "想学医", "想当老师", "想学法学", "喜欢人工智能", "随便看看")}
+    check("专业意向识别：计算机/医学/师范/法学/人工智能",
+          [labels["想学计算机"], labels["想学医"], labels["想当老师"],
+           labels["想学法学"], labels["喜欢人工智能"]] == ["computer", "medicine", "education", "law", "ai"],
+          labels)
+    check("没有专业意向时返回 None", labels["随便看看"] is None)
+    zj_major = A.detect_major("孩子考了650分，物化生，想学计算机，能上哪些学校？")
+    zj_res2 = A.pick(zj, 650, ["物理", "化学", "生物"], major=zj_major)
+    check("浙江按计算机过滤命中 > 100", (zj_res2["major_filter"] or {}).get("matched", 0) > 100,
+          zj_res2["major_filter"])
+    keys = ("计算机", "软件", "人工智能", "数据科学", "网络空间", "信息安全", "物联网", "智能科学",
+            "数字媒体技术", "区块链")
+    check("过滤后每行专业都匹配方向",
+          all(any(k in r["major"] for k in keys) for rows in zj_res2["buckets"].values() for r in rows))
+    check("过滤后表头说明已按专业意向筛选", "已按专业意向「计算机/软件类」筛选" in A.format_pick(zj_res2, zj))
+    empty = A.pick(zj, 700, ["物理"], major={"label": "不存在", "match": ["不存在的专业"]})
+    md_empty = A.format_pick(empty, zj)
+    check("过滤为空时明说没有该方向（不退回全部专业）",
+          (empty["major_filter"] or {}).get("matched") == 0
+          and "没有与「不存在」相关的专业" in md_empty and "| 冲 |" not in md_empty)
+    bj_res2 = A.pick(A.load("北京"), 620, ["物理", "化学", "生物"],
+                     major=A.detect_major("想学计算机"))
+    check("专业组省份标 unsupported", (bj_res2["major_filter"] or {}).get("unsupported") is True)
+    check("专业组省份表头明说无法按专业筛选",
+          "无法按专业意向筛选" in A.format_pick(bj_res2, A.load("北京")))
+    from layers.compose.prompt import admission_block
+    md_bj2, rule_bj2 = admission_block(
+        "孩子考了620分，物化生，想学计算机，能上哪些北京的大学？", {"province": "北京", "grade": "高三"})
+    check("专业组省份提示词说明不能假装筛过", "无法按专业筛选" in rule_bj2)
+    md_zj2, rule_zj2 = admission_block(
+        "孩子考了650分，物化生，想学计算机，能上哪些学校？", {"province": "浙江", "grade": "高三"})
+    check("命中专业意向时提示词要求只从表内挑", "表已按「计算机/软件类」过滤" in rule_zj2)
+
     cfg = {"rag": {"enabled": False}}
     kid = {"grade": "高二", "province": "北京"}
     got = school_section(cfg, kid, [{"role": "user", "content": "孩子这次考了620分，能上哪些大学？"}])
@@ -175,6 +210,9 @@ def main():
     got_zj = school_section(cfg, {"grade": "高三", "province": "浙江"},
                             [{"role": "user", "content": "孩子考了620分，选科是物化生，能上哪些浙江的大学？"}])
     check("浙江报告出专业参考", "院校专业参考" in got_zj and "最低投档分" in got_zj, len(got_zj))
+    got_zjm = school_section(cfg, {"grade": "高三", "province": "浙江"},
+                             [{"role": "user", "content": "孩子考了650分，物化生，想学计算机，能上哪些学校？"}])
+    check("浙江报告按专业意向过滤", "已按专业意向" in got_zjm and "计算机/软件类" in got_zjm, len(got_zjm))
     got_sh2 = school_section(cfg, {"grade": "高三", "province": "上海"},
                              [{"role": "user", "content": "孩子考了550分，能上哪些上海的大学？"}])
     check("上海报告不谎称有选科过滤", "不带选科要求" in got_sh2, got_sh2[:60])

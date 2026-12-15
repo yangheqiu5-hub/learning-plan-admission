@@ -179,7 +179,43 @@ def resolve_track(doc, subjects):
     return out, name, explicit
 
 
-def pick(doc, score, subjects=(), per_bucket=6):
+_MAJOR_PATH = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                            "data", "major_alias.json")
+_MAJOR_CACHE = {"stamp": None, "data": {}}
+
+
+def _major_alias():
+    """家长口语 → 专业名关键词（mtime 缓存，改 json 立即生效）。"""
+    try:
+        stamp = os.path.getmtime(_MAJOR_PATH)
+    except OSError:
+        return {}
+    if _MAJOR_CACHE["stamp"] != stamp:
+        try:
+            raw = json.load(open(_MAJOR_PATH, encoding="utf-8-sig"))
+        except (OSError, ValueError):
+            return {}
+        _MAJOR_CACHE.update(stamp=stamp, data=raw.get("intents") or {})
+    return _MAJOR_CACHE["data"]
+
+
+def detect_major(text):
+    """问题里有没有「想学什么」：命中最长触发词的那个方向；没有返回 None。"""
+    t = str(text or "")
+    best = None
+    for key, it in (_major_alias() or {}).items():
+        for trig in it.get("triggers") or []:
+            if trig and trig in t and (best is None or len(trig) > best[0]):
+                best = (len(trig), {"id": key, "label": it.get("label") or key,
+                                    "match": it.get("match") or []})
+    return best[1] if best else None
+
+
+def _major_hit(name, major):
+    return bool(name) and any(k and k in name for k in (major or {}).get("match") or [])
+
+
+def pick(doc, score, subjects=(), per_bucket=6, major=None):
     """按位次把院校专业组分成 冲/稳/保。返回 None 表示分数或数据不可用。
 
     同校多个专业组只保留最贴近你位次的一个（避免一张表全是同一所大学）。
@@ -200,8 +236,17 @@ def pick(doc, score, subjects=(), per_bucket=6):
     if not urank:
         return None
     has_req = bool((doc or {}).get("subjects_included", True))
+    groups = (doc or {}).get("groups") or []
+    major_filter = None
+    if major:
+        if any(g.get("major") for g in groups):
+            groups = [g for g in groups if _major_hit(g.get("major"), major)]
+            major_filter = {"label": major.get("label") or "", "matched": len(groups)}
+        else:
+            # 只有院校专业组口径（北京/上海/江苏），没有专业名可比
+            major_filter = {"label": major.get("label") or "", "unsupported": True}
     buckets = {"冲": [], "稳": [], "保": []}
-    for g in (doc or {}).get("groups") or []:
+    for g in groups:
         ok = requirements_ok(g.get("require"), subjects) if has_req else None
         if ok is False:
             continue
@@ -249,11 +294,12 @@ def pick(doc, score, subjects=(), per_bucket=6):
     below = bool(floor is not None and int(score) < floor)
     # 投档线表本身的最低分（北京 2026 为 429，低于一分一段表覆盖的 380）：
     # 保档空缺时告诉家长「表内没有更低的院校专业组」，而不是静默少一档。
-    table_min = min((g.get("score") or 0) for g in (doc or {}).get("groups") or []) or None
+    table_min = min((g.get("score") or 0 for g in groups), default=0) or None
     return {"user_rank": urank, "score": int(score), "buckets": out,
             "total": {k: len(v) for k, v in buckets.items()},
             "below_floor": below, "floor": floor, "table_min": table_min,
-            "track": track, "track_explicit": track_explicit}
+            "track": track, "track_explicit": track_explicit,
+            "major_filter": major_filter}
 
 
 def find_score(text):
@@ -331,18 +377,32 @@ def format_pick(res, doc):
     if track and not res.get("track_explicit"):
         head.insert(4, "> 问题里没有识别到首选科目，先按**%s类**展示；若孩子首选历史，"
                        "请说明选科后重新提问。" % track)
+    mf = res.get("major_filter") or {}
+    if mf.get("unsupported"):
+        head.insert(4, "> 问题里提到想学「%s」；本省收录的是院校专业组口径（表里没有专业名），"
+                       "无法按专业意向筛选，下表仍是全部专业组，选专业要对照当年招生计划。"
+                       % mf.get("label"))
+    elif mf.get("matched"):
+        head.insert(4, "> 已按专业意向「%s」筛选：下表只列专业名匹配的专业（共 %d 个）。"
+                       % (mf.get("label"), mf["matched"]))
     if res.get("below_floor"):
         head.insert(4, "> 你的分数低于一分一段表覆盖范围（表中最低 %d 分），下表只说明与本科表内"
                        "最低分院校组的差距，不代表录取希望。" % res["floor"])
     lines = list(head)
+    if mf.get("matched") == 0:
+        lines += ["> 本次收录的 %d 个专业里没有与「%s」相关的专业；请不要推荐其他方向，"
+                  "按 %s 当年招生计划另行查找。" % (len((doc or {}).get("groups") or []),
+                                              mf.get("label"), prov), ""]
+        return "\n".join(lines).strip()
+    kw = "专业" if has_major else "院校专业组"
     gaps = {
-        "冲": "「冲」档空缺：表内没有录取位次比你更靠前的院校专业组。",
-        "稳": ("「稳」档空缺：位次与你相当的院校专业组不在表内（多为选科要求不符或该年未投档）。"
+        "冲": "「冲」档空缺：表内没有录取位次比你更靠前的%s。" % kw,
+        "稳": ("「稳」档空缺：位次与你相当的%s不在表内（多为选科要求不符或该年未投档）。" % kw
                if has_req else
-               "「稳」档空缺：位次与你相当的院校专业组不在表内（该年未投档或未收录；"
-               "本省投档线表不含选科要求，这里没有按选科过滤）。"),
-        "保": "「保」档空缺：表内没有比你位次更靠后的院校专业组（投档线表最低 %d 分），"
-              "保底院校请按本省当年招生计划另行选择。" % (res.get("table_min") or res.get("floor") or 0),
+               "「稳」档空缺：位次与你相当的%s不在表内（该年未投档或未收录；"
+               "本省投档线表不含选科要求，这里没有按选科过滤）。" % kw),
+        "保": "「保」档空缺：表内没有比你位次更靠后的%s（投档线表最低 %d 分），"
+              "保底院校请按本省当年招生计划另行选择。" % (kw, res.get("table_min") or res.get("floor") or 0),
     }
     for bucket in ("冲", "稳", "保"):
         rows = res["buckets"].get(bucket) or []

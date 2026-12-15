@@ -320,25 +320,39 @@ def admission_block(question, child):
     if score > top:
         return "", ("\n【录取数据】本题分数 %d 分超出%s总分（%d 分制），请先与家长确认分数；"
                     "不要据此给院校、投档分或位次结论。\n" % (score, doc.get("province") or prov, top))
-    res = admission.pick(doc, score, admission.find_subjects(question))
+    res = admission.pick(doc, score, admission.find_subjects(question),
+                         major=admission.detect_major(question))
     if not res:
         return "", ""
+    doc_has_major = any(g.get("major") for g in (doc.get("groups") or []))
+    kw = "专业" if doc_has_major else "院校专业组"
+    batch = doc.get("batch") or "本科普通批"
     rule = (
-        "\n【录取参考表】下方【录取参考】里的表格来自省级教育考试院官方投档线（%s %s 本科普通批），"
+        "\n【录取参考表】下方【录取参考】里的表格来自省级教育考试院官方投档线（%s %s %s），"
         "表内数字可以原样引用，但**只能引用表里有的院校与数字**：\n"
         "①家长问「能上哪些大学」时，按表里的冲/稳/保三类给院校，并写清是按**位次**比对"
         "（分数会随年份浮动，位次更可比）；\n"
         "②表外的院校、分数、位次一律不得凭印象补；家长点名的院校不在表里，就直说"
         "「这次的表里没有这一所」；\n"
-        "③必须说明表里是院校专业组的**最低投档分**，不等于具体专业的录取线，同分还要比"
+        "③必须说明表里是%s的**最低投档分**，不等于录取承诺，同分还要比"
         "语文/数学/外语；\n"
         "④不要把这称为「录取预测」或承诺，用「按上一年的位次看」「参考」这类说法；\n"
         "⑤标「需核对选科」的行表示还不知道孩子的选科，给建议时提醒家长对照专业组要求；\n"
-        "⑥表里是从全部院校专业组中按档位挑出的参考条目（冲/稳/保各取最贴近的几条），"
-        "**不是北京全部招生计划**，不要说成「抽样」，也不要说「只有这些学校」，"
+        "⑥表里是从全部%s中按档位挑出的参考条目（冲/稳/保各取最贴近的几条），"
+        "**不是全省全部招生计划**，不要说成「抽样」，也不要说「只有这些学校」，"
         "写「以下是按位次筛出的参考」即可。\n"
-        % (doc.get("province") or prov, doc.get("year"))
+        % (doc.get("province") or prov, doc.get("year"), batch, kw, kw)
     )
+    mf = res.get("major_filter") or {}
+    if mf.get("matched") == 0:
+        rule += ("⑦家长问的是「%s」，但这次的表里没有该方向的专业：直接说表里没有，"
+                 "不要推荐其他专业。\n" % mf.get("label"))
+    elif mf.get("matched"):
+        rule += ("⑦表已按「%s」过滤，只列专业名匹配的专业；推荐时只从表内挑，"
+                 "不要说还有别的方向。\n" % mf.get("label"))
+    elif mf.get("unsupported"):
+        rule += ("⑦家长提到「%s」，但本省数据是院校专业组口径、没有专业名，无法按专业筛选；"
+                 "说明这一点，不要假装已按专业挑选。\n" % mf.get("label"))
     return admission.format_pick(res, doc), rule
 
 
