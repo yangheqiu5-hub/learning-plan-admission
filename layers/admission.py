@@ -44,8 +44,13 @@ def _norm_prov(prov):
             break
     return t
 
-# 冲稳保按位次比 r = 专业组位次 / 我的位次：r<1 表示专业组录取位次更靠前（更难）
-_BUCKETS = (("冲", 0.75, 0.98), ("稳", 0.98, 1.12), ("保", 1.12, 1.35))
+# 冲稳保按位次比 r = 专业组位次 / 我的位次：r<1 表示专业组录取位次更靠前（更难）。
+# 2026-12-15 用 2025→2026 北京数据回测校准（qc_admission_backtest.py）：按展示口径
+# （同校去重 + 每档取最贴近 6 条）实测录取命中率 冲 66% / 稳 76% / 保 94%，与标签
+# 语义相符，阈值不再动。「保」不设上界：高分家长在 [1.12, 1.35) 里常常一条都没有
+# （680 分实测保档全空），而他们真正能保底的院校专业组就在更靠后的位置——按贴近度
+# 排序后取前 6 个即可，硬截断反而让保档消失。
+_BUCKETS = (("冲", 0.75, 0.98), ("稳", 0.98, 1.12), ("保", 1.12, None))
 
 
 def _years(province):
@@ -157,7 +162,8 @@ def pick(doc, score, subjects=(), per_bucket=6):
         if not gr:
             continue
         r = gr / float(urank)
-        bucket = next((b for b, lo, hi in _BUCKETS if lo <= r < hi), None)
+        bucket = next((b for b, lo, hi in _BUCKETS
+                       if lo <= r < (hi if hi is not None else float("inf"))), None)
         if not bucket:
             continue
         buckets[bucket].append({
@@ -178,9 +184,12 @@ def pick(doc, score, subjects=(), per_bucket=6):
     rows_sr = doc.get("score_rank") or []
     floor = rows_sr[-1]["score"] if rows_sr and not rows_sr[-1].get("gt") else None
     below = bool(floor is not None and int(score) < floor)
+    # 投档线表本身的最低分（北京 2026 为 429，低于一分一段表覆盖的 380）：
+    # 保档空缺时告诉家长「表内没有更低的院校专业组」，而不是静默少一档。
+    table_min = min((g.get("score") or 0) for g in (doc or {}).get("groups") or []) or None
     return {"user_rank": urank, "score": int(score), "buckets": out,
             "total": {k: len(v) for k, v in buckets.items()},
-            "below_floor": below, "floor": floor}
+            "below_floor": below, "floor": floor, "table_min": table_min}
 
 
 def find_score(text):
@@ -234,16 +243,24 @@ def format_pick(res, doc):
     head = ["### 按本次分数的院校专业组参考（%s %s 本科普通批）" % (prov, y), "",
             "你的分数 %d 分，对应全市约第 %d 名（一分一段累计位次）。下表按**位次**比对，"
             "分数与位次换算取自同一年的一分一段；「冲」= 录取位次比你靠前，"
-            "「稳」= 与你相当，「保」= 比你靠后。" % (res["score"], rank), "",
+            "「稳」= 与你相当，「保」= 比你靠后（不设距离上限，每档按贴近度列前 6 个）。"
+            % (res["score"], rank), "",
             "> 投档线是院校专业组的最低投档总分，不等于某个专业的录取线；同分再比语文/数学/外语。"
             "标注「需核对选科」的行表示尚未确认孩子的选科，请对照专业组要求。", ""]
     if res.get("below_floor"):
         head.insert(4, "> 你的分数低于一分一段表覆盖范围（表中最低 %d 分），下表只说明与本科表内"
                        "最低分院校组的差距，不代表录取希望。" % res["floor"])
     lines = list(head)
+    gaps = {
+        "冲": "「冲」档空缺：表内没有录取位次比你更靠前的院校专业组。",
+        "稳": "「稳」档空缺：位次与你相当的院校专业组不在表内（多为选科要求不符或该年未投档）。",
+        "保": "「保」档空缺：表内没有比你位次更靠后的院校专业组（投档线表最低 %d 分），"
+              "保底院校请按本省当年招生计划另行选择。" % (res.get("table_min") or res.get("floor") or 0),
+    }
     for bucket in ("冲", "稳", "保"):
         rows = res["buckets"].get(bucket) or []
         if not rows:
+            lines += ["> " + gaps[bucket], ""]
             continue
         lines += ["| %s | 院校 | 专业组 | 选科要求 | %s 最低投档分 | 对应位次 |" % (bucket, y),
                   "|---|---|---|---|---|---|"]
