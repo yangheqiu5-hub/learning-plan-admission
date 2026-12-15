@@ -25,7 +25,7 @@ HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 ADMISSION_ROOT = os.path.join(HERE, "data", "admission")
 
 # 已收录的省份（中文名 → 数据目录名）；报告里按档案省份落地
-PROVINCE_DIR = {"北京": "beijing", "上海": "shanghai"}
+PROVINCE_DIR = {"北京": "beijing", "上海": "shanghai", "江苏": "jiangsu"}
 
 _CN_SUBJECT = {"物理": "物理", "化学": "化学", "生物": "生物", "历史": "历史",
                "政治": "思想政治", "思想政治": "思想政治", "地理": "地理"}
@@ -134,19 +134,49 @@ def requirements_ok(require, subjects):
     base = re.sub(r"[（(].*?[）)]", "", req)
     if not base or base == "不限":
         return True
-    need = [x for x in re.split(r"[＋+]", base) if x]
-    if not need:
+    # 江苏写「化学和生物」（都要）、个别省写「A或B」（任一）；北京写「物理＋化学」
+    if "或" in base:
+        need_any = [x for x in re.split(r"[或]", base) if x]
+        need_all = []
+    else:
+        need_any = []
+        need_all = [x for x in re.split(r"[＋+和]", base) if x]
+    if not need_all and not need_any:
         return True
     have = {_CN_SUBJECT.get(str(s).strip(), _CN_SUBJECT.get(str(s).strip()[:1], ""))
             for s in (subjects or [])}
     have = {h for h in have if h}
     if not have:
         return None
-    return all(n in have for n in need)
+    if need_any:
+        return any(n in have for n in need_any)
+    return all(n in have for n in need_all)
 
 
 def is_sino(req):
-    return "中外合办" in str(req or "")
+    t = str(req or "")
+    return "中外合办" in t or "中外合作" in t or "联合培养" in t
+
+
+def resolve_track(doc, subjects):
+    """多科类省份（江苏）：按首选科目选表；识别不到首选时用默认科类并明示。
+
+    返回 (科目类文档, 科类名, 首选是否明确)。单表省份原样返回。
+    """
+    tracks = (doc or {}).get("tracks")
+    if not tracks:
+        return doc, "", True
+    subj = [str(x) for x in (subjects or [])]
+    name = "物理" if "物理" in subj else ("历史" if "历史" in subj else "")
+    explicit = bool(name)
+    name = name or ((doc or {}).get("default_track") or "物理")
+    tr = tracks.get(name)
+    if not tr:
+        return None, "", explicit
+    out = dict(tr)
+    out.update({"province": (doc or {}).get("province"), "year": (doc or {}).get("year"),
+                "score_max": (doc or {}).get("score_max", 750)})
+    return out, name, explicit
 
 
 def pick(doc, score, subjects=(), per_bucket=6):
@@ -160,6 +190,9 @@ def pick(doc, score, subjects=(), per_bucket=6):
     - 580 分以上只公布「N分及以上」（g["gte"]）→ 真实线未知，只按「冲」保守列出，
       且位次比按 N 分算；比我位次还靠后的（够不着 N 分线）直接不列。
     """
+    doc, track, track_explicit = resolve_track(doc, subjects)
+    if doc is None:
+        return None
     top = int((doc or {}).get("score_max") or 750)
     if int(score) > top:  # 外省分数误填（上海 660 制 vs 北京 750 制）
         return None
@@ -183,8 +216,9 @@ def pick(doc, score, subjects=(), per_bucket=6):
             buckets["冲"].append({
                 "school": g.get("school"), "group": g.get("group"),
                 "require": g.get("require"), "score": g.get("score"), "rank": gr,
-                "ratio": round(gr / float(urank), 3), "sino": is_sino(g.get("require")),
-                "need_check": ok is None, "gte": True,
+                "ratio": round(gr / float(urank), 3),
+                "sino": is_sino(g.get("require") or g.get("note")),
+                "note": g.get("note") or "", "need_check": ok is None, "gte": True,
             })
             continue
         r = gr / float(urank)
@@ -195,7 +229,8 @@ def pick(doc, score, subjects=(), per_bucket=6):
         buckets[bucket].append({
             "school": g.get("school"), "group": g.get("group"), "require": g.get("require"),
             "score": g.get("score"), "rank": gr, "ratio": round(r, 3),
-            "sino": is_sino(g.get("require")), "need_check": ok is None,
+            "sino": is_sino(g.get("require") or g.get("note")),
+            "note": g.get("note") or "", "need_check": ok is None,
         })
     out = {}
     for name, rows in buckets.items():
@@ -215,7 +250,8 @@ def pick(doc, score, subjects=(), per_bucket=6):
     table_min = min((g.get("score") or 0) for g in (doc or {}).get("groups") or []) or None
     return {"user_rank": urank, "score": int(score), "buckets": out,
             "total": {k: len(v) for k, v in buckets.items()},
-            "below_floor": below, "floor": floor, "table_min": table_min}
+            "below_floor": below, "floor": floor, "table_min": table_min,
+            "track": track, "track_explicit": track_explicit}
 
 
 def find_score(text):
@@ -270,11 +306,14 @@ def format_pick(res, doc):
     scope_txt = "" if rank_scope == "全部考生" else "（%s中的位次）" % rank_scope
     has_req = bool((doc or {}).get("subjects_included", True))
     has_gte = any(r.get("gte") for rows in (res.get("buckets") or {}).values() for r in rows)
-    head = ["### 按本次分数的院校专业组参考（%s %s 本科普通批）" % (prov, y), "",
-            "你的分数 %d 分，对应全市约第 %d 名%s。下表按**位次**比对，"
+    track = res.get("track") or ""
+    track_txt = ("·%s类" % track) if track else ""
+    unit = "全市" if prov in ("北京", "上海") else "全省"
+    head = ["### 按本次分数的院校专业组参考（%s %s 本科普通批%s）" % (prov, y, track_txt), "",
+            "你的分数 %d 分，对应%s约第 %d 名%s。下表按**位次**比对，"
             "分数与位次换算取自同一年的一分一段；「冲」= 录取位次比你靠前，"
             "「稳」= 与你相当，「保」= 比你靠后（不设距离上限，每档按贴近度列前 6 个）。"
-            % (res["score"], rank, scope_txt), "",
+            % (res["score"], unit, rank, scope_txt), "",
             "> 投档线是院校专业组的最低投档总分，不等于某个专业的录取线；同分再比语文/数学/外语。"
             + ("" if has_req else
                "本省投档线表**不带选科要求**，下表没有按选科过滤，每一行都要对照当年招生专业目录核对。")
@@ -282,6 +321,9 @@ def format_pick(res, doc):
     if has_gte:
         head.insert(4, "> 标注「N分及以上」的院校专业组只公布了分数下限（高分考生逐人告知），"
                        "真实投档线未公布；这些组按 N 分估算位次，只列在「冲」档，仅供参考。")
+    if track and not res.get("track_explicit"):
+        head.insert(4, "> 问题里没有识别到首选科目，先按**%s类**展示；若孩子首选历史，"
+                       "请说明选科后重新提问。" % track)
     if res.get("below_floor"):
         head.insert(4, "> 你的分数低于一分一段表覆盖范围（表中最低 %d 分），下表只说明与本科表内"
                        "最低分院校组的差距，不代表录取希望。" % res["floor"])
@@ -304,7 +346,9 @@ def format_pick(res, doc):
                   "|---|---|---|---|---|---|"]
         for r in rows:
             flags = []
-            if r["sino"]:
+            if r.get("note"):
+                flags.append(r["note"])
+            elif r["sino"]:
                 flags.append("中外合办")
             if r["need_check"] and has_req:
                 flags.append("需核对选科")

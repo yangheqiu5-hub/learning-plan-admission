@@ -102,6 +102,36 @@ def main():
     sh_md620 = A.format_pick(sh_620, sh)
     check("580+ 行显示「分及以上」且位次未公布", "580分及以上" in sh_md620 and "| — |" in sh_md620)
 
+    # 江苏（2026-12-15 接入）：3+1+2 双科类，首选科目选表；逐分段来自图片 OCR
+    js = A.load("江苏")
+    check("江苏数据可加载（双科类）", bool(js) and set(js.get("tracks") or {}) == {"物理", "历史"})
+    check("江苏物理类专业组 > 1000", len(js["tracks"]["物理"]["groups"]) > 1000,
+          len(js["tracks"]["物理"]["groups"]))
+    check("江苏历史类专业组 > 1000", len(js["tracks"]["历史"]["groups"]) > 1000,
+          len(js["tracks"]["历史"]["groups"]))
+    check("江苏位次锚点：历史 484 → 54036", A.rank_for_score(js["tracks"]["历史"], 484) == 54036)
+    check("江苏位次锚点：物理 456 → 217438", A.rank_for_score(js["tracks"]["物理"], 456) == 217438)
+    js_p = A.pick(js, 580, ["物理", "化学", "生物"])
+    check("江苏物化生 → 物理类", js_p["track"] == "物理" and js_p["track_explicit"])
+    js_h = A.pick(js, 550, ["历史", "思想政治", "地理"])
+    check("江苏政史地 → 历史类", js_h["track"] == "历史" and js_h["track_explicit"])
+    check("历史类不混入化学要求组",
+          not any("化学" in (r["require"] or "") for rows in js_h["buckets"].values() for r in rows))
+    js_d = A.pick(js, 600, [])
+    check("没识别首选 → 默认物理类且标记未明确",
+          js_d["track"] == "物理" and js_d["track_explicit"] is False)
+    md_js = A.format_pick(js_h, js)
+    check("江苏表头写科类与全省位次", "·历史类" in md_js and "全省" in md_js)
+    check("江苏默认科类有提示",
+          "没有识别到首选科目" in A.format_pick(js_d, js))
+    check("选科「A和B」都要满足", A.requirements_ok("化学和生物", ["物理", "化学"]) is False
+          and A.requirements_ok("化学和生物", ["物理", "化学", "生物"]) is True)
+    check("选科「A或B」任一满足", A.requirements_ok("化学或生物", ["物理", "生物"]) is True)
+    check("中外合作办学识别为中外科目的备注",
+          A.is_sino("中外合作办学") and not A.is_sino("南京校区"))
+    md_js_p = A.format_pick(js_p, js)
+    check("江苏表格带中外合作办学备注", "中外合作办学" in md_js_p, md_js_p[:0])
+
     cfg = {"rag": {"enabled": False}}
     kid = {"grade": "高二", "province": "北京"}
     got = school_section(cfg, kid, [{"role": "user", "content": "孩子这次考了620分，能上哪些大学？"}])
@@ -116,6 +146,12 @@ def main():
     got_sh = school_section(cfg, {"grade": "高三", "province": "上海"},
                             [{"role": "user", "content": "孩子考了550分，选科是物化生，能上哪些上海的大学？"}])
     check("上海报告出冲稳保板块", "最低投档分" in got_sh and "550" in got_sh, len(got_sh))
+    got_js = school_section(cfg, {"grade": "高三", "province": "江苏"},
+                            [{"role": "user", "content": "孩子考了580分，选科是物化生，能上哪些大学？"}])
+    check("江苏报告出物理类冲稳保", "·物理类" in got_js and "最低投档分" in got_js, len(got_js))
+    got_js2 = school_section(cfg, {"grade": "高三", "province": "江苏"},
+                             [{"role": "user", "content": "孩子考了550分，选科是政史地，能上哪些大学？"}])
+    check("江苏报告政史地走历史类", "·历史类" in got_js2, len(got_js2))
     got_sh2 = school_section(cfg, {"grade": "高三", "province": "上海"},
                              [{"role": "user", "content": "孩子考了550分，能上哪些上海的大学？"}])
     check("上海报告不谎称有选科过滤", "不带选科要求" in got_sh2, got_sh2[:60])

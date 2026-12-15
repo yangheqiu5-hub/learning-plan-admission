@@ -56,8 +56,24 @@ PAGES = {
             "fenduan": "https://www.shmeea.edu.cn/download/20260623/2/0.pdf",
         },
     },
+    # 江苏：物理/历史两套投档线与逐分段表（3+1+2，首选科目决定用哪张表）。
+    # 逐分段只有 JPG（官方页面就是 jpg），用 OCR 还原；需要 rapidocr-onnxruntime。
+    "jiangsu": {
+        2026: {
+            "tracks": {
+                "物理": {
+                    "toudang": "https://www.jseea.cn/webfile/upload/2026/07-18/08-56-020181325224619.pdf",
+                    "fenduan": "https://www.jseea.cn/webfile/upload/2026/06-24/18-24-3208191910823240.jpg",
+                },
+                "历史": {
+                    "toudang": "https://www.jseea.cn/webfile/upload/2026/07-18/08-52-580440-91101239.pdf",
+                    "fenduan": "https://www.jseea.cn/webfile/upload/2026/06-24/18-24-3205871556923388.jpg",
+                },
+            },
+        },
+    },
 }
-PROVINCE_NAME = {"beijing": "北京", "shanghai": "上海"}
+PROVINCE_NAME = {"beijing": "北京", "shanghai": "上海", "jiangsu": "江苏"}
 # 各省总分（校验分数上界、表头口径用）
 SCORE_MAX = {"beijing": 750, "shanghai": 660}
 
@@ -261,6 +277,64 @@ def parse_toudang_sh(pdf_path, gte_line=580):
     return rows, bad, []
 
 
+# ── 解析：江苏投档线（一行一组，分数与同分项分行；括号尾巴会折行）──────────
+_JS_ROW = re.compile(r"^(\d{4})\s+(.+?)(\d{2})专业组(\(.*)$")
+
+
+def _paren_balance(t):
+    return t.count("(") - t.count(")")
+
+
+def parse_toudang_js(pdf_path):
+    """江苏投档线 PDF → 组行。选科要求是「再选科目」（不含首选，首选由科类表决定）。"""
+    import fitz
+
+    doc = fitz.open(pdf_path)
+    lines = [ln.strip() for ln in "\n".join(pg.get_text("text") for pg in doc).splitlines()
+             if ln.strip()]
+    n = len(lines)
+    rows, bad, i = [], [], 0
+    while i < n:
+        m = _JS_ROW.match(lines[i])
+        if not m:
+            i += 1
+            continue
+        code, name, group, tail = m.groups()
+        # 长尾巴（「…联合培养项」+「目)」）折行：补齐括号
+        while _paren_balance(tail) > 0 and i + 1 < n and not _JS_ROW.match(lines[i + 1]) \
+                and not re.fullmatch(r"\d{1,3}", lines[i + 1]):
+            i += 1
+            tail += lines[i]
+        parts = re.findall(r"\(([^()]*)\)", tail)
+        if not parts:
+            bad.append((code, name, "no-require"))
+            i += 1
+            continue
+        req, note = parts[0].strip(), " ".join(p.strip() for p in parts[1:])
+        j = i + 1
+        nums = []
+        while j < n and len(nums) < 7 and re.fullmatch(r"\d{1,3}", lines[j]) \
+                and not _JS_ROW.match(lines[j]):
+            nums.append(int(lines[j]))
+            j += 1
+        if not nums:
+            bad.append((code, name, "no-score"))
+            i = max(j, i + 1)
+            continue
+        row = {"seq": len(rows) + 1, "school_code": code, "school": name.replace(" ", ""),
+               "group": group, "require": req, "score": nums[0]}
+        if note:
+            row["note"] = note
+        if len(nums) >= 7:
+            row.update(cn_math=nums[1], cn_max=nums[2], en=nums[3],
+                       first_subj=nums[4], elective_max=nums[5], volunteer=nums[6])
+        elif len(nums) > 1:
+            bad.append((code, name, "part-nums"))
+        rows.append(row)
+        i = j
+    return rows, bad, []
+
+
 # ── 解析：一分一段 ────────────────────────────────────────────────────────
 def parse_fenduan(pdf_path):
     """分数分布 PDF → [{score, gt, count, cum}]；首行「NNN分以上」记 gt=True。"""
@@ -283,6 +357,80 @@ def parse_fenduan(pdf_path):
                 i += 3
                 continue
         i += 1
+    return out
+
+
+# 江苏逐分段只有图片：按 9 个固定列（3 组 × 分数/同分/累计）OCR 后重建。
+# 分数列可能被阴影/反色读错（实测 1 行），所以分数按「689 起逐分递减」重建，
+# 累计人数做递增校验，同分人数用相邻累计差重算（OCR 读错的 8 行也随之修正）。
+_JS_COLS = ((149, 290, 424), (668, 802, 935), (1176, 1311, 1443))
+
+
+def parse_fenduan_js(img_path):
+    try:
+        from rapidocr_onnxruntime import RapidOCR
+    except ImportError:
+        raise SystemExit("江苏逐分段表是图片，需要 OCR：pip install rapidocr-onnxruntime"
+                         "（装在 rag/kotaemon/.venv 里跑）")
+    res, _ = RapidOCR()(img_path)
+    pts = []
+    for box, text, _score in (res or []):
+        t = (text or "").strip().replace(" ", "")
+        m = re.fullmatch(r"(\d{3})(?:及以上|分及以上)?", t)
+        if not m:
+            if not re.fullmatch(r"\d{1,6}", t):
+                continue
+            val, gte = int(t), False
+        else:
+            val, gte = int(m.group(1)), t.endswith("及以上")
+        x = sum(p[0] for p in box) / 4
+        y = sum(p[1] for p in box) / 4
+        best = (99, None, None)
+        for gi, cols in enumerate(_JS_COLS):
+            for ri, c in enumerate(cols):
+                d = abs(x - c)
+                if d < best[0]:
+                    best = (d, gi, ri)
+        if best[0] < 60:
+            pts.append((best[1], best[2], y, val, gte))
+
+    triples, gt_scores = [], []
+    for gi in range(3):
+        group = sorted((p for p in pts if p[0] == gi), key=lambda p: p[2])
+        lines = []
+        for p in group:
+            if lines and abs(p[2] - lines[-1][0][2]) <= 20:
+                lines[-1].append(p)
+            else:
+                lines.append([p])
+        for ln in lines:
+            if len(ln) != 3:
+                continue
+            roles = {ri: (v, gte) for _, ri, _, v, gte in ln}
+            if set(roles) != {0, 1, 2}:
+                continue
+            triples.append((roles[0][0], roles[1][0], roles[2][0]))
+            if roles[0][1]:
+                gt_scores.append(roles[0][0])
+    if not triples:
+        return []
+    uniq = {}
+    for s, cnt, cum in triples:
+        uniq.setdefault(cum, (s, cnt, cum))
+    seq = [uniq[c] for c in sorted(uniq)]
+    start = gt_scores[0] if gt_scores else seq[0][0]
+    # 从「N分及以上」行开始，按累计人数递增重建
+    idx0 = next((k for k, (s, cnt, cum) in enumerate(seq) if cum == cnt and s == start), 0)
+    seq = seq[idx0:]
+    out, prev = [], None
+    for s, cnt, cum in seq:
+        if prev is not None and cum <= prev:
+            continue
+        n = cum - prev if prev is not None else cnt
+        if n <= 0 or n > 5000:
+            continue
+        out.append({"score": start - len(out), "gt": not out, "count": n, "cum": cum})
+        prev = cum
     return out
 
 
@@ -332,8 +480,73 @@ PARSE = {"beijing": (parse_toudang, parse_fenduan),
          "shanghai": (parse_toudang_sh, parse_fenduan)}
 
 
+def _write_doc(path, doc):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    json.dump(doc, open(path, "w", encoding="utf-8"), ensure_ascii=False, indent=1)
+
+
+def _fetch_tracks(province, year, conf, force):
+    """多科类省份（江苏）：每个科类一套投档线 + 逐分段，存进 doc["tracks"]。"""
+    tracks, problems, sources = {}, [], {}
+    for name, tc in conf["tracks"].items():
+        url_t, url_f = tc["toudang"], tc["fenduan"]
+        path_t, data_t = _download(url_t, "%s_%d_%s_toudang.pdf" % (province, year, name), force)
+        path_f, data_f = _download(url_f, "%s_%d_%s_fenduan.jpg" % (province, year, name), force)
+        groups, bad, missing = parse_toudang_js(path_t)
+        rank = parse_fenduan_js(path_f)
+        pr = _validate(groups, rank, province)
+        problems.extend("%s：%s" % (name, p) for p in pr)
+        tracks[name] = {
+            "preferred": name,
+            "subjects_included": True,
+            "rank_scope": "符合第一阶段志愿填报条件的%s等科目类考生" % name,
+            "groups": groups,
+            "score_rank": rank,
+            "stats": {"groups": len(groups), "schools": len({r["school_code"] for r in groups}),
+                      "score_rows": len(rank), "score_min": min(r["score"] for r in groups),
+                      "score_max": max(r["score"] for r in groups),
+                      "rank_floor": rank[-1]["score"] if rank else None,
+                      "rank_total": rank[-1]["cum"] if rank else None,
+                      "bad_lines": len(bad), "missing_seq": missing[:20]},
+        }
+        sources[name] = {
+            "toudang": {"page": "", "pdf": url_t, "md5": hashlib.md5(data_t).hexdigest(),
+                        "bytes": len(data_t)},
+            "fenduan": {"page": "", "pdf": url_f, "md5": hashlib.md5(data_f).hexdigest(),
+                        "bytes": len(data_f)},
+        }
+        print("  %s：专业组 %d | 院校 %d | 逐分段 %d 行（%d→%d，累计 %d）| 坏行 %d"
+              % (name, len(groups), tracks[name]["stats"]["schools"], len(rank),
+                 tracks[name]["stats"]["rank_floor"], tracks[name]["stats"]["score_max"],
+                 tracks[name]["stats"]["rank_total"] or 0, len(bad)))
+    out_path = os.path.join(OUT_ROOT, province, "%d.json" % year)
+    doc = {
+        "_doc": "省级考试院官方「本科普通批投档线 + 考生分数分布（逐分段统计表）」解析结果。"
+                "投档线=院校专业组最低投档总分（同分再比语数/外语/首选/再选），不是录取承诺；"
+                "逐分段 cum 为该科类该分数的累计位次上限。江苏按首选科目分物理/历史两套表，"
+                "查询时按考生首选科目选表，没识别到首选时默认 physical 并明示。"
+                "跨年只能看趋势，不能直接套用。",
+        "province": PROVINCE_NAME.get(province, province),
+        "year": year,
+        "batch": "本科普通批",
+        "score_max": SCORE_MAX.get(province, 750),
+        "default_track": "物理",
+        "tracks": tracks,
+        "fetched": time.strftime("%Y-%m-%dT%H:%M:%S"),
+        "sources": sources,
+        "parser": {"name": "fetch_admission.py", "version": 3},
+    }
+    _write_doc(out_path, doc)
+    print("%s %d 完成（%s）" % (PROVINCE_NAME.get(province, province), year, "、".join(tracks)))
+    if problems:
+        print("  ⚠️ 校验问题:", "；".join(problems))
+    return problems
+
+
 def fetch_year(province, year, force=False):
     conf = PAGES[province][year]
+    if "tracks" in conf:
+        return _fetch_tracks(province, year, conf, force)
     url_t = _source_pdf(conf, "toudang", ("本科普通批", "投档线"), (), "投档线")
     if province == "beijing":
         url_f = _source_pdf(conf, "fenduan", ("考生分数分布",), ("单考",), "分数分布")
@@ -347,7 +560,6 @@ def fetch_year(province, year, force=False):
     rank = parse_f(path_f)
     problems = _validate(groups, rank, province)
 
-    os.makedirs(os.path.join(OUT_ROOT, province), exist_ok=True)
     out_path = os.path.join(OUT_ROOT, province, "%d.json" % year)
     rank_scope = "本科录取控制分数线上考生" if province == "shanghai" else "全部考生"
     doc = {
@@ -359,7 +571,6 @@ def fetch_year(province, year, force=False):
         "year": year,
         "batch": "本科普通批",
         "score_max": SCORE_MAX.get(province, 750),
-        # 上海投档线表不带选科要求列：pick 不过滤、逐行标「需核对选科」
         "subjects_included": province != "shanghai",
         "rank_scope": rank_scope,
         "fetched": time.strftime("%Y-%m-%dT%H:%M:%S"),
@@ -379,7 +590,7 @@ def fetch_year(province, year, force=False):
         "groups": groups,
         "score_rank": rank,
     }
-    json.dump(doc, open(out_path, "w", encoding="utf-8"), ensure_ascii=False, indent=1)
+    _write_doc(out_path, doc)
     print("%s %d 完成 | 专业组 %d | 院校 %d | 一分一段 %d 行 | 坏行 %d | 缺序号 %d"
           % (PROVINCE_NAME.get(province, province), year, len(groups),
              doc["stats"]["schools"], len(rank), len(bad), len(missing)))
@@ -397,8 +608,17 @@ def check_all():
                 continue
             path = os.path.join(dirpath, fn)
             doc = json.load(open(path, encoding="utf-8"))
-            pr = _validate(doc.get("groups") or [], doc.get("score_rank") or [],
-                          "shanghai" if doc.get("province") == "上海" else "beijing")
+            prov = doc.get("province")
+            slug = {"北京": "beijing", "上海": "shanghai", "江苏": "jiangsu"}.get(prov, "beijing")
+            if doc.get("tracks"):
+                for name, tr in doc["tracks"].items():
+                    pr = _validate(tr.get("groups") or [], tr.get("score_rank") or [], slug)
+                    print("%s [%s] | 专业组 %d | 逐分段 %d | %s" % (
+                        os.path.relpath(path, HERE), name, len(tr.get("groups") or []),
+                        len(tr.get("score_rank") or []), "✅" if not pr else "❌ " + "；".join(pr)))
+                    problems.extend(pr)
+                continue
+            pr = _validate(doc.get("groups") or [], doc.get("score_rank") or [], slug)
             print("%s | 专业组 %d | 一分一段 %d | %s" % (
                 os.path.relpath(path, HERE), len(doc.get("groups") or []),
                 len(doc.get("score_rank") or []), "✅" if not pr else "❌ " + "；".join(pr)))
