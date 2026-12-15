@@ -500,14 +500,14 @@ def main():
     check("零引用 → 声明改为通识分析", "通识分析" in _z and "检索资料生成" not in _z, _z)
     _y = refcheck.number_correction(
         "x", {"untraceable": ["30"], "refs": 5}, _ev_decl)
-    check("有引用 → 沿用检索声明", "检索资料生成" in _y, _y)
+    check("有引用 → 声明参考本地资料", "参考本地资料与公开信息生成" in _y, _y)
     # 问诊流入口：number_check 的返回值没有 refs，靠 answer 现数
     _w = refcheck.number_correction(
         "x", {"untraceable": ["30"], "answer": "物理刷题不提分，先归因错题。"}, _ev_decl)
     check("问诊流无 refs 字段时按正文数（零引用→通识）", "通识分析" in _w, _w)
     _v = refcheck.number_correction(
         "x", {"untraceable": ["30"], "answer": "覆盖率 95% [1]。"}, _ev_decl)
-    check("问诊流正文有引用 → 沿用检索声明", "检索资料生成" in _v, _v)
+    check("问诊流正文有引用 → 声明参考本地资料", "参考本地资料与公开信息生成" in _v, _v)
     _u = refcheck.number_correction("x", {"untraceable": []}, _ev_decl)
     check("无查无出处数字 → 不加任何声明", _u == "", _u)
 
