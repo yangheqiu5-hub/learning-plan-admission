@@ -2353,3 +2353,12 @@ doc/企微问答知识库.xlsx  394 条阿留/e生涯实测问答（字数基准
   顺带修复：仓库重构把 fetch_admission.py 移进 tools/ 后 HERE 仍指 tools/，会写 tools/data/；
   已改为上跳一层取仓库根（tools/build_kb_files.py 等本来就上跳，未受影响）。
   待办：山东 2025 未落地；征求志愿/第2次志愿表未收；分段表按科类的位次暂未用。
+
+【2026-12-16 录取数据告一段落 + 官方入学政策入库登记】
+  录取数据暂停（已完成：北京 2025/2026、上海 2026、江苏 2026、浙江 2026、山东 2026；
+  暂停状态与恢复步骤见 .scratch/admission-pause-20261216/STATUS.md，gitignored）。
+  待办：广东（院校专业组）、山东 2025、上海 2025、江苏征求、浙江第二段/征求、
+  专业意向多方向、云端发布带 data/admission 与 major_alias.json。
+  入库登记：用户整理「最新官方入学政策」后入库；登记单 .scratch/admission-pause-20261216/ingest-queue.md。
+  入库顺序：停桥接 → rag/.venv python upload_kotaemon.py → _manifest.missing 为空 → 重启桥接
+  → /health docs 增加且 vector_ok/fts_ok → 抽 3 题走 prepare+stream 核对。
