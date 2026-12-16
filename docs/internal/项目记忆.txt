@@ -2362,3 +2362,19 @@ doc/企微问答知识库.xlsx  394 条阿留/e生涯实测问答（字数基准
   入库登记：用户整理「最新官方入学政策」后入库；登记单 .scratch/admission-pause-20261216/ingest-queue.md。
   入库顺序：停桥接 → rag/.venv python upload_kotaemon.py → _manifest.missing 为空 → 重启桥接
   → /health docs 增加且 vector_ok/fts_ok → 抽 3 题走 prepare+stream 核对。
+
+【2026-12-16 北京幼小初升学政策入库（628 篇）】
+  语料：doc/ruku/升学政策/北京/ 共 628 篇（政策原文/官方问答/解读/学区划片/计划表），
+  工作件（_清单/_快照/索引/台账/历史版本）与 352 篇重点学校信息移到
+  doc/升学政策-工作台/北京/（_moved.csv 可逆）；980→628 篇。
+  入库：rag/kotaemon/.venv python upload_kotaemon.py --under 升学政策
+  → 628/628 成功 0 失败；_manifest.json 升学政策 628 doc_ids、missing 0。
+  **必须重建文件清单**：python tools/build_kb_files.py（415→1043 rows，含 628 新篇），
+  否则 prepare 的文件短名单仍从旧 415 行里挑，只会返回旧语料证据（实测复现；已提交 e5c8e60）。
+  **ghost 清理**：学校信息早期入过索引，移出语料后仍是 ghost；按 Source/Index 批量删
+  （fi._vs/_docstore.delete + FTS 重建）。现 /health docs=1043 = kb_files 1043（consistent=true）。
+  验收：海淀非京籍幼升小（引用新细则[1][3][5]）、西城小升初派位（11 处引用）、
+  2026 市级时间安排（明说资料未覆盖完整时间表）。prepare→stream 的 payload 必须平铺
+  （evidence/coverage/gate/kind/agent_id/slots/answer_note/profile_mask），不能塞成 prepare 子对象。
+  已知待办：① 缺市级入学工作时间表独立文件 ② 档案年级为高中时问幼升小，年份槽位按档案推 2028（S-02）
+  ③ admission manifest 的 name 仍是「高中选科」，与升学政策定位不符 ④ 云端发布需带 升学政策 语料+重建清单。
