@@ -2440,3 +2440,11 @@ doc/企微问答知识库.xlsx  394 条阿留/e生涯实测问答（字数基准
   两处 sys.path 改为三级；qc_refs 断言改到 tests/offline/qc_refs.py，并把 main
   的 2026-12-15/16 记忆段落保留下来）。合并后 qc_web_search_check 73 条、
   qc_refs 全绿；线上仍待 Tavily 额度恢复。
+【2026-12-16 Tavily 配额恢复 → 线上全量复测通过】
+  `QICHENG_CONFIG=<生产 config> python tests/e2e/qc_web_probe.py --workers 4`：
+  35 查询（四问 + 31 省）/ 结果 111 条 / official 11 / **违规 0** / **空手 0 条（0%）**，
+  exit 0。official 实例：山西 `sxszfztjb.shanxi.gov.cn`「新高考"等级赋分"全解析」
+  （2025-02-28）这类——本省域 + 标题命中主题。河北四问官方 0 条（省域返回的是栏目页与
+  无标题 PDF，标题无主题词 → 按口径丢弃），补位拿到的是 gk100/dxsbb/大学招生处等
+  unknown 转载页，另有少量搜索引擎自身返回页（www.google.com）混进补位，归 unknown
+  不影响口径，属噪音。第二路博查仍未配 key，W-10/W-11 没有线上跑过。
