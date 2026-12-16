@@ -934,8 +934,13 @@ def opening_verdict(text, max_chars=30):
     if not s:
         issues.append("空回答")
     else:
-        if len(s) > max_chars:
-            issues.append("%d 字>%d" % (len(s), max_chars))
+        # 枚举式首句（「有 6 种组合：A、B、C…」）无法在不动列表的前提下断开，
+        # 长度告警对它必定落地（2026-12-16 实测 82 字）。这种首句反而是信息密度
+        # 最高的一句，放宽到 100 字，只留长度 INFO，不再报口径异常。
+        enum_ = ("：" in s or ":" in s) and (s.count("、") >= 3 or s.count("+") >= 3)
+        line = 100 if enum_ else max_chars
+        if len(s) > line:
+            issues.append("%d 字>%d" % (len(s), line))
         if any(s.startswith(b) for b in _OPENING_BANNED):
             issues.append("骑墙/过渡开头")
     return {"first": s, "len": len(s), "issues": issues}

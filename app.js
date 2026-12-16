@@ -1980,6 +1980,13 @@ async function runTurn(m, question, extra, keepText, skipForm, touched, retry) {
           m.thinking = false;
           scheduleRender(m);
         }
+        // ADR-0088 G-12：服务端超长裁剪后整段替换正文（流式已发出的内容收不回）
+        if (typeof obj.set === 'string') {
+          if (m._turn !== turn) return;
+          m.text = obj.set;
+          m.thinking = false;
+          scheduleRender(m);
+        }
         if (obj.done) {
           // 问诊收口（服务端按固定收尾句识别）：停轮次徽标、轮次归零，下一个问题重开问诊
           if (obj.consult_closed) {

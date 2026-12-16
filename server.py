@@ -52,6 +52,7 @@ from layers.intake.conditions import checklist_from_model, condition_mode
 from layers.intake.intent import (ask_next, detect_intent, intent_postcheck,
                                   set_length_policy, set_opening_gate)
 from core import accounts, adminview, opsview, refcheck, safety
+from core import answer_gate
 from core import curriculum as curriculum_map
 from core import dsh_planner, plan_brief, plan_check, plan_pipeline, plan_queries
 from core import websearch
@@ -132,6 +133,12 @@ class OpenTrim:
     结构起笔不参与；没配 opening_max 的题型直接透传。
     """
     _SKIP = "#|-*>0123456789`"
+    # 断点后若紧跟这些词，说明后半句是前半句的续说/列举（「…组合：首选物理，再从…
+    # 里选 2 门」），在此插句号会切出半句（2026-12-16 实测出现过
+    # 「…有 6 种选科组合：首选物理。」这种截断）。宁可不断，交给 G-12 告警。
+    _CONT = ("再", "然后", "接着", "即", "也就是", "以及", "包括", "如下",
+             "分别", "分为", "首选", "其一", "其二", "另", "同时", "并且",
+             "而且", "或者", "还", "可", "能", "是")
 
     def __init__(self, limit, rid=""):
         self.limit = int(limit or 0)
@@ -168,6 +175,13 @@ class OpenTrim:
                 continue
             # 「不是 A，而是 B」是一个整体句式，中间插句号会把破立结构拆成两个病句
             if "不是" in s[:mm.start()] and "而是" in s[mm.start():]:
+                continue
+            left, right = s[:mm.start()].rstrip(), s[mm.start() + 1:].lstrip()
+            # 冒号/破折号后是列举或定义的起头，断开等于把冒号悬空
+            if left.endswith(("：", ":", "——", "、")) or not right:
+                continue
+            # 后半句是续说（再从…、分别是…、以及…），不是对等分叉
+            if right.startswith(self._CONT):
                 continue
             best = mm.start()
         if best < 0:
@@ -1908,6 +1922,10 @@ class Handler(BaseHTTPRequestHandler):
             # ADR-0068：问某省时剔掉「标题属于别的省」的本地资料（如问河北却混进
             # 「1.1 北京的制度定性」）。放在 put_evidence 之前，缓存里也不留他省段。
             evidence, _prov_dropped = _filter_evidence_by_province(evidence, search_query, rid)
+            # ADR-0088 E-14：制度口径。语料 frontmatter 的「适用范围」在这里落地：
+            # ① 3+1+2 下不存在的组合行（物理+历史并选）直接删掉，② 每条证据补 scope，
+            # 供提示词标注「北京口径、外省仅参照」。不动数字口径（那是口径标注的事）。
+            evidence, _scope_info = answer_gate.apply_scope(evidence, search_query, rid)
             put_evidence(qid, evidence, ev_src, coverage, pool)
             LOG.info("[%s] E-04 候选池 %d 段（单文档≤%d 段）", rid, len(pool), per_doc_cap)
             # 职业字典：确定性查询，不走向量。命中就把大典原文顶到 [1]，
@@ -3200,6 +3218,55 @@ class Handler(BaseHTTPRequestHandler):
                     out_chars[0] += len(nfix)
                     out_text.append(nfix)
                     self._sse_send({"t": nfix})
+                # ADR-0088 G-12 超长：先裁剪再补要点——必须这个顺序，否则补写
+                # 的那段会被紧接着的裁剪一并砍掉（2026-12-16 实测题②就是）。
+                # 阈值用 intent.length_trim_chars（兜底 16000），**不用** intent.max_chars：
+                # 后者是骨架里「简单版/每节字数」口径（选科课只有 440），拿来当全文
+                # 上限会把正常 1800 字的答案砍成两段。
+                _lim = int((cfg.get("intent") or {}).get("length_trim_chars") or 16000)
+                if (cfg.get("intent") or {}).get("length_trim", True) and _lim >= 2000:
+                    _full = "".join(out_text)
+                    _trimmed, _did = answer_gate.trim_sections(_full, _lim, rid)
+                    if _did:
+                        out_text.clear()
+                        out_text.append(_trimmed)
+                        out_chars[0] = len(_trimmed)
+                        self._sse_send({"set": _trimmed})
+                # ADR-0088 G-18：必答要点。提示词写了「每条都要给」，模型仍会漏
+                # （2026-12-16 实测三条标准要点，题②漏「适配谁」、题③给反方向）。
+                # 要点组配在 config.json → intent.point_groups，代码只校验既不发明也不松告。
+                _pts_cfg = cfg.get("intent") or {}
+                if _pts_cfg.get("points_check", True) and llm_ready(cfg):
+                    try:
+                        _checked, _miss = answer_gate.check_points(
+                            _pts_cfg, question, "".join(out_text))
+                        if _checked:
+                            LOG.info("[%s] G-18 要点校验 | 本组要点=%d | 命中=%d",
+                                     rid, _checked, _checked - len(_miss))
+                        if _miss:
+                            _names = "、".join(m["id"] or m["desc"] for m in _miss)
+                            LOG.warning("[%s] G-18 要点缺失 | 缺 %s", rid, _names)
+                            _add = ""
+                            if _pts_cfg.get("points_rewrite", True):
+                                _add = llm_complete(
+                                    cfg, answer_gate.rewrite_prompt(
+                                        question, "".join(out_text), _miss),
+                                    max_tokens=900, temperature=0.2)
+                                _add = (_add or "").strip()
+                            if _add:
+                                # 插在尾章之前：补写挂在「下一步可以问」后面
+                                # 会让尾章不再是尾章，页面上的推荐问题也跟着糊。
+                                _whole = answer_gate.insert_before_tail(
+                                    "".join(out_text), "## 这几点也需要一并看\n" + _add)
+                                out_text.clear()
+                                out_text.append(_whole)
+                                out_chars[0] = len(_whole)
+                                self._sse_send({"set": _whole})
+                                LOG.info("[%s] G-18 要点补齐 | 补 %d 字", rid, len(_add))
+                            else:
+                                LOG.warning("[%s] G-18 要点补齐失败，正文不改（缺失已留痕）", rid)
+                    except Exception as exc:
+                        LOG.warning("[%s] G-18 要点校验异常：%s", rid, str(exc)[:160])
                 self._sse_send({"done": True})
                 LOG.info("[%s] G-10 生成完成 | 首字=%s | 总耗时=%.1fs | 输出=%d字",
                          rid, ("%.1fs" % first_at[0]) if first_at[0] else "-",

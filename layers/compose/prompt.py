@@ -7,7 +7,7 @@
 import json
 import os
 
-from core.child import child_brief, loc_of
+from core.child import child_brief, explicit_province as child_explicit_province, loc_of
 from core import curriculum as curriculum_mod
 from core import plan_brief as plan_brief_mod
 from core import plan_check as plan_check_mod
@@ -423,9 +423,19 @@ def build_messages(question, agent, child, slots, evidence, gate, kind, intent=N
     slots = reconcile_grade(child, slots)
     slot_lines = "\n".join("- %s：%s" % (label_of.get(k, k), v) for k, v in slots.items()) or "- 无额外补充信息"
     ev_lines = []
+    _scope_provs = []
     for e in evidence:
         meta = "；".join([x for x in [e.get("org"), e.get("doc_no"),
                                       (e.get("publish_date") or ""), e.get("credibility")] if x])
+        # ADR-0088 E-14：语料 frontmatter 的「适用范围」上到证据首页。
+        # 北京口径的资料回答外省问题时不删（删了召回会空），但必须看得见——
+        # 模型看不见元数据时会把 3+3 的「20 种组合」当成 3+1+2 的答案（2026-12-16 事故）。
+        _sc = str(e.get("scope") or "").strip()
+        if _sc:
+            meta = (meta + "；" if meta else "") + "适用范围：%s" % _sc
+            _prov = _sc.split("/")[0].split("、")[0].strip()
+            if _prov and _prov not in ("全国", "全国通用") and _prov not in _scope_provs:
+                _scope_provs.append(_prov)
         # 详细规划轮（ADR-0053）：联网条目分「安排」「教材」两类，标题上标明，
         # 任务指令（answer_note）按这个标记分工——安排类落成执行表、教材类排篇目。
         if e.get("web_kind"):
@@ -497,6 +507,25 @@ def build_messages(question, agent, child, slots, evidence, gate, kind, intent=N
     cover_rule = coverage_rule(coverage)
     if cover_rule:
         cover_rule = "\n" + cover_rule
+
+    # ADR-0088 E-14：口径标注。参考资料里有具体省份口径（「适用范围：北京」）时，
+    # 必须写明它是哪个省的、外省能不能照用；数据不删（删了召回会空），但口径看得见。
+    # 题目本身没点省时也要说「这是 X 省的资料」，不能让家长误当成本省规则。
+    scope_rule = ""
+    if _scope_provs:
+        _ps = "、".join(_scope_provs)
+        _asked = [p for p in [child_explicit_province(question or "")] if p]
+        if _asked and _asked[0] not in _scope_provs:
+            scope_rule = (
+                "\n【口径归属】本轮资料里有 %s 口径的内容，而家长问的是 %s。"
+                "这些内容只能用来补充通用规律，必须明写「这是 %s 的数据 / 做法」，"
+                "不得写成 %s 的规则；涉及具体比例、组合名单、录取数据时，开头就标出口径。\n"
+                % (_ps, _asked[0], _ps, _asked[0]))
+        else:
+            scope_rule = (
+                "\n【口径归属】本轮部分资料是 %s 口径。引用其中的具体比例、组合名单、"
+                "时间节点时，必须在该处标出「%s口径」，不得直接说成全国通用规则；"
+                "没有省份标记的资料才能当通用结论用。\n" % (_ps, _ps))
 
     # 本轮有没有真正的大典条目（带定义与任务原文的那种）。只在职业题上关键：
     # 没有大典条目时，参考资料里顺带出现的职业编码就成了唯一的「像依据的东西」，
@@ -638,7 +667,7 @@ def build_messages(question, agent, child, slots, evidence, gate, kind, intent=N
 18. 判断学校能否撑住所选组合，先看往届有没有稳定开班、班额是否合理（常年挤班、合班要谨慎），再看本届人数与分层安排；不要只问本届人数。
 19. 解释固定班与走班时，固定班写「行政班建制：教室、同学、课程相对固定」，走班写「学科教室固定、学生按选科跨教室流动」，不要只说「走班流动」。
 20. 选科—专业—就业关联要讲透：回答涉及选科建议、专业选择、职业或就业方向时，必须用家长听得懂的话点明这条链——目标专业有选科要求时，明确说「高中不选对应科目，高考就报不了这个专业，将来想走这个行业就少了主通道」；专业不限选科时不要编门槛，但仍要点明「专业能力是进入行业的基础、选科决定你能报哪些专业」。不要堆套话，结合本题的学科/专业具体说；纯学习习惯、亲子沟通等与选科/专业/就业无关的题不要硬套（系统会在适合的题末尾再追加一句固定提醒，正文自然点明即可，不必逐字重复）。
-{intent_block}{mode_block}{note_block}{gate_rule}{cover_rule}{evidence_state_rule}{no_occ_rule}{ref_rule}{adm_rule}{medical_rule}{expert_rule}
+{intent_block}{mode_block}{note_block}{gate_rule}{cover_rule}{evidence_state_rule}{scope_rule}{no_occ_rule}{ref_rule}{adm_rule}{medical_rule}{expert_rule}
 【孩子档案】
 {brief}
 
@@ -657,6 +686,7 @@ def build_messages(question, agent, child, slots, evidence, gate, kind, intent=N
         gate_rule=gate_rule,
         cover_rule=cover_rule,
         evidence_state_rule=evidence_state_rule,
+        scope_rule=scope_rule,
         no_occ_rule=no_occ_rule,
         ref_rule=ref_rule,
         adm_rule=adm_rule,
