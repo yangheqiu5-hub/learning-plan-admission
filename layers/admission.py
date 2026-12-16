@@ -25,7 +25,8 @@ HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 ADMISSION_ROOT = os.path.join(HERE, "data", "admission")
 
 # 已收录的省份（中文名 → 数据目录名）；报告里按档案省份落地
-PROVINCE_DIR = {"北京": "beijing", "上海": "shanghai", "江苏": "jiangsu", "浙江": "zhejiang"}
+PROVINCE_DIR = {"北京": "beijing", "上海": "shanghai", "江苏": "jiangsu", "浙江": "zhejiang",
+                "山东": "shandong"}
 
 _CN_SUBJECT = {"物理": "物理", "化学": "化学", "生物": "生物", "历史": "历史",
                "政治": "思想政治", "思想政治": "思想政治", "地理": "地理"}
@@ -140,7 +141,7 @@ def requirements_ok(require, subjects):
         need_all = []
     else:
         need_any = []
-        need_all = [x for x in re.split(r"[＋+和]", base) if x]
+        need_all = [x for x in re.split(r"[＋+和、]", base) if x]
     if not need_all and not need_any:
         return True
     have = {_CN_SUBJECT.get(str(s).strip(), _CN_SUBJECT.get(str(s).strip()[:1], ""))
@@ -264,6 +265,7 @@ def pick(doc, score, subjects=(), per_bucket=6, major=None):
                 "ratio": round(gr / float(urank), 3),
                 "sino": is_sino(g.get("require") or g.get("note")),
                 "note": g.get("note") or "", "major": g.get("major") or "",
+                "rank_note": g.get("rank_note") or "",
                 "need_check": ok is None, "gte": True,
             })
             continue
@@ -277,6 +279,7 @@ def pick(doc, score, subjects=(), per_bucket=6, major=None):
             "score": g.get("score"), "rank": gr, "ratio": round(r, 3),
             "sino": is_sino(g.get("require") or g.get("note")),
             "note": g.get("note") or "", "major": g.get("major") or "",
+            "rank_note": g.get("rank_note") or "",
             "need_check": ok is None,
         })
     out = {}
@@ -377,6 +380,9 @@ def format_pick(res, doc):
     if track and not res.get("track_explicit"):
         head.insert(4, "> 问题里没有识别到首选科目，先按**%s类**展示；若孩子首选历史，"
                        "请说明选科后重新提问。" % track)
+    if (doc or {}).get("score_from_rank"):
+        head.insert(4, "> 山东官方只公布投档**最低位次**，表内分数是按当年一分一段表由位次换算的"
+                       "（估分仅供参考，判断以位次为准）。")
     mf = res.get("major_filter") or {}
     if mf.get("unsupported"):
         head.insert(4, "> 问题里提到想学「%s」；本省收录的是院校专业组口径（表里没有专业名），"
@@ -409,8 +415,10 @@ def format_pick(res, doc):
         if not rows:
             lines += ["> " + gaps[bucket], ""]
             continue
-        lines += ["| %s | 院校 | %s | 选科要求 | %s 最低投档分 | 对应位次 |"
-                  % (bucket, "专业" if has_major else "专业组", y),
+        score_col = ("%s 换算分（按位次）" % y) if (doc or {}).get("score_from_rank") \
+            else ("%s 最低投档分" % y)
+        lines += ["| %s | 院校 | %s | 选科要求 | %s | 对应位次 |"
+                  % (bucket, "专业" if has_major else "专业组", score_col),
                   "|---|---|---|---|---|---|"]
         for r in rows:
             flags = []
@@ -426,6 +434,6 @@ def format_pick(res, doc):
             lines.append("| %s | %s%s | %s | %s | %s | %s |" % (
                 bucket, r["school"], note, r.get("major") or r["group"], r["require"] or "—",
                 ("%d分及以上" % r["score"]) if r.get("gte") else "%d" % r["score"],
-                "—" if r.get("gte") else "%d" % r["rank"]))
+                r.get("rank_note") or ("—" if r.get("gte") else "%d" % r["rank"])))
         lines.append("")
     return "\n".join(lines).strip()

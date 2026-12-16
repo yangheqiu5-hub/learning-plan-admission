@@ -187,6 +187,35 @@ def main():
         "孩子考了650分，物化生，想学计算机，能上哪些学校？", {"province": "浙江", "grade": "高三"})
     check("命中专业意向时提示词要求只从表内挑", "表已按「计算机/软件类」过滤" in rule_zj2)
 
+    # 山东（2026-12-15 接入）：3+3 专业平行志愿，官方只给最低位次，分数由一分一段反查
+    sd = A.load("山东")
+    check("山东数据可加载（常规批第1次）", bool(sd) and sd.get("batch") == "普通类常规批第1次志愿")
+    check("山东专业行 > 20000 且标 score_from_rank",
+          len(sd["groups"]) > 20000 and sd.get("score_from_rank") is True, len(sd["groups"]))
+    sdu = next(g for g in sd["groups"] if g["school"] == "山东大学" and "数学类" in g["major"])
+    check("山东锚点：山大数学类位次 2587 → 661 分",
+          sdu["rank_pub"] == 2587 and sdu["score"] == 661, (sdu["rank_pub"], sdu["score"]))
+    check("山东选科「物理、化学」都要满足",
+          A.requirements_ok("物理、化学", ["物理", "化学", "生物"]) is True
+          and A.requirements_ok("物理、化学", ["物理", "生物", "地理"]) is False)
+    sd_res = A.pick(sd, 620, ["物理", "化学", "生物"])
+    check("山东 620 冲稳保齐全", all(sd_res["buckets"][k] for k in ("冲", "稳", "保")))
+    check("山东行都带官方位次与专业名",
+          all(r.get("rank") and r.get("major") for rows in sd_res["buckets"].values() for r in rows))
+    sd_md = A.format_pick(sd_res, sd)
+    check("山东表头说明分数是位次换算", "只公布投档**最低位次**" in sd_md and "换算分（按位次）" in sd_md)
+    check("山东「前50名」原样保留",
+          "前50名" in A.format_pick(A.pick(sd, 697, ["物理", "化学", "生物"]), sd))
+    check("山东 450 保档空缺说明最低分",
+          "「保」档空缺" in A.format_pick(A.pick(sd, 450, ["物理", "化学", "生物"]), sd))
+    sd_cs = A.pick(sd, 620, ["物理", "化学", "生物"], major=A.detect_major("想学计算机"))
+    check("山东专业意向过滤生效且每行匹配",
+          (sd_cs["major_filter"] or {}).get("matched", 0) > 100
+          and all(any(k in r["major"] for k in ("计算机", "软件", "人工智能", "数据科学",
+                                                "网络空间", "信息安全", "物联网", "智能科学",
+                                                "数字媒体技术", "区块链"))
+                  for rows in sd_cs["buckets"].values() for r in rows), sd_cs["major_filter"])
+
     cfg = {"rag": {"enabled": False}}
     kid = {"grade": "高二", "province": "北京"}
     got = school_section(cfg, kid, [{"role": "user", "content": "孩子这次考了620分，能上哪些大学？"}])
@@ -210,6 +239,9 @@ def main():
     got_zj = school_section(cfg, {"grade": "高三", "province": "浙江"},
                             [{"role": "user", "content": "孩子考了620分，选科是物化生，能上哪些浙江的大学？"}])
     check("浙江报告出专业参考", "院校专业参考" in got_zj and "最低投档分" in got_zj, len(got_zj))
+    got_sd = school_section(cfg, {"grade": "高三", "province": "山东"},
+                            [{"role": "user", "content": "孩子考了620分，选科是物化生，能上哪些山东的大学？"}])
+    check("山东报告出换算分表", "换算分（按位次）" in got_sd and "最低位次" in got_sd, len(got_sd))
     got_zjm = school_section(cfg, {"grade": "高三", "province": "浙江"},
                              [{"role": "user", "content": "孩子考了650分，物化生，想学计算机，能上哪些学校？"}])
     check("浙江报告按专业意向过滤", "已按专业意向" in got_zjm and "计算机/软件类" in got_zjm, len(got_zjm))

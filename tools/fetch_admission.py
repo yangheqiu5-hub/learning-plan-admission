@@ -31,7 +31,8 @@ import urllib.request
 
 sys.stdout.reconfigure(encoding="utf-8")
 
-HERE = os.path.dirname(os.path.abspath(__file__))
+# 2026-12-15 仓库重构把本脚本移进 tools/：根目录要上跳一层，否则数据写到 tools/data/
+HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 OUT_ROOT = os.path.join(HERE, "data", "admission")
 CACHE_ROOT = os.path.join(HERE, ".qc_tmp", "admission")
 UA = {"User-Agent": "Mozilla/5.0 (compatible; QichengBot/1.0; education planning research)"}
@@ -60,6 +61,15 @@ PAGES = {
     # 逐分段只有 JPG（官方页面就是 jpg），用 OCR 还原；需要 rapidocr-onnxruntime。
     # 浙江：普通类第一段是「专业平行志愿」（一行一个专业，带官方位次），没有专业组。
     # 投档线是 .xls（需要 xlrd），成绩分数段表是文本 PDF；表里不含选科要求。
+    # 山东：普通类常规批第 1 次志愿（专业/类平行志愿，3+3）。
+    # 投档表只有「最低位次」没有分数 → 分数按当年一分一段表由位次反查（doc.score_from_rank）。
+    # 选考科目要求写「物理、化学」（都要），没有专业组。
+    "shandong": {
+        2026: {
+            "toudang": "https://www.sdzk.cn/Floadup/file/20260719/6392007688153010366643145.xls",
+            "fenduan": "https://www.sdzk.cn/Floadup/file/20260625/6391799529165570082629463.xls",
+        },
+    },
     "zhejiang": {
         2026: {
             "toudang": "https://www.zjzs.net/module/download/downfile.jsp?classid=0&showname=%E6%B5%99%E6%B1%9F%E7%9C%812026%E5%B9%B4%E6%99%AE%E9%80%9A%E9%AB%98%E6%A0%A1%E6%8B%9B%E7%94%9F%E6%99%AE%E9%80%9A%E7%B1%BB%E7%AC%AC%E4%B8%80%E6%AE%B5%E5%B9%B3%E8%A1%8C%E6%8A%95%E6%A1%A3%E5%88%86%E6%95%B0%E7%BA%BF%E8%A1%A8.xls&filename=22238acf41fe4b17b534e4c1f258846d.xls",
@@ -81,7 +91,8 @@ PAGES = {
         },
     },
 }
-PROVINCE_NAME = {"beijing": "北京", "shanghai": "上海", "jiangsu": "江苏", "zhejiang": "浙江"}
+PROVINCE_NAME = {"beijing": "北京", "shanghai": "上海", "jiangsu": "江苏", "zhejiang": "浙江",
+                 "shandong": "山东"}
 # 各省总分（校验分数上界、表头口径用）
 SCORE_MAX = {"beijing": 750, "shanghai": 660}
 
@@ -283,6 +294,78 @@ def parse_toudang_sh(pdf_path, gte_line=580):
         rows.append(row)
         i = j
     return rows, bad, []
+
+
+# ── 解析：山东投档线（XLS，一行一个专业；只有最低位次）──────────────
+def parse_toudang_sd(path):
+    """山东普通类常规批第 1 次志愿投档表 XLS → 专业行（无分数，分数事后按位次反查）。"""
+    import xlrd
+
+    sh = xlrd.open_workbook(path).sheet_by_index(0)
+    rows, bad = [], []
+    for r in range(2, sh.nrows):
+        vals = [sh.cell_value(r, c) for c in range(sh.ncols)]
+        major_cell = str(vals[0]).strip()
+        school_cell = str(vals[1]).strip()
+        req = str(vals[2]).strip()
+        raw = str(vals[3]).strip()
+        if not major_cell and not school_cell:
+            continue
+        m = re.match(r"([A-Z]\d{3})(.+)$", school_cell)
+        if not m:
+            bad.append((school_cell, "school-code"))
+            continue
+        scode, sname = m.groups()
+        # 专业代号是 1–3 位字母数字（17 / A / F1 / Q8），后面跟空格再接专业名
+        mm = re.match(r"([0-9A-Za-z]{1,3})\s+(.+)$", major_cell)
+        mcode, mname = (mm.group(1), mm.group(2)) if mm else ("", major_cell)
+        note = ""
+        if raw.startswith("前"):
+            k = re.search(r"\d+", raw)
+            if not k:
+                bad.append((major_cell, "bad-rank"))
+                continue
+            rank = int(k.group())
+            note = raw
+        else:
+            try:
+                rank = int(float(raw))
+            except (TypeError, ValueError):
+                bad.append((major_cell, "bad-rank"))
+                continue
+        row = {"seq": len(rows) + 1, "school_code": scode, "school": sname,
+               "group": mcode, "major": mname, "require": req, "rank_pub": rank}
+        if note:
+            row["rank_note"] = note
+        rows.append(row)
+    return rows, bad, []
+
+
+# ── 解析：山东一分一段（XLS，15 列=分数段 + 7 科×(本段,累计)；取「全体」）──
+def parse_fenduan_sd(path):
+    import xlrd
+
+    sh = xlrd.open_workbook(path).sheet_by_index(0)
+    out = []
+    for r in range(3, sh.nrows):
+        try:
+            score = int(float(sh.cell_value(r, 0)))
+            cnt = int(float(sh.cell_value(r, 1)))
+            cum = int(float(sh.cell_value(r, 2)))
+        except (TypeError, ValueError):
+            continue
+        out.append({"score": score, "gt": False, "count": cnt, "cum": cum})
+    return out
+
+
+def score_for_rank(rank_rows, rank):
+    """位次 → 分数：表按分数降序，取第一个累计人数 ≥ 该位次的分数（山东只有位次）。"""
+    if not rank_rows or not rank:
+        return None
+    for row in rank_rows:
+        if row["cum"] >= rank:
+            return row["score"]
+    return rank_rows[-1]["score"]
 
 
 # ── 解析：浙江投档线（XLS，一行一个专业；官方给位次）────────────────────
@@ -572,7 +655,8 @@ def _source_pdf(conf, key, must, avoid, label):
 
 PARSE = {"beijing": (parse_toudang, parse_fenduan),
          "shanghai": (parse_toudang_sh, parse_fenduan),
-         "zhejiang": (parse_toudang_zj, parse_fenduan_zj)}
+         "zhejiang": (parse_toudang_zj, parse_fenduan_zj),
+         "shandong": (parse_toudang_sd, parse_fenduan_sd)}
 
 
 def _write_doc(path, doc):
@@ -658,12 +742,22 @@ def fetch_year(province, year, force=False):
     parse_t, parse_f = PARSE[province]
     groups, bad, missing = parse_t(path_t)
     rank = parse_f(path_f)
+    score_from_rank = province == "shandong"
+    if score_from_rank:
+        for g in groups:
+            g["score"] = score_for_rank(rank, g.get("rank_pub"))
     problems = _validate(groups, rank, province)
 
     out_path = os.path.join(OUT_ROOT, province, "%d.json" % year)
     rank_scope = {"shanghai": "本科录取控制分数线上考生",
-                  "zhejiang": "全部普通类考生"}.get(province, "全部考生")
-    batch = "普通类第一段" if province == "zhejiang" else "本科普通批"
+                  "zhejiang": "全部普通类考生",
+                  "shandong": "全体考生（夏季高考普通类）"}.get(province, "全部考生")
+    batch = {"zhejiang": "普通类第一段",
+             "shandong": "普通类常规批第1次志愿"}.get(province, "本科普通批")
+    score_from_rank = province == "shandong"
+    if score_from_rank:
+        for g in groups:
+            g["score"] = score_for_rank(rank, g.get("rank_pub"))
     doc = {
         "_doc": "省级考试院官方「本科普通批投档线 + 考生分数分布（一分一段）」解析结果。"
                 "投档线=院校专业组最低投档总分（同分再比语文/数学/外语单科），不是录取承诺；"
@@ -674,6 +768,7 @@ def fetch_year(province, year, force=False):
         "batch": batch,
         "score_max": SCORE_MAX.get(province, 750),
         "subjects_included": province not in ("shanghai", "zhejiang"),
+        "score_from_rank": score_from_rank,
         "rank_scope": rank_scope,
         "fetched": time.strftime("%Y-%m-%dT%H:%M:%S"),
         "sources": {

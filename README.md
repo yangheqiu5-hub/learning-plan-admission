@@ -34,7 +34,7 @@ ADR-0032）；联网兜底升级为答案级触发（挑证模型判 `answerable
 `/api/report/prepare` 盘点（主题 + 九板块缺口，补问一轮 ≤3 条、总 ≤2 轮由代码硬卡，可跳过）
 → 按主题重检索一轮 → 九板块报告 + 缺板明示，同会话覆盖式重生成；问诊**已收口**时点则跳过盘点。
 高中报告在「阶段执行规划」之后固定多一块「目标院校与学科优势」（名单代码注入，ADR-0079）
-录取数据：`python tools/fetch_admission.py --province beijing|shanghai|jiangsu|zhejiang`（用 `rag/kotaemon/.venv` 跑，需 pymupdf；
+录取数据：`python tools/fetch_admission.py --province beijing|shanghai|jiangsu|zhejiang|shandong`（用 `rag/kotaemon/.venv` 跑，需 pymupdf；
 江苏逐分段是 JPG，另需 `rapidocr-onnxruntime`）
 每年 7 月更新投档线+一分一段到 `data/admission/<省>/<年>.json`，`--check` 复核（ADR-0080）
 上海 2026 已接入：投档线表**没有选科列**（整表标「需核对选科」，不过滤）、580 分及以上只公布下限
@@ -43,6 +43,9 @@ ADR-0032）；联网兜底升级为答案级触发（挑证模型判 `answerable
 选科「化学和生物」= 都要、「A或B」= 任一；逐分段由 JPG OCR 还原（累计链校验，锚点数与官方通稿一致）
 浙江 2026 已接入：普通类第一段是**专业平行志愿**（一行一个专业，XLS 自带官方位次，查询优先用官方位次）、
 表内无选科要求（整表需核对）；一段线压线的行位次为空，按分数折位次
+山东 2026 已接入：3+3 **专业平行志愿**（23853 个专业/1184 校），官方投档表**只有最低位次**——
+表内分数由当年一分一段表按位次反查（`doc.score_from_rank`，表头标「换算分（按位次）」）；
+选考要求写「物理、化学」= 都要（表内有，按选科过滤）；「前50名」一类位次原样保留
 专业意向过滤（`data/major_alias.json`）：问题里出现「想学计算机/学医/当老师…」时，按专业名关键词
 只列该方向；专业组口径的省份（北京/上海/江苏）表头明说无法按专业筛选；筛不到就直说没有，不退回全部专业
 查询层 `layers/admission.py`（位次为主、分数为辅，冲/稳/保），离线校验 `python tests/offline/qc_admission_check.py`（55 断言）

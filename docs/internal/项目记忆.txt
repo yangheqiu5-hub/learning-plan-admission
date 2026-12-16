@@ -2340,3 +2340,16 @@ doc/企微问答知识库.xlsx  394 条阿留/e生涯实测问答（字数基准
   fetch_admission.py→tools/；删除废弃的 start-consult.bat / start-spec.bat；
   deploy/push.sh 发布白名单同步 tests/offline 路径；测试脚本 ROOT 路径已改为仓库根（3 层 dirname），
   Node 桩读取 app.js 路径改为 ../../app.js。
+
+【2026-12-16 山东录取数据接入（ADR-0080 增节）】
+  来源：sdzk 投档表 XLS（23853 专业/1184 校，专业代号及名称/院校代号及名称/选考科目要求/最低位次）
+  + 一分一段 XLS（697→150，全体累计 708817，另 6 科列只取全体）。
+  **官方只有位次没有分数**：doc.score_from_rank=true，fetch 时由一分一段反查（降序找累计≥位次），
+  展示「换算分（按位次）」+表头说明；「前50名」存 rank_note 原样显示。
+  3+3 专业平行志愿：group=专业代号（1-3 位字母数字）、major=专业名；选考「物理、化学」=都要
+  （requirements_ok 分隔符补「、」）；不限 6691 行。
+  锚点：山大数学类位次 2587 → 661（与通稿一致）；--check 7 份全 ✅；qc_admission_check 106 断言（新增 11 条）。
+  真实题：620/物化生、640/想学医（只列医学类）、600/无选科（需核对）、450（保档空，最低 442）、报告 1398 字。
+  顺带修复：仓库重构把 fetch_admission.py 移进 tools/ 后 HERE 仍指 tools/，会写 tools/data/；
+  已改为上跳一层取仓库根（tools/build_kb_files.py 等本来就上跳，未受影响）。
+  待办：山东 2025 未落地；征求志愿/第2次志愿表未收；分段表按科类的位次暂未用。
