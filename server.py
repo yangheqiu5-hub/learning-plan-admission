@@ -32,7 +32,7 @@ import qclog
 
 from core.child import (child_brief, current_grade, detect_updates, explicit_grade,
                         explicit_province as child_explicit_province, loc_of, norm_grade,
-                        norm_region, plan_target, question_span,
+                        norm_region, plan_target, province_mode, question_mode, question_span,
                         stamp_grade_anchor, with_current_grade)
 from core.config import (CONFIG_PATH, DATA, FAST, MIME, PROFILE_PATH, ROOT,
                          SESSION_PATH, ensure_config, load_config)
@@ -121,6 +121,68 @@ class LinkGuard:
         if n:
             LOG.warning("[ADR-0062] 正文自造链接已剥除 %d 条（不在本轮官方证据白名单）", n)
         return cleaned
+
+
+class OpenTrim:
+    """首句断句闸门（ADR-0076 首句口径的代码兜底）。
+
+    提示词要求「两个对等分叉各自成句」，模型仍常用逗号连成一句（2026-12-16
+    实测 40 字线命中率约五成）。这里在首句写完那一刻，把超长首句按最靠后的
+    逗号/分号断成两句：只插一个句号，不删字、不改义。表格、列表、代码块等
+    结构起笔不参与；没配 opening_max 的题型直接透传。
+    """
+    _SKIP = "#|-*>0123456789`"
+
+    def __init__(self, limit, rid=""):
+        self.limit = int(limit or 0)
+        self.rid = rid
+        self.buf = ""
+        self.done = self.limit <= 0
+        self.fired = False
+
+    def feed(self, piece):
+        if self.done or not piece:
+            return piece or ""
+        self.buf += piece
+        head = self.buf.lstrip()
+        if head and (head[0] in self._SKIP or head.startswith("**")):
+            out, self.buf, self.done = self.buf, "", True
+            return out
+        m = re.search(r"[。！？\n]", self.buf)
+        if not m and len(self.buf) <= self.limit * 3:
+            return ""
+        text = self.buf
+        self.buf, self.done = "", True
+        return self._split(text)
+
+    def _split(self, text):
+        m = re.search(r"[。！？\n]", text)
+        if not m:
+            return text
+        s = text[:m.start()]
+        if len(s.strip()) <= self.limit:
+            return text
+        best = -1
+        for mm in re.finditer(r"[，；]", s):
+            if not (12 <= mm.start() <= self.limit):
+                continue
+            # 「不是 A，而是 B」是一个整体句式，中间插句号会把破立结构拆成两个病句
+            if "不是" in s[:mm.start()] and "而是" in s[mm.start():]:
+                continue
+            best = mm.start()
+        if best < 0:
+            return text
+        self.fired = True
+        LOG.warning("[%s] G-12 首句断句 | %d 字→%d 字 | 在「%s」后改句号",
+                    self.rid, len(s.strip()), best,
+                    s[max(0, best - 6):best])
+        return s[:best] + "。" + s[best + 1:] + text[m.start():]
+
+    def flush(self):
+        if not self.buf:
+            return ""
+        out, self.buf, self.done = self.buf, "", True
+        return out
 
 
 def sanitize_links(text, evidence):
@@ -264,6 +326,28 @@ def append_official_links(text, evidence, question="", profile_province=None):
         # 会挂上他省考试院的官方链接，家长点开发现答非所问（2026-12-09 实测
         # 北京题挂湖南/河南文件）。档案也没有就维持旧口径（不过滤）。
         provs = list(profile_province or [])
+    # ADR-0087：问题点名了选科模式时，政策原文只挂同制度的文件。
+    # 实测起因：问「3+1+2 模式下首选物理还是历史」，问句没点名省份→按档案省份
+    # （北京）过滤，bjeea.cn 命中北京官方域于是放行，把「北京市 2026 年招生工作
+    # 规定」（3+3 口径）挂进清单，而正文刚说过「北京是 6 门自由选 3 门，拿北京
+    # 攻略套 3+1+2 会判断错」——链接与结论互相打脸。标题/文号里没有模式词，
+    # 只能靠省级制度归属判：先看标题省名，抽不到则看官方域属哪个省。
+    q_mode = question_mode(question)
+
+    def _mode_mismatch(label, url):
+        """链接归到的省份全部是另一套制度 → 返回那个省名，否则返回 ""。"""
+        if not q_mode:
+            return ""
+        lp = child_explicit_province(str(label or ""))
+        if not lp:
+            host = _link_host(url)
+            lp = [p for p in websearch.province_official_map()
+                  if websearch.domain_in_province(host, [p])]
+        pms = [province_mode(p) for p in lp]
+        pms = [m for m in pms if m]
+        if pms and all(m != q_mode for m in pms):
+            return lp[0]
+        return ""
     rows, seen = [], set()
     for e in evidence or []:
         try:
@@ -282,6 +366,11 @@ def append_official_links(text, evidence, question="", profile_province=None):
             if not url.startswith("http") or url in seen or url in body:
                 continue
             label = link.get("no") or link.get("title") or e.get("org") or "官方原文"
+            _mm = _mode_mismatch(label, url)
+            if _mm:
+                LOG.info("[L-04] 政策原文不挂 | %s 是 %s 口径，与本问题制度（%s）不符 | %s",
+                         _mm, province_mode(_mm), q_mode, str(label)[:40])
+                continue
             if provs:
                 lp = child_explicit_province(label)
                 # 链接标题属于另一省的地方文件：不挂。「北京和河北哪个 3+3」
@@ -324,6 +413,8 @@ def append_official_links(text, evidence, question="", profile_province=None):
                 if websearch.domain_in_province(host, other_provs):
                     continue
                 label = link.get("no") or link.get("title") or e.get("org") or "官方原文"
+                if _mode_mismatch(label, url):
+                    continue
                 named = set(child_explicit_province("%s %s" % (label, e.get("title") or "")))
                 if named and not (named & prov_set):
                     continue
@@ -1373,12 +1464,13 @@ class Handler(BaseHTTPRequestHandler):
         # ADR-0062：流式链接守卫——模型自造的网址（不在本轮官方证据白名单）边收边剥，
         # 不等到整段结束（流式撤不回已推内容，必须推之前拦）。
         _guard = LinkGuard(evidence)
+        _trim = OpenTrim((intent or {}).get("opening_max"), rid)
         try:
             try:
                 if first_piece:
                     first_at = time.time() - t_gen
                     LOG.info("[%s] G-08 首字到达 %.1fs", rid, first_at)
-                    _safe = _guard.feed(first_piece)
+                    _safe = _guard.feed(_trim.feed(first_piece))
                     if _safe:
                         out.append(_safe)
                         self._sse_send({"t": _safe})
@@ -1386,10 +1478,15 @@ class Handler(BaseHTTPRequestHandler):
                     if first_at is None:
                         first_at = time.time() - t_gen
                         LOG.info("[%s] G-08 首字到达 %.1fs", rid, first_at)
-                    _safe = _guard.feed(piece)
+                    _safe = _guard.feed(_trim.feed(piece))
                     if _safe:
                         out.append(_safe)
                         self._sse_send({"t": _safe})
+                _head = _trim.flush()
+                _safe = _guard.feed(_head) if _head else ""
+                if _safe:
+                    out.append(_safe)
+                    self._sse_send({"t": _safe})
                 _tail = _guard.flush()
                 if _tail:
                     out.append(_tail)
@@ -3015,6 +3112,7 @@ class Handler(BaseHTTPRequestHandler):
                     # ADR-0062：流式链接守卫，同问诊流——白名单外的自造网址边收边剥
                     _guard = LinkGuard(evidence)
                     for _att in (1, 2):
+                        _trim = OpenTrim((intent or {}).get("opening_max"), rid)
                         try:
                             _pieces = ([_pre_text[i:i + 12]
                                         for i in range(0, len(_pre_text), 12)]
@@ -3023,12 +3121,18 @@ class Handler(BaseHTTPRequestHandler):
                                 if first_at[0] is None:
                                     first_at[0] = time.time() - t_gen
                                     LOG.info("[%s] G-08 首字到达 %.1fs", rid, first_at[0])
-                                _safe = _guard.feed(piece)
+                                _safe = _guard.feed(_trim.feed(piece))
                                 if not _safe:
                                     continue
                                 out_chars[0] += len(_safe)
                                 out_text.append(_safe)
                                 self._sse_send({"t": _safe})
+                            _head_tail = _trim.flush()
+                            _safe_head = _guard.feed(_head_tail) if _head_tail else ""
+                            if _safe_head:
+                                out_chars[0] += len(_safe_head)
+                                out_text.append(_safe_head)
+                                self._sse_send({"t": _safe_head})
                             _tail_guard = _guard.flush()
                             if _tail_guard:
                                 out_chars[0] += len(_tail_guard)

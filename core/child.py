@@ -45,6 +45,47 @@ PROVINCE_SEQ = ["北京", "上海", "天津", "重庆",
 PROVINCE_ALIAS = {"内蒙": "内蒙古"}
 
 
+# 3+3（6 选 3）省份：2014 首批（上海、浙江）+ 2017 第二批（北京、天津、山东、海南）。
+# 其余已改革省份走 3+1+2。表只用于「本问题讲的制度是否对得上」这类一致性判定
+# （ADR-0087 政策原文挂链闸门），不用于任何分数/录取口径。
+MODE_3PLUS3_PROVINCES = ("北京", "上海", "浙江", "天津", "山东", "海南")
+
+_MODE_3PLUS12 = re.compile(r"3\s*[+＋]\s*1\s*[+＋]\s*2")
+_MODE_3PLUS3 = re.compile(r"3\s*[+＋]\s*3|6\s*选\s*3|七\s*选\s*3")
+
+
+def question_mode(text):
+    """问题点名了哪种选科模式？返回 "3+1+2" / "3+3" / ""（没点名，调用方不判）。
+
+    ADR-0087：政策原文清单只挂「与本题同制度」的文件。实测起因：问
+    「3+1+2 模式下首选物理还是历史」，问句没点名省份 → 挂链按档案省份（北京）
+    兜底，把「北京市 2026 年招生工作规定」（3+3 口径）挂进清单，而正文刚说过
+    「北京是 6 门自由选 3 门，拿北京攻略套 3+1+2 会判断错」。标题里没有模式词，
+    只能靠省级制度归属判——两套模式互斥且省份固定，用 MODE_3PLUS3_PROVINCES 卡。
+    一句话里两套模式都出现（对比题）时返回空：两侧都要给，不判冲突。
+    """
+    t = str(text or "")
+    if not t:
+        return ""
+    has12 = bool(_MODE_3PLUS12.search(t))
+    has3 = bool(_MODE_3PLUS3.search(t))
+    if has12 and has3:
+        return ""
+    if has12:
+        return "3+1+2"
+    if has3:
+        return "3+3"
+    return ""
+
+
+def province_mode(province):
+    """某省的选科模式："3+3" / "3+1+2" / ""（不在表里就不判）。"""
+    p = str(province or "").strip()
+    if not p:
+        return ""
+    return "3+3" if p in MODE_3PLUS3_PROVINCES else "3+1+2"
+
+
 def explicit_province(text):
     """问题里点名了哪些省份（ADR-0061）？返回按 PROVINCE_SEQ 顺序去重的列表。
 
