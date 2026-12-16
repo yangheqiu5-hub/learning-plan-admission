@@ -872,6 +872,12 @@ def _fetch(q, w, rid, include_domains, timeout):
 # 选考科目要求》——最对题的那份官方文件——被当成非主题丢掉，转载站反而上位。
 _TOPIC_SYNONYM = {"选科": ("选考",), "选考": ("选科",)}
 
+# 说法别名（2026-12-16 选科类问法实测补）：问法里一个表内词都没有时，
+# terms 为空 = 逐条过滤整体失效，栏目页/首页/单招须知照样以 official 进结果。
+# 实测「河北 科目选择」「河北 3+1+2 怎么选」两条 official 全是错的（含「最新动态」
+# 「通知公告」这类首页栏目）。这类说法语义上就是「选科」，映射回主题词，别让它漏网。
+_TOPIC_ALIAS = {"科目选择": "选科", "科目组合": "选科", "3+1+2": "选科"}
+
 # 泛词：只是领域背景，单独命中不足以判定对题。实测「成人高考--河北省教育考试院」
 # 标题只含「高考」，点开是成考业务，与高中选科无关；「普通高考」栏目首页同理。
 _TOPIC_GENERIC = ("高考", "报考")
@@ -939,6 +945,8 @@ def _topic_terms(query):
     """查询主题词：有强词只取强词（赋分/录取…），否则取弱词 + 学科板块。
 
     同义写法一起进表：terms 里同时有「选科」「选考」，标题写哪个都算命中。
+    表内一个词都没有、但说法别名命中的（科目选择/3+1+2 这类），映射回主题词；
+    否则 terms 为空，逐条过滤会整体失效（ADR-0081 复测）。
     """
     q = str(query or "")
     strong = [t for t in _POLICY_TOPIC_STRONG if t in q]
@@ -949,6 +957,9 @@ def _topic_terms(query):
         asp = _aspect_of(q)
         if asp and asp not in terms:
             terms.append(asp)
+        for k, v in _TOPIC_ALIAS.items():
+            if k in q and v not in terms:
+                terms.append(v)
     out = []
     for t in terms:
         for x in (t,) + _TOPIC_SYNONYM.get(t, ()):

@@ -331,6 +331,22 @@ def cases():
     check("泛词：命中「选科」的官方通知保留",
           len(_out) == 1 and _out[0]["official"], titles(_out))
 
+    # 说法别名（2026-12-16 线上实测补）：问法里没有表内词时 terms 为空，
+    # 逐条过滤整体失效，「最新动态」「通知公告」这类首页栏目会以 official 进结果。
+    check("别名：科目选择映射回选科",
+          _ws._topic_terms("河北 科目选择") == ["选科", "选考"])
+    check("别名：3+1+2 映射回选科",
+          _ws._topic_terms("河北 3+1+2 怎么选") == ["选科", "选考"])
+    _out, _ = run("河北 3+1+2 怎么选", pdom_items=[
+        item("https://www.hebeea.edu.cn/news.html", "最新动态 - 河北省教育考试院", "栏目首页"),
+        item("https://www.hebeea.edu.cn/tzgg.html", "通知公告--河北省教育考试院", "栏目首页"),
+        item("https://www.hebeea.edu.cn/xk.html", "2024年拟在河北招生的高校选考科目要求", "选科 要求")])
+    check("别名：栏目首页被丢、对题文件保留",
+          len(_out) == 1 and "选考科目要求" in _out[0]["title"], titles(_out))
+    _out, _ = run("河北 科目选择", pdom_items=[
+        item("https://www.hebeea.edu.cn/zk.html", "2026年河北省高职单招报考须知", "单招 报考")])
+    check("别名：单招报考须知不算选科主题", _out == [], titles(_out))
+
     # gov.cn 整域规则覆盖省级 *.gov.cn：河北题挂开封市政府、12371 党建网。
     _kf = item("https://www.kaifeng.gov.cn/a.html", "新高考成绩为什么要赋分？", "赋分 等级赋分")
     _out, _ = run("河北 再选科目 等级赋分", net_items=[_kf])
