@@ -503,12 +503,40 @@ def matrix():
               {"titles": t, "calls": calls, "official_bad": official_bad})
 
 
+def alias_cases():
+    """省份拼音别名交叉校验（ADR-0090）：别名不得撞上别省考试机构域名。"""
+    import json
+    p = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(
+        os.path.abspath(__file__)))), "data", "province_official.json")
+    d = json.load(io.open(p, encoding="utf-8"))
+    # 每省考试机构域（domains）里出现的省名级段
+    exam_domains = []
+    for prov, row in d.items():
+        for dom in (row.get("domains") or []):
+            exam_domains.append((prov, dom))
+    conflicts = []
+    for prov, row in d.items():
+        for alias in (row.get("aliases") or []):
+            for other, dom in exam_domains:
+                if other == prov:
+                    continue
+                if alias in dom:
+                    conflicts.append("%s的别名 %s 出现在 %s 考试域 %s" % (prov, alias, other, dom))
+    check("省份别名不撞他省考试机构域", not conflicts, conflicts[:5])
+    bad = [(prov, a) for prov, row in d.items() for a in (row.get("aliases") or [])
+           if not (isinstance(a, str) and a.islower() and 2 <= len(a) <= 16)]
+    check("别名均为小写短串", not bad, bad)
+    total = sum(len(row.get("aliases") or []) for row in d.values())
+    check("别名总数 >= 30（覆盖重点地市）", total >= 30, total)
+
+
 def main():
-    print("联网主题逐条过滤 + 官方域收窄（ADR-0081/0082）")
+    print("联网主题逐条过滤 + 官方域收窄（ADR-0081/0089）")
     cases()
     engine_cases()
     grade_cases()
     matrix()
+    alias_cases()
     print("")
     if FAIL:
         print("未通过 %d 项：%s" % (len(FAIL), "、".join(FAIL)))

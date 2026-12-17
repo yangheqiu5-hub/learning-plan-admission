@@ -1,4 +1,4 @@
-"""联网 official 结果的主题/归属线上探针（ADR-0081/0082）。
+"""联网 official 结果的主题/归属线上探针（ADR-0081/0089）。
 
 手工探针，不进 deploy/push.sh：它要真打 Tavily、烧配额，返回又随日期变化，
 所以只断言一条不变量——**官方条目必须命中查询主题词，且外省院校站/转载页
@@ -68,7 +68,7 @@ def probe(q, cfg):
 
 
 def main():
-    ap = argparse.ArgumentParser(description="联网 official 主题/归属线上探针（ADR-0081/0082）")
+    ap = argparse.ArgumentParser(description="联网 official 主题/归属线上探针（ADR-0081/0089）")
     ap.add_argument("--config", default=os.environ.get("QICHENG_CONFIG") or CONFIG_PATH,
                     help="config.json 路径（默认 core.config.CONFIG_PATH，可用环境变量 "
                          "QICHENG_CONFIG 指定生产配置）")

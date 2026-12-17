@@ -1007,7 +1007,7 @@ _GRADE_SYS = (
     "2. province_ok：问题点名省份时，结果讲的是同一个省（国家层面文件算 true）；"
     "问题没点名省份时一律 true；\n"
     "3. 现行有效性：已过期的报名/缴费/公示通知不算相关（topic_ok=false）。\n"
-    "只输出 JSON 数组：[{\"i\":1,\"topic_ok\":true,\"province_ok\":true,\"reason\":\"20字内\"}]，"
+    "只输出 JSON 数组：[{\"i\":1,\"topic_ok\":true,\"province_ok\":true}]，"
     "每条结果一项，不要输出数组以外的任何内容。"
 )
 
@@ -1032,13 +1032,18 @@ def _grade_by_llm(items, q, cfg, rid):
     msgs = [{"role": "system", "content": _GRADE_SYS},
             {"role": "user", "content": "问题：%s\n\n结果：\n%s" % (q, "\n".join(lines))}]
     try:
-        text = _llm.llm_complete(cfg, msgs, max_tokens=500, temperature=0.0, timeout=8)
+        w = cfg.get("web_search") or {}
+        text = _llm.llm_complete(cfg, msgs,
+                                 max_tokens=int(w.get("grade_max_tokens") or 500),
+                                 temperature=0.0, timeout=8)
     except Exception as exc:
         LOG.warning("[%s] W-12 语义判定不可用（%s: %s）", rid,
                     type(exc).__name__, str(exc)[:100])
         return None
     raw = str(text or "")
-    m = re.search(r"\[.*\]", raw, re.S)
+    # 非贪婪截取首个 [ 到首个 ]（ADR-0090）：数组后若还有带方括号的文字，
+    # 贪婪匹配会吞到末个 ] 导致解析失败。
+    m = re.search(r"\[.*?\]", raw, re.S)
     if not m:
         LOG.warning("[%s] W-12 语义判定输出无 JSON 数组 | 原文=%s", rid, raw[:80])
         return None
@@ -1048,6 +1053,7 @@ def _grade_by_llm(items, q, cfg, rid):
         LOG.warning("[%s] W-12 语义判定 JSON 解析失败 | 原文=%s", rid, raw[:80])
         return None
     if not isinstance(arr, list):
+        LOG.warning("[%s] W-12 语义判定输出不是 JSON 数组 | 原文=%s", rid, raw[:80])
         return None
     keep = set()
     for ent in arr:
@@ -1060,6 +1066,21 @@ def _grade_by_llm(items, q, cfg, rid):
         if 1 <= i <= len(items) and ent.get("topic_ok") and ent.get("province_ok", True):
             keep.add(i - 1)
     return keep
+
+
+def _demote_official(entry, log, tag, rid):
+    """official 降为 unknown 保留（ADR-0090，宁少一条、不错一条）。
+
+    _take 内词表无从判定（W-05）与池级判定不可用（W-12）共用：字段更新
+    只此一处，避免两处成形的降级逻辑改漏。
+    """
+    if entry.get("tier") != "official":
+        return entry
+    entry["tier"] = "unknown"
+    entry["official"] = False
+    log("[%s] %s | %s | %s", rid, tag,
+        entry.get("domain") or "", str(entry.get("title") or "")[:40])
+    return entry
 
 
 def search(question, cfg, rid="-", provinces=None):
@@ -1147,13 +1168,7 @@ def search(question, cfg, rid="-", provinces=None):
                     LOG.info("[%s] W-05 丢弃非主题条目 | tier=%s | %s | %s",
                              rid, tier, domain, str(res.get("title") or "")[:40])
                     continue
-            elif not grade and tier == "official":
-                # grade 关 + 词表 miss（ADR-0090）：主题无从判定时不得 fail-open 放行——
-                # official 降为 unknown 保留进池当参考，宁少一条、不错一条。
-                LOG.info("[%s] W-05 主题无从判定，official 降级 | %s | %s",
-                         rid, domain, str(res.get("title") or "")[:40])
-                tier = "unknown"
-            kept.append({
+            row = {
                 "title": str(res.get("title") or url)[:120],
                 "url": url,
                 "content": content[:_CONTENT_CLIP],
@@ -1161,7 +1176,13 @@ def search(question, cfg, rid="-", provinces=None):
                 "tier": tier,
                 "official": tier == "official",
                 "published": _norm_date(res.get("published_date") or res.get("published")),
-            })
+            }
+            if not terms and not grade and row["tier"] == "official":
+                # grade 关 + 词表 miss（ADR-0090）：主题无从判定时不得 fail-open 放行——
+                # official 降为 unknown 保留进池当参考，宁少一条、不错一条。
+                row = _demote_official(row, LOG.info,
+                                       "W-05 主题无从判定，official 降级", rid)
+            kept.append(row)
         return kept
 
     pool = []
@@ -1194,9 +1215,9 @@ def search(question, cfg, rid="-", provinces=None):
             n_deg = 0
             for x in pool:
                 if x["tier"] == "official":
-                    x["tier"] = "unknown"
-                    x["official"] = False
                     n_deg += 1
+                    _demote_official(x, LOG.warning,
+                                     "W-12 语义判定不可用，official 降级", rid)
             LOG.warning("[%s] W-12 语义判定不可用，official 降级 %d 条", rid, n_deg)
         else:
             dropped = [x for i, x in enumerate(pool) if i not in keep]
