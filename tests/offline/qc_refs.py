@@ -549,6 +549,47 @@ def main():
     check("无查无出处数字 → 不加任何声明", _u == "", _u)
 
     print("")
+    print("ADR 编号一致性（改号漏网三连后按定律五补的离线断言，2026-12-17）")
+    print("")
+
+    # 0082→0089 漏两处、清零后 0081→0091 又漏 websearch.py:581——同一型漏网连踩
+    # 三次，靠人眼 grep 已不可靠，把编号/引用一致性写成断言，改一次跑一次。
+    import re as _re
+
+    _by_no = {}
+    for _fn in os.listdir(os.path.join(_root, "docs", "adr")):
+        _m = _re.match(r"(\d{4})-", _fn)
+        if _m:
+            _by_no.setdefault(_m.group(1), []).append(_fn)
+    # 豁免两张历史撞号：0023 已在 AGENTS.md 登记；0037（云端运维底座 vs
+    # 库隔离锚点，2026-12-17 新发现）待裁决，裁决改号后从豁免表移除。
+    _dup = {k: v for k, v in _by_no.items()
+            if len(v) > 1 and k not in ("0023", "0037")}
+    check("编号唯一：docs/adr/ 无未登记撞号（豁免 0023/0037）", not _dup, str(_dup))
+
+    # 引用存在：全仓 ADR-XXXX 必须指向存在的编号文件。豁免 0066/0068——
+    # AGENTS.md 尾部清单里有决策记录，但 docs/adr/ 一直缺文件（待补文或改引）。
+    _miss_ok = ("0066", "0068")
+    _skip = {".git", ".scratch", ".venv", "__pycache__",
+             "test_results", ".qc_tmp", "logs", "node_modules"}
+    _pat = _re.compile(r"ADR-(\d{4})")
+    _missing = {}
+    for _dp, _dns, _fns in os.walk(_root):
+        _dns[:] = [d for d in _dns if d not in _skip]
+        for _fn in _fns:
+            try:
+                _txt = open(os.path.join(_dp, _fn), encoding="utf-8",
+                            errors="ignore").read()
+            except OSError:
+                continue
+            for _no in set(_pat.findall(_txt)):
+                if _no not in _by_no and _no not in _miss_ok:
+                    _missing.setdefault(_no, []).append(
+                        os.path.relpath(os.path.join(_dp, _fn), _root))
+    check("引用存在：ADR-XXXX 全部指向存在的编号文件（豁免 0066/0068）",
+          not _missing, str(_missing)[:160])
+
+    print("")
     if FAIL:
         print("未通过 %d 项：%s" % (len(FAIL), "、".join(FAIL)))
         return 1

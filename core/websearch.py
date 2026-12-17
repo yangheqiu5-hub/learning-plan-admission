@@ -578,7 +578,8 @@ def _rules(w, key, default):
 
 
 # 整域覆盖所有高校（含独立学院/转载站），不能作为官方域规则：edu.cn 里的
-# 招生章程 PDF、外省院校转载页曾以 official 进证据（河北四问，ADR-0081）。
+# 招生章程 PDF、外省院校转载页曾以 official 进证据（ADR-0091 河北四问；
+# edu.cn 整域不算官方的口径见 ADR-0081）。
 _BROAD_OFFICIAL = ("edu.cn",)
 
 

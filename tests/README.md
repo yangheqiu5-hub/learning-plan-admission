@@ -9,7 +9,7 @@
 
 | 脚本 | 覆盖 |
 |---|---|
-| `qc_refs.py` | 引用/角标、编号校正、联网解析等离线一致性 |
+| `qc_refs.py` | 引用/角标、编号校正、联网解析、ADR 编号/引用一致性等离线断言 |
 | `qc_occupation.py` | 职业大典字典加载、别名、卡片 |
 | `qc_admin_metrics.py` / `qc_admin_search.py` | 管理台指标、搜索、CSV、坏文件容错 |
 | `qc_admission_backtest.py` / `qc_admission_check.py` | 录取冲稳保回测与口径校验 |
