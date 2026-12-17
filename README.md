@@ -93,6 +93,7 @@ Windows 用仓库里的 `deploy/admin_tunnel.bat`（断线 5 秒重连、重复�
 
 只启动网页：`python server.py`（旧的 `start.bat` 已移入 `backup-launchers/`）
 只启动桥接：`..\rag\kotaemon\start_rag.bat`
+检索桥接代码在独立仓库：[yangheqiu5-hub/qicheng-rag-bridge](https://github.com/yangheqiu5-hub/qicheng-rag-bridge)（kotaemon fork，含 `rag_bridge.py`），不在本仓；语料不入库，由 `upload_kotaemon.py` 从本地语料源树增量导入。
 启动复刻实验台（可选）：`lab\start_lab.bat` → `http://127.0.0.1:8778/`——独立服务，不经判定/检索/档案，双智能体（学科规划/高考选科）剧本驱动，收口分两层：聊天简版 +「生成规划报告」出九板块详版。
 
 脚本会优先使用项目自带的 `.venv`（Python 3.13），没有则退回系统 Python。重装依赖：
