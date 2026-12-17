@@ -1,4 +1,4 @@
-"""联网 official 结果的主题/归属线上探针（ADR-0081/0089）。
+"""联网 official 结果的主题/归属线上探针（ADR-0091/0089）。
 
 手工探针，不进 deploy/push.sh：它要真打 Tavily、烧配额，返回又随日期变化，
 所以只断言一条不变量——**官方条目必须命中查询主题词，且外省院校站/转载页
@@ -27,7 +27,7 @@ sys.stdout = io.TextIOWrapper(sys.stdout.buffer, encoding="utf-8", errors="repla
 from core import websearch as _ws  # noqa: E402
 from core.config import CONFIG_PATH  # noqa: E402
 
-# 河北四问：这四条是 ADR-0081 的起因，每次探针都必须先跑。
+# 河北四问：这四条是 ADR-0091 的起因，每次探针都必须先跑。
 FOUR = ("河北 等级赋分怎么算", "河北 赋分政策", "河北 高考赋分办法", "河北 再选科目 等级赋分")
 
 
@@ -68,7 +68,7 @@ def probe(q, cfg):
 
 
 def main():
-    ap = argparse.ArgumentParser(description="联网 official 主题/归属线上探针（ADR-0081/0089）")
+    ap = argparse.ArgumentParser(description="联网 official 主题/归属线上探针（ADR-0091/0089）")
     ap.add_argument("--config", default=os.environ.get("QICHENG_CONFIG") or CONFIG_PATH,
                     help="config.json 路径（默认 core.config.CONFIG_PATH，可用环境变量 "
                          "QICHENG_CONFIG 指定生产配置）")
@@ -99,7 +99,7 @@ def main():
     queries = list(FOUR) + ["%s 赋分政策" % p for p in provs]
 
     print("")
-    print("联网 official 主题/归属探针（ADR-0081）")
+    print("联网 official 主题/归属探针（ADR-0091）")
     print("  查询 %d 条（四问 %d + 省级 %d）| 并发 %d | max_results=%s"
           % (len(queries), len(FOUR), len(provs), max(1, args.workers), w.get("max_results")))
     print("")

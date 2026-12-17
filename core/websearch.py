@@ -147,7 +147,7 @@ _POLICY_TOPICS = ("选科", "选考", "高考", "赋分", "等级考", "合格�
                   "志愿", "录取", "分数线", "批次", "强基", "综合评价")
 # 政策题分层判据（2026-12-10，ADR-0073 补四收口）：_POLICY_TOPICS 里的词按
 # 「是否自带政策对象」分两档。两处消费：server._policy_need（判政策题）与
-# 本模块 _topic_terms（联网结果逐条核主题，ADR-0081）——前者整表参与追问
+# 本模块 _topic_terms（联网结果逐条核主题，ADR-0091）——前者整表参与追问
 # 判定/借主语，后者强词命中即只取强词，口径见各自函数注释（定律一）。
 #   强词：本身就是政策对象（赋分/录取…），单命中即政策题；
 #   话题词：只是领域背景（选科/高考/报考），「选科时特别纠结怎么办」问的是
@@ -604,7 +604,7 @@ def _official_for(provs, official, pdom):
 
 # include_domains 要的是「只搜这里」的主机，不是打档用的规则：整域规则 gov.cn
 # 外发出去等于把所有省级政府站一起放进来——实测河北题检回福建教育厅问答、
-# 雄安官网。所以外发时把 gov.cn 换成门户主机，打档仍用 tier_rules（ADR-0081）。
+# 雄安官网。所以外发时把 gov.cn 换成门户主机，打档仍用 tier_rules（ADR-0091）。
 _NATIONAL_FETCH = ("www.gov.cn", "moe.gov.cn", "yz.chsi.com.cn")
 
 
@@ -867,7 +867,7 @@ def _fetch(q, w, rid, include_domains, timeout):
     return data.get("results") or []
 
 
-# 同义写法（ADR-0071 同链路，ADR-0081 复测补）：查询说「选科」，官方文件标题
+# 同义写法（ADR-0071 同链路，ADR-0091 复测补）：查询说「选科」，官方文件标题
 # 偏偏写「选考科目要求」。不互认时河北《2024年拟在河北招生的普通高校招生专业
 # 选考科目要求》——最对题的那份官方文件——被当成非主题丢掉，转载站反而上位。
 _TOPIC_SYNONYM = {"选科": ("选考",), "选考": ("选科",)}
@@ -946,7 +946,7 @@ def _topic_terms(query):
 
     同义写法一起进表：terms 里同时有「选科」「选考」，标题写哪个都算命中。
     表内一个词都没有、但说法别名命中的（科目选择/3+1+2 这类），映射回主题词；
-    否则 terms 为空，逐条过滤会整体失效（ADR-0081 复测）。
+    否则 terms 为空，逐条过滤会整体失效（ADR-0091 复测）。
     """
     q = str(query or "")
     strong = [t for t in _POLICY_TOPIC_STRONG if t in q]
@@ -1090,7 +1090,7 @@ def search(question, cfg, rid="-", provinces=None):
     打三档标签。问题原样作为查询词——编排层已保证只在「本地没有」时才来。
 
     official_first 打开时先限定官方域搜一次（超时压到 6 秒），搜到的条目逐条
-    按查询主题词核对（ADR-0081，如问河北赋分却搜到招标公告/招生章程 PDF），
+    按查询主题词核对（ADR-0091，如问河北赋分却搜到招标公告/招生章程 PDF），
     不足 max_results 时用全网结果补位；补位结果仍按域名打 tier——凡不在官方
     域表里的就是 unknown，转载页不会因为落在 edu.cn 就继承 official。
     """
@@ -1115,7 +1115,7 @@ def search(question, cfg, rid="-", provinces=None):
                  rid, "、".join(provs), "问题点名" if named else "档案兜底",
                  "、".join(pdom))
     t_all = time.time()
-    # 有省份时官方域只剩「国家层面 + 该省考试机构域」（ADR-0081）：他省考试院
+    # 有省份时官方域只剩「国家层面 + 该省考试机构域」（ADR-0091；edu.cn 见 ADR-0081）：他省考试院
     # 与整套 edu.cn 都不再升格为 official；回落到全网的结果同样按此打档。
     tier_rules = _official_for(provs, official, pdom)
     # 只对 official_first 的调用逐条核主题：详细规划/直答检索靠的是召回，
@@ -1147,9 +1147,10 @@ def search(question, cfg, rid="-", provinces=None):
             seen.add(url)
             domain = _host(url)
             tier = _tier(domain, tier_rules, unofficial)
+            national = in_prov = False
             if provs:
                 # 整域规则 gov.cn 同时覆盖省级 *.gov.cn——「河北」题挂上开封市政府、
-                # 12371 党建网就是这么来的（ADR-0081 复测）。判定沿用挂链闸门同一套
+                # 12371 党建网就是这么来的（ADR-0091 复测）。判定沿用挂链闸门同一套
                 # （ADR-0071/0075）：国家层面看 is_national_domain，本省看省域表别名。
                 national = is_national_domain(domain) or domain.endswith(".www.gov.cn")
                 in_prov = domain_in_province(domain, provs)
@@ -1158,15 +1159,6 @@ def search(question, cfg, rid="-", provinces=None):
                     # （河北题里的福建教育厅问答）。高校站/媒体站仍留 unknown 作参考。
                     LOG.info("[%s] W-05 丢弃他省政府站 | %s | %s",
                              rid, domain, str(res.get("title") or "")[:40])
-                    continue
-                if tier == "official" and not (national or in_prov):
-                    tier = "unknown"
-            # official 条目只看标题（ADR-0081 线上补强）：正文顺带一句主题词
-            # 不能让它冒充政策依据；非 official 条目仍用标题 + 正文，留住转载页的召回。
-            if terms:
-                if not _topic_hit(res, terms, title_only=(tier == "official")):
-                    LOG.info("[%s] W-05 丢弃非主题条目 | tier=%s | %s | %s",
-                             rid, tier, domain, str(res.get("title") or "")[:40])
                     continue
             row = {
                 "title": str(res.get("title") or url)[:120],
@@ -1177,6 +1169,19 @@ def search(question, cfg, rid="-", provinces=None):
                 "official": tier == "official",
                 "published": _norm_date(res.get("published_date") or res.get("published")),
             }
+            # 降级统一走 _demote_official（ADR-0090）：字段更新只此一处，
+            # 日后加第三字段不会在此处漏改。
+            # ① 他省 official 域（非国家、非本省）：降为 unknown 保留作参考。
+            if provs and row["tier"] == "official" and not (national or in_prov):
+                row = _demote_official(row, LOG.info,
+                                       "W-05 他省 official 降级", rid)
+            # official 条目只看标题（ADR-0091 线上补强）：正文顺带一句主题词
+            # 不能让它冒充政策依据；非 official 条目仍用标题 + 正文，留住转载页的召回。
+            if terms:
+                if not _topic_hit(res, terms, title_only=(row["tier"] == "official")):
+                    LOG.info("[%s] W-05 丢弃非主题条目 | tier=%s | %s | %s",
+                             rid, row["tier"], domain, str(res.get("title") or "")[:40])
+                    continue
             if not terms and not grade and row["tier"] == "official":
                 # grade 关 + 词表 miss（ADR-0090）：主题无从判定时不得 fail-open 放行——
                 # official 降为 unknown 保留进池当参考，宁少一条、不错一条。
