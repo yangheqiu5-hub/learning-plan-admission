@@ -3689,7 +3689,7 @@ def main():
     st = bridge_status(cfg)
     print("  RAG ：%s" % (("桥接" + st + " " + cfg["rag"]["url"]) if st else "未配置 → 模拟检索"))
     if st in ("未启动", "加载中（稍等 20—80 秒）"):
-        print("        提示：双击 start_all.bat 可一并拉起知识库桥接")
+        print("        提示：双击 start_single.bat 可一并拉起知识库桥接（单终端）")
     _proxy = str((cfg.get("app") or {}).get("trusted_proxy_header") or "").strip()
     if _proxy:
         if host in ("127.0.0.1", "::1", "localhost"):
