@@ -41,7 +41,7 @@ DEFAULT_UNOFFICIAL = ("zhihu.com", "baike.baidu.com", "baijiahao.baidu.com",
 # 不裁的话 max_results 条 × 每条约 2k 字符会直接把提示词撑大。
 _CONTENT_CLIP = 1200
 
-# 排序档位（ADR-0082）：official 永远在前，同档内按发布日期取新。
+# 排序档位（ADR-0089）：official 永远在前，同档内按发布日期取新。
 _TIER_RANK = {"official": 0, "unknown": 1, "unofficial": 2}
 
 # 学段无关词表（ADR-0052 详细规划链）：目标学段是 key 时，正文/标题出现 value
@@ -714,7 +714,7 @@ def _norm_date(raw):
     return ""
 
 
-# search_depth 降级状态（ADR-0082）：advanced 是 2 credits，部分 key/套餐直接
+# search_depth 降级状态（ADR-0089）：advanced 是 2 credits，部分 key/套餐直接
 # 回 HTTP 432（实测 2026-12-14 全量探针 20/35 查询空手就是它造成的）。
 # 第一次撞上就永久退回 basic，避免每条查询都先失败一次。
 _DEPTH = {"degraded": False}
@@ -801,7 +801,7 @@ def _fetch(q, w, rid, include_domains, timeout):
         body = {
             "query": q[:400],
             # 默认 basic：advanced 召回更宽（长尾政策原文更好）但要 2 credits，
-            # 实测把套餐用量烧穿后整条检索 432 全灭（ADR-0082）。要精度就把
+            # 实测把套餐用量烧穿后整条检索 432 全灭（ADR-0089）。要精度就把
             # web_search.search_depth 写成 advanced，撞额度会自动退回 basic。
             "search_depth": depth,
             "max_results": limit,
@@ -887,7 +887,7 @@ _BOCHA_URL = "https://api.bocha.cn/v1/web-search"
 
 
 def _fetch_bocha(q, w, rid, include_domains, timeout):
-    """第二路检索（ADR-0082）：博查返回 isNavigational 与 datePublished。
+    """第二路检索（ADR-0089）：博查返回 isNavigational 与 datePublished。
 
     只作兜底：Tavily 失败/空手时才顶上，两路同时打会让延迟与费用翻倍，
     而 Tavily 正常时的召回够用。`isNavigational=true` 直接丢——那正是
@@ -929,7 +929,7 @@ def _fetch_bocha(q, w, rid, include_domains, timeout):
 
 
 def _fetch_any(q, w, rid, include_domains, timeout):
-    """Tavily 为主，失败或空手时让博查顶上（ADR-0082）。"""
+    """Tavily 为主，失败或空手时让博查顶上（ADR-0089）。"""
     raw = _fetch(q, w, rid, include_domains, timeout)
     if raw:
         return raw
@@ -969,14 +969,16 @@ def _topic_terms(query):
 
 
 def _topic_hit(item, terms, title_only=False):
-    """单条结果是否命中主题词；terms 为空 = 无从判断，放行。
+    """单条结果是否命中主题词；terms 为空 = 无从判断，一律不命中（ADR-0090）。
+
+    早先 terms 为空时 fail-open 放行，词表外的问法一来逐条过滤整体失效。
+    现在不放行：grade 关时由 _take 把 official 降为 unknown，grade 开时词表
+    根本不参与判定（语义判定是主判据）。
 
     标题优先：official 条目与 PDF 都只看标题。实测两类正文噪声——PDF 抽取乱序
     （河北那条招生章程），以及「夏季高考调整优化实施方案政策问答」正文顺带提
     一句赋分（山东 sdzk.cn）；标题才是这条结果的主题声明。
     """
-    if not terms:
-        return True
     title = str((item or {}).get("title") or "")
     content = str((item or {}).get("content") or "")
     url = str((item or {}).get("url") or "").lower().split("?")[0]
@@ -994,19 +996,28 @@ def _topic_hit(item, terms, title_only=False):
     return True
 
 
-# 语义相关性判定（ADR-0082）：字符串词表只能覆盖已知写法（「选科」vs「选考科目」
-# 就漏了一次）。打开 topic_grade 时把候选交给模型判「是否在讲该问题所指的政策」，
-# 失败一律退回字符串规则——判定层是加分项，不能因为它把整条检索判死。
+# 语义相关性判定（ADR-0090）：主题判定的主判据，不依赖封闭词表。
+# 判定不可用（异常/空输出/坏 JSON）→ 返回 None，调用方保守降级（official 降 unknown），
+# 绝不退回词表——词表 miss 时的 fail-open 整池放行就是这条链出过的生产事故。
 _GRADE_SYS = (
-    "你是检索结果相关性判定器。给定一个家长的问题与若干网页结果，判断每条结果是否在讲"
-    "该问题所指的教育政策主题：省份、考试类型、学段都要对得上。栏目首页/站内导航/"
-    "招标公示/成人高考/自考/考研/教师资格等无关业务一律算不相关。"
-    "只输出 JSON：{\"keep\": [序号, ...]}，不要解释。"
+    "你是检索结果相关性判定器。给定一个家长的问题与若干网页结果，逐条判断该结果是否在讲"
+    "该问题所指的教育政策：\n"
+    "1. topic_ok：主题对得上（同一政策事项；栏目首页/站内导航/招标公示/成人高考/自考/"
+    "考研/教师资格/军士等无关业务一律 false）；\n"
+    "2. province_ok：问题点名省份时，结果讲的是同一个省（国家层面文件算 true）；"
+    "问题没点名省份时一律 true；\n"
+    "3. 现行有效性：已过期的报名/缴费/公示通知不算相关（topic_ok=false）。\n"
+    "只输出 JSON 数组：[{\"i\":1,\"topic_ok\":true,\"province_ok\":true,\"reason\":\"20字内\"}]，"
+    "每条结果一项，不要输出数组以外的任何内容。"
 )
 
 
 def _grade_by_llm(items, q, cfg, rid):
-    """返回要保留的下标集合；判定不可用时返回 None（调用方退回主题词规则）。"""
+    """模型逐条判主题/属地，返回要保留的下标集合（三态，ADR-0090）。
+
+    - set（可为空集）：判定成功；空集 = 模型判全部不相关，调用方清空池走 W-02；
+    - None：判定不可用（异常/空输出/坏 JSON），调用方保守降级，绝不回退词表。
+    """
     if not items:
         return None
     try:
@@ -1021,21 +1032,33 @@ def _grade_by_llm(items, q, cfg, rid):
     msgs = [{"role": "system", "content": _GRADE_SYS},
             {"role": "user", "content": "问题：%s\n\n结果：\n%s" % (q, "\n".join(lines))}]
     try:
-        text = _llm.llm_complete(cfg, msgs, max_tokens=200, temperature=0.0, timeout=8)
+        text = _llm.llm_complete(cfg, msgs, max_tokens=500, temperature=0.0, timeout=8)
     except Exception as exc:
-        LOG.warning("[%s] W-12 主题语义判定失败，退回主题词规则：%s: %s", rid,
+        LOG.warning("[%s] W-12 语义判定不可用（%s: %s）", rid,
                     type(exc).__name__, str(exc)[:100])
         return None
-    keep = set()
-    for raw in re.findall(r"\d+", str(text or "")):
-        i = int(raw)
-        if 1 <= i <= len(items):
-            keep.add(i - 1)
-    if not keep:
-        # 模型回空/格式坏：不能据此清空结果，退回字符串规则更安全
-        LOG.warning("[%s] W-12 主题语义判定无有效输出，退回主题词规则 | 原文=%s",
-                    rid, str(text or "")[:80])
+    raw = str(text or "")
+    m = re.search(r"\[.*\]", raw, re.S)
+    if not m:
+        LOG.warning("[%s] W-12 语义判定输出无 JSON 数组 | 原文=%s", rid, raw[:80])
         return None
+    try:
+        arr = json.loads(m.group(0))
+    except Exception:
+        LOG.warning("[%s] W-12 语义判定 JSON 解析失败 | 原文=%s", rid, raw[:80])
+        return None
+    if not isinstance(arr, list):
+        return None
+    keep = set()
+    for ent in arr:
+        if not isinstance(ent, dict):
+            continue
+        try:
+            i = int(ent.get("i"))
+        except Exception:
+            continue
+        if 1 <= i <= len(items) and ent.get("topic_ok") and ent.get("province_ok", True):
+            keep.add(i - 1)
     return keep
 
 
@@ -1076,9 +1099,10 @@ def search(question, cfg, rid="-", provinces=None):
     tier_rules = _official_for(provs, official, pdom)
     # 只对 official_first 的调用逐条核主题：详细规划/直答检索靠的是召回，
     # 多核一遍会把学习计划类结果误杀。
-    # topic_grade 打开时字符串门槛让位给模型判定（选科↔选考科目这类写法差异
-    # 只有语义能兜住）；模型不可用时仍用 terms 兜底，所以两条都留。
-    grade = bool(w.get("topic_grade")) and bool(w.get("official_first"))
+    # topic_grade 默认开（ADR-0090）：主题判定以模型语义判定为主，字符串词表只在
+    # grade 关（显式 topic_grade=false 的实验回退）时使用；模型不可用时保守降级
+    # （official 降 unknown），不再回退词表——词表 miss 的 fail-open 是事故根因。
+    grade = bool(w.get("topic_grade", True)) and bool(w.get("official_first"))
     terms = _topic_terms(q) if (w.get("official_first") and not grade) else []
     cap = limit * 2 if grade else limit
     seen = set()
@@ -1118,10 +1142,17 @@ def search(question, cfg, rid="-", provinces=None):
                     tier = "unknown"
             # official 条目只看标题（ADR-0081 线上补强）：正文顺带一句主题词
             # 不能让它冒充政策依据；非 official 条目仍用标题 + 正文，留住转载页的召回。
-            if terms and not _topic_hit(res, terms, title_only=(tier == "official")):
-                LOG.info("[%s] W-05 丢弃非主题条目 | tier=%s | %s | %s",
-                         rid, tier, domain, str(res.get("title") or "")[:40])
-                continue
+            if terms:
+                if not _topic_hit(res, terms, title_only=(tier == "official")):
+                    LOG.info("[%s] W-05 丢弃非主题条目 | tier=%s | %s | %s",
+                             rid, tier, domain, str(res.get("title") or "")[:40])
+                    continue
+            elif not grade and tier == "official":
+                # grade 关 + 词表 miss（ADR-0090）：主题无从判定时不得 fail-open 放行——
+                # official 降为 unknown 保留进池当参考，宁少一条、不错一条。
+                LOG.info("[%s] W-05 主题无从判定，official 降级 | %s | %s",
+                         rid, domain, str(res.get("title") or "")[:40])
+                tier = "unknown"
             kept.append({
                 "title": str(res.get("title") or url)[:120],
                 "url": url,
@@ -1158,15 +1189,22 @@ def search(question, cfg, rid="-", provinces=None):
     if grade and pool:
         keep = _grade_by_llm(pool, q, cfg, rid)
         if keep is None:
-            pool = [x for x in pool
-                    if _topic_hit(x, _topic_terms(q), title_only=(x["tier"] == "official"))]
+            # 判定不可用（ADR-0090）：保守降级——official 降为 unknown 保留，
+            # 绝不退回封闭词表（词表 miss = fail-open 整池放行的根因），也不整池清空。
+            n_deg = 0
+            for x in pool:
+                if x["tier"] == "official":
+                    x["tier"] = "unknown"
+                    x["official"] = False
+                    n_deg += 1
+            LOG.warning("[%s] W-12 语义判定不可用，official 降级 %d 条", rid, n_deg)
         else:
             dropped = [x for i, x in enumerate(pool) if i not in keep]
             for x in dropped[:4]:
-                LOG.info("[%s] W-12 语义判定丢弃 | %s | %s",
+                LOG.info("[%s] W-05 语义判定丢弃非主题 | %s | %s",
                          rid, x["domain"], x["title"][:40])
             pool = [x for i, x in enumerate(pool) if i in keep]
-    # 同档内新者优先（ADR-0082）：先按日期倒序，再稳定按档位——旧年度的
+    # 同档内新者优先（ADR-0089）：先按日期倒序，再稳定按档位——旧年度的
     # 实施方案不该压过今年更新的问答，但 official 仍永远排在 unknown 前面。
     pool.sort(key=lambda x: x.get("published") or "", reverse=True)
     pool.sort(key=lambda x: _TIER_RANK.get(x["tier"], 9))

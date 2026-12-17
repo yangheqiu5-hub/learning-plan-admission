@@ -2407,10 +2407,12 @@ doc/企微问答知识库.xlsx  394 条阿留/e生涯实测问答（字数基准
   《XX 省高考综合改革实施方案》一起删）。（2）博查第二路 _fetch_bocha：Tavily 失败/空手
   才顶上（W-10），isNavigational=true 直接丢（W-11，正是「考生咨询台/普通高考」这类
   栏目页），datePublished 归一，域限定走 include（逗号分隔，根域/子域可控）；
-  web_search.bocha_api_key 留空则整条不生效、不外发。（3）topic_grade 语义判定（默认关，
-  W-12）：字符串门槛让位，候选池扩到 2×max_results，_grade_by_llm 一次批量判「省份/
-  考试类型/学段都对上」，失败/回空/格式坏一律退回 _topic_hit。（4）_exc_text 把 HTTP
-  响应体写进日志。
+  web_search.bocha_api_key 留空则整条不生效、不外发。（3）topic_grade 语义判定 ~~默认关~~
+  **2026-12-17 默认开（ADR-0090，见文末新增段）**：字符串门槛让位，候选池扩到
+  2×max_results，_grade_by_llm 一次批量判「省份/考试类型/学段都对上 + 现行有效性」，
+  ~~失败/回空/格式坏一律退回 _topic_hit~~ **判定不可用时 official 降级 unknown 保留
+  （W-12 单一语义），绝不回退词表；模型判全部不相关（合法空数组）则清空走 W-02**。（4）
+  _exc_text 把 HTTP 响应体写进日志。
 【口径】宁可少一条官方依据，不挂错政策依据（「错依据」降级为「少一条」）。失效方向：
   词表封闭必然漏新写法；栏目页/无标题 PDF 被丢是范式上限；属地靠拼音别名覆盖不了地市
   （雄安 xiongan.gov.cn、石家庄 sjz.gov.cn 会被当他省政府站丢）。业界也没有零错范式
@@ -2461,5 +2463,39 @@ doc/企微问答知识库.xlsx  394 条阿留/e生涯实测问答（字数基准
   「选科报考」通知，栏目页消失。
 【残留】① 年份/语义词表判不了：「河北 选科怎么选」的 official 里仍有
   「我省2023年高考统考考生选科和交费工作将于5月5日开始」——标题含「选科」过词表关，
-  但内容是报考交费通知且年份旧；判语义要开 topic_grade。② 词表之外的新说法仍会漏，
-  每次线上出现同类漏网，先加离线用例再补别名/同义。
+  但内容是报考交费通知且年份旧；~~判语义要开 topic_grade~~ **2026-12-17 已默认开
+  （ADR-0090），判现行有效性也写进了判定 prompt**。② ~~词表之外的新说法仍会漏~~
+  **已收口（ADR-0090）：主题判定改为模型语义主判定，词表仅在显式 topic_grade=false
+  的回退口径下生效**，每次线上出现同类漏网，先加离线用例再补别名/同义。
+
+【2026-12-17 联网判定四轴分层与语义主判定（ADR-0090，本段为口径正本）】
+【背景】ADR-0081/0082/0089 之后 35 查询违规 0，但主题判据仍是封闭词表，且有两处
+  fail-open：①`_take` 内 `if terms and not _topic_hit(...)`——terms 空时过滤被短路跳过；
+  ②`_grade_by_llm` 失败回落 `_topic_terms` + `_topic_hit` 的 `if not terms: return True`。
+  词表 miss 时两条路都整池放行，「域名对、主题错」的假官方依据由此进来。
+【决策】四轴各用各的信号：权威=域名规则表（不动）；主题=模型语义主判定；属地=
+  province_official.json 别名（数据侧）；时效=日期排序 + 模型判现行有效性。用户拍板：
+  topic_grade 默认开、模型不可用保守降级（绝不退词表）、合入 main、复用主 llm 段。
+【三态语义（实现关键）】_grade_by_llm 返回 set | None：非空 set=判定成功；**合法空数组
+  []=模型判全部不相关→池清空→走 W-02，不回落词表**；**None=判定不可用→official 降
+  unknown 保留、记 W-12，绝不整池清空、绝不退词表**。输出结构化 JSON
+  `[{"i","topic_ok","province_ok","reason"}]`（容错截取首个 [...]，max_tokens 200→500），
+  废弃 re.findall(r"\d+")。_topic_hit 删除 `if not terms: return True` 放行分支（调用点
+  不依赖，属防御性收口）。W-12 收敛为单一语义，逐条丢弃日志并入 W-05。
+【fail-open 收口位置】改动在**调用点**：_take 内 terms 空且 grade 关 → official 降
+  unknown；`keep is None` 分支删除词表回落，改为池内 official 降 unknown。只改
+  _topic_hit 函数体无效（调用点自带短路）。
+【数据侧】province_official.json 补 41 条省会/重点地市拼音别名（河北 sjz/xiongan、
+  河南 kaifeng 等），交叉校验：新别名不得出现在任何省考试机构域名里。
+【验证】tests/offline/qc_web_search_check.py **88 条断言全绿**（新增 a 词表外问法模型
+  逐条判、b grade 关+词表 miss 降级、c 坏 JSON、d 异常、e′ 空数组清空、空 terms 不放行、
+  容错包裹解析、province_ok 丢弃、属地别名矩阵）；qc_refs.py、qc_llm_conf.py(11) 全绿。
+  config.example.json topic_grade=true，make_example.py 钉住该值。
+【线上】qc_web_probe.py 需 Tavily 额度；真实链路词表外问法（「河北 科目怎么搭配」等）
+  的 prepare/chat 验证结果见当次发布记录。
+【残留】栏目页/无标题 PDF 仍被丢（official 只看标题，ADR-0081 方向不变）；属地覆盖
+  仍靠拼音别名，未覆盖地市按「他省/未知」处理；语义判定正确率依赖模型，误判方向
+  由「错放」收敛为「少放」，后续靠探针违规率/空手率回归监控。
+【ADR 编号】分支内 0082-检索引擎参数与第二路与语义判定.md 与既有 0082-省份缺口轮补链.md
+  撞号，2026-12-17 改号 **0089**，websearch.py 7 处 ADR-0082 注释引用同步改为 0089
+  （server.py 两处指向省份补链，未动）。

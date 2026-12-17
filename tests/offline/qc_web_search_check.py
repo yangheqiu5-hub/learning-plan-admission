@@ -1,4 +1,4 @@
-"""联网主题逐条过滤 + 官方域收窄的离线验收（ADR-0081/0082）。
+"""联网主题逐条过滤 + 官方域收窄的离线验收（ADR-0081/0089/0090）。
 
 为什么单独测：河北赋分四问的失败形态是「结果非空、但条条不对题」——招生
 章程 PDF、考试院招标公告、军士/考研公示、外省院校转载页都以 official 进了
@@ -24,8 +24,10 @@ _ORIG_FETCH = _ws._fetch
 _ORIG_POST = _ws._post_json
 
 # 故意带 edu.cn：运行时 config.json 仍列着它，W-09 必须无条件忽略。
+# topic_grade 显式 False：ADR-0090 后语义判定默认开，基础用例固定走字符串回退口径，
+# 语义判定路径由 grade_cases() 单独打桩验收。
 CFG = {"web_search": {"enabled": True, "api_key": "test", "official_first": True,
-                      "max_results": 4, "timeout": 10,
+                      "max_results": 4, "timeout": 10, "topic_grade": False,
                       "official_domains": ["gov.cn", "bjeea.cn", "moe.gov.cn", "edu.cn"]}}
 
 
@@ -90,7 +92,7 @@ def run_http(query, tavily=None, bocha=None, provinces=None, cfg_extra=None,
 
 def engine_cases():
     print("")
-    print("引擎参数与第二路（ADR-0082）")
+    print("引擎参数与第二路（ADR-0089）")
     print("")
 
     _gold = item("https://www.hebeea.edu.cn/a.html", "河北省高考赋分办法", "赋分 折算")
@@ -181,7 +183,7 @@ def engine_cases():
 
 def grade_cases():
     print("")
-    print("主题语义判定（topic_grade，ADR-0082）")
+    print("主题语义判定（topic_grade 默认开，ADR-0090）")
     print("")
 
     _noise = item("https://www.hebeea.edu.cn/js.html", "2026年定向培养军士须知", "高考 招生")
@@ -197,14 +199,97 @@ def grade_cases():
         _ws._grade_by_llm = lambda items, q, cfg, rid: None
         _out, _ = run_http("河北 赋分政策", tavily=[_noise, _gold],
                            cfg_extra={"topic_grade": True})
-        check("语义判定不可用：退回主题词规则（军士须知仍被丢）",
-              len(_out) == 1 and "赋分办法" in _out[0]["title"], titles(_out))
+        check("语义判定不可用：official 降级 unknown 保留，不退回词表（ADR-0090）",
+              len(_out) == 2 and all(x["tier"] == "unknown" and not x["official"] for x in _out),
+              [(x["title"], x["tier"]) for x in _out])
 
         _ws._grade_by_llm = lambda items, q, cfg, rid: None
         _out, _ = run_http("河北 赋分政策", tavily=[_noise, _gold])
-        check("未开 topic_grade：不调模型也不扩候选池", len(_out) == 1, titles(_out))
+        check("显式关闭 topic_grade：不调模型也不扩候选池", len(_out) == 1, titles(_out))
     finally:
         _ws._grade_by_llm = _orig_grade
+
+    print("")
+    print("语义主判定：词表外问法 + 三态（ADR-0090）")
+    print("")
+
+    # 词表外问法（2026-12-17 核实 _topic_terms 为空）：字符串门槛整条失效的场景，
+    # 现在由模型判定接管。
+    check("词表外问法：_topic_terms 为空（「河北 科目怎么搭配」）",
+          _ws._topic_terms("河北 科目怎么搭配") == [])
+    check("词表外问法：_topic_terms 为空（「河北 高中学业水平考试怎么算」）",
+          _ws._topic_terms("河北 高中学业水平考试怎么算") == [])
+
+    import core.llm as _llm_mod
+    _orig_complete = _llm_mod.llm_complete
+    _mix = [
+        item("https://www.hebeea.edu.cn/zb.html", "河北省教育考试院招标公告", "评卷 招标"),
+        item("https://www.hebeea.edu.cn/dp.html", "河北省高考选考科目搭配建议", "选科 搭配"),
+    ]
+    try:
+        # a. 词表外问法 + 模型逐条判：只留对题条目，招标公告丢弃。
+        _llm_mod.llm_complete = lambda cfg, msgs, **kw: (
+            '[{"i":1,"topic_ok":false,"province_ok":true,"reason":"招标公告"},'
+            '{"i":2,"topic_ok":true,"province_ok":true,"reason":"选科搭配"}]')
+        _out, _ = run_http("河北 科目怎么搭配", tavily=list(_mix),
+                           cfg_extra={"topic_grade": True})
+        check("a. 词表外问法：模型逐条判生效（招标丢、对题留且 official）",
+              len(_out) == 1 and "搭配" in _out[0]["title"] and _out[0]["tier"] == "official",
+              [(x["title"], x["tier"]) for x in _out])
+
+        # b. grade 关 + terms 为空：official 不放行，降级 unknown 保留进池。
+        _out, _ = run_http("河北 科目怎么搭配", tavily=list(_mix))
+        check("b. grade 关 + 词表 miss：official 降级 unknown、池不清空",
+              len(_out) == 2 and all(x["tier"] == "unknown" and not x["official"]
+                                     for x in _out),
+              [(x["title"], x["tier"]) for x in _out])
+
+        # c. 模型坏 JSON → official 降级 unknown，条目保留。
+        _llm_mod.llm_complete = lambda cfg, msgs, **kw: "我无法判断这些结果"
+        _out, _ = run_http("河北 科目怎么搭配", tavily=list(_mix),
+                           cfg_extra={"topic_grade": True})
+        check("c. 模型坏 JSON：official 降级 unknown、条目保留",
+              len(_out) == 2 and all(x["tier"] == "unknown" for x in _out),
+              [(x["title"], x["tier"]) for x in _out])
+
+        # d. 模型抛异常 → 同 c。
+        def _boom(cfg, msgs, **kw):
+            raise RuntimeError("stub: llm down")
+        _llm_mod.llm_complete = _boom
+        _out, _ = run_http("河北 科目怎么搭配", tavily=list(_mix),
+                           cfg_extra={"topic_grade": True})
+        check("d. 模型抛异常：official 降级 unknown、条目保留",
+              len(_out) == 2 and all(x["tier"] == "unknown" for x in _out),
+              [(x["title"], x["tier"]) for x in _out])
+
+        # e′. 模型合法空数组 = 判全部不相关：池清空、不回落词表（下游 W-02）。
+        _llm_mod.llm_complete = lambda cfg, msgs, **kw: "[]"
+        _out, _ = run_http("河北 科目怎么搭配", tavily=list(_mix),
+                           cfg_extra={"topic_grade": True})
+        check("e′. 模型判全部不相关（空数组）：结果为空且不回落词表",
+              _out == [], titles(_out))
+
+        # 解析健壮性：JSON 外面裹了解释文字也能抽出数组。
+        _llm_mod.llm_complete = lambda cfg, msgs, **kw: (
+            '好的，判定如下：[{"i":1,"topic_ok":false},{"i":2,"topic_ok":true}] 以上。')
+        _out, _ = run_http("河北 科目怎么搭配", tavily=list(_mix),
+                           cfg_extra={"topic_grade": True})
+        check("容错：解释文字包裹 JSON 数组也能解析",
+              len(_out) == 1 and "搭配" in _out[0]["title"], titles(_out))
+
+        # province_ok=false 的条目同样丢弃。
+        _llm_mod.llm_complete = lambda cfg, msgs, **kw: (
+            '[{"i":1,"topic_ok":true,"province_ok":false,"reason":"讲山东省"},'
+            '{"i":2,"topic_ok":true,"province_ok":true,"reason":"河北选科"}]')
+        _out, _ = run_http("河北 科目怎么搭配", tavily=list(_mix),
+                           cfg_extra={"topic_grade": True})
+        check("属地判定：province_ok=false 的条目丢弃",
+              len(_out) == 1 and "搭配" in _out[0]["title"], titles(_out))
+    finally:
+        _llm_mod.llm_complete = _orig_complete
+
+    check("_topic_hit 空 terms 不再放行（fail-open 收口）",
+          _ws._topic_hit({"title": "河北省高考报名", "content": "高考"}, []) is False)
 
 
 def cases():
@@ -281,6 +366,9 @@ def cases():
 
     _out, _ = run("河北呢", pdom_items=_nz)
     check("无主题词：无从判断 → 4 条全保留", len(_out) == 4, titles(_out))
+    check("无主题词：official 不放行，降级 unknown（ADR-0090）",
+          all(x["tier"] == "unknown" and not x["official"] for x in _out),
+          [(x["domain"], x["tier"]) for x in _out])
 
     _out, _ = run("河北 高考赋分办法",
                   pdom_items=[item("https://www.hebeea.edu.cn/js.html",
