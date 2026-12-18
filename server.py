@@ -670,12 +670,18 @@ def _career_chain_cfg(cfg):
     return c if isinstance(c, dict) else {}
 
 
-def _career_chain_note(question, cfg, answer=""):
+def _career_chain_note(question, cfg, answer="", agent_id=""):
     """对话结尾固定提醒（ADR-0086）：命中触发词时追加 config 的 dialog_text。
 
     只对涉及选科/专业/职业/就业/升学等问题追加；答案里已含该句不重复。
     固定句不含数字与 [n]，不影响 G-12/G-13/G-14 校验。
+
+    升学政策入口一律不追加（2026-12-18 P4）：提醒线是「高中选科→专业→就业」，
+    幼小初政策题无关；「在京务工**就业**材料」命中触发词「就业」会在政策回答
+    末尾冒出选科提醒（2026-12-18 实测）。
     """
+    if agent_id == "policy":
+        return ""
     c = _career_chain_cfg(cfg)
     if not c.get("enabled", True):
         return ""
@@ -963,6 +969,18 @@ def _districts_in(text):
     """文本里点名的区（返回简称集合）。「全市」不在此列（=不过滤哨兵）。"""
     s = str(text or "")
     return {short for short, _full in _DISTRICT_ALIASES if short in s}
+
+
+def _district_full(text):
+    """文本里点名的第一个区（正式名，如「海淀区」）；没点名返回空串。
+
+    用于把会话/档案区拼进检索查询（P1），取正式名便于检索与提示词对齐。
+    """
+    s = str(text or "")
+    for short, full in _DISTRICT_ALIASES:
+        if short in s:
+            return full
+    return ""
 
 
 def _district_of_evidence(e):
@@ -1640,7 +1658,8 @@ class Handler(BaseHTTPRequestHandler):
                     LOG.info("[%s] G-14 数字溯源 | %d 个数字全部能在资料里对上",
                              rid, _nc["numbers"])
             closed = consult.is_closed(text)
-            _cc_note = _career_chain_note(question, cfg, text)
+            _cc_note = _career_chain_note(question, cfg, text,
+                                          agent_id=(agent or {}).get("id") or "")
             if _cc_note:
                 out.append(_cc_note)
                 self._sse_send({"t": _cc_note})
@@ -1946,7 +1965,11 @@ class Handler(BaseHTTPRequestHandler):
                 # 只有模型显式给 false 才生效；缺字段/格式怪一律当在范围内（fail-open）。
                 # 因为 general 桶里同时装着正常教养问题（压力/早恋/住校，N 层 5 条落这里），
                 # 绝不能按「落兜底即跑题」判——那样会误伤一半正题。
+                # 入口内不拦（2026-12-18）：家长在入口里问的是本领域追问（「社保断缴
+                # 还能补救吗」接在非京籍入学社保之后），模型看不到上下文容易判 false；
+                # 入口是用户显式选择，跑题交给 R-03 引导卡，general 落点锁入口硬答。
                 if (ask_round == 0 and not dp_on and not _scope
+                        and not entry_id
                         and bool((cfg.get("routing") or {}).get("scope_gate", True))):
                     LOG.warning("[%s] R-02 业务范围外 | 路由=%s | %s",
                                 rid, agent["name"], qclog.brief(question, 30))
@@ -2007,6 +2030,16 @@ class Handler(BaseHTTPRequestHandler):
             # 「北京的制度定性」，角标 [1][5] 全挂在北京文件上。
             # 用户口径：不管是否追问，当前问题的检索都重新开始，上下文只用于
             # 理解前文（已由上面的 resolve_query 还原成完整问句）。
+            # ── 升学政策入口（2026-12-18 P1）：问句没点名区时把会话/档案区拼进检索词 ──
+            # 实测：「四证里的在京务工就业材料要社保缴到什么时候」接在「非京籍在
+            # 海淀区小升初」之后，问句零区名 → 文件短名单/挑证跨区选了密云/通州/
+            # 顺义细则，海淀细则挑不中，回答只能给各区对照、还误称「海淀政策未收录」。
+            # 只改检索词，提示词仍用原问题（ADR-0066 口径）；证据层 E-15 保留作双保险。
+            if agent.get("id") == "policy" and not _districts_in(search_query):
+                _dq = (_district_full((sess_ctx or {}).get("district") or "")
+                       or _district_full((child or {}).get("district") or ""))
+                if _dq:
+                    search_query = "%s %s" % (_dq, search_query)
             evidence, ev_src, coverage, pool = rag_search(
                 search_query, cfg, rid, top_k=pool_top_k, per_doc_cap=per_doc_cap,
                 agent=agent["id"])
@@ -3290,7 +3323,8 @@ class Handler(BaseHTTPRequestHandler):
                     for i in range(0, len(text), 8):
                         self._sse_send({"t": text[i:i + 8]})
                         time.sleep(0 if FAST else 0.014)
-                _cc_note = _career_chain_note(question, cfg, "".join(out_text))
+                _cc_note = _career_chain_note(question, cfg, "".join(out_text),
+                                              agent_id=(agent or {}).get("id") or "")
                 if _cc_note:
                     out_chars[0] += len(_cc_note)
                     out_text.append(_cc_note)

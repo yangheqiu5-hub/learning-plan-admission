@@ -88,6 +88,7 @@ STATE = {
     "sub_max_seen": 0,
     "asm_max_seen": 0,
     "rag_pick": {},
+    "last_rag_query": "",
 }
 
 
@@ -127,6 +128,7 @@ EV_ADM = [
 
 
 def _fake_rag(q, cfg, rid=None, **kw):
+    STATE["last_rag_query"] = str(q or "")
     ag = kw.get("agent")
     ev = copy.deepcopy(EV_ADM if ag == "admission" else EV_LEARN)
     for i, e in enumerate(ev, 1):
@@ -312,6 +314,32 @@ def main():
               es.get("to") == "admission" and es.get("to_name") == "高中选科"
               and d.get("answer_mode") == "entry_switch",
               json.dumps(es, ensure_ascii=False)[:180])
+
+        # ── P1 检索查询拼会话区（2026-12-18 日志回归）──────────────
+        STATE["last_rag_query"] = ""
+        prepare("四证里的在京务工就业材料要社保缴到什么时候？",
+                {"entry": "policy", "session_slots": {"district": "海淀区", "stage": "小升初"}})
+        check("P1 问句无区 + 会话区海淀 → 检索查询含「海淀区」",
+              "海淀区" in (STATE.get("last_rag_query") or ""),
+              str(STATE.get("last_rag_query"))[:60])
+
+        # ── P2 入口内不触发 R-02 范围门（2026-12-18 日志回归）──────
+        _exps = {a["id"]: a for a in load_experts(cfg=CFG_DATA)}
+        _orig_route = server.route_agent_ex
+        server.route_agent_ex = lambda *a, **k: (
+            _exps.get("general"), "model", "桩：模型判 general 且跑题", False)
+        try:
+            d = prepare("社保中间断缴一个月还能补救吗？", {"entry": "policy"})
+            check("P2 入口内 scope=false → 不拒答、锁 policy",
+                  not d.get("out_of_scope")
+                  and (d.get("agent") or {}).get("id") == "policy",
+                  json.dumps({k: d.get(k) for k in ("out_of_scope", "agent")},
+                             ensure_ascii=False)[:140])
+            d = prepare("社保中间断缴一个月还能补救吗？", {})
+            check("P2 通用入口 scope=false → 仍走范围门（对照）",
+                  d.get("out_of_scope") is True, str(d.get("out_of_scope")))
+        finally:
+            server.route_agent_ex = _orig_route
 
         d = prepare("选科怎么选", {"entry": "admission", "flow": "consult"})
         check("入口 + DEEP（同领域题）：flow=consult 且仍锁 admission",

@@ -75,12 +75,18 @@ def number_check(answer, evidence, extra=""):
     # 逐字段比对，不把全部证据拼成一串：拼接会在字段边界造出不存在的数字
     # （前一条以 2024 结尾、后一条以 05 开头，正文写 4205 也能「对上」）。
     fields = []
+    newest_year = 0
     for e in evidence or []:
         for k in ("content", "title", "src", "doc_no", "publish_date", "year", "org",
                   "section_title", "credibility"):
             v = str(e.get(k) or "")
             if v:
                 fields.append(_digits(v))
+        # 资料最新年份：用于豁免「未来年份提醒」（见下方 seen 循环）
+        for k in ("year", "publish_date"):
+            m = re.search(r"(20\d{2})", str(e.get(k) or ""))
+            if m:
+                newest_year = max(newest_year, int(m.group(1)))
     if extra:
         fields.append(_digits(str(extra)))
     seen, miss = set(), []
@@ -92,6 +98,12 @@ def number_check(answer, evidence, extra=""):
         if not d or any(d in f for f in fields):
             continue
         if _ONE_DIGIT.match(tok):
+            continue
+        # 2026-12-18 P5：未来年份豁免——「2027 年及以后以当年官方公布为准」这类
+        # 提醒句里的年份不可能是政策事实，资料里当然没有（2026-12-18 实测
+        # 幼小初政策题两题各误报一次「2027」）。只豁免**大于资料最新年份**的
+        # 4 位年份；往年年份（如资料 2026 却写 2019 的规定）照常报。
+        if newest_year and re.fullmatch(r"20\d{2}", tok) and int(tok) > newest_year:
             continue
         miss.append(tok)
     return {"numbers": len(seen), "untraceable": miss}

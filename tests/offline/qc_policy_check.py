@@ -200,6 +200,44 @@ def main():
     out = server.append_official_links("见[1]", ev_bj, "东城区幼升小怎么报名", [], agent_id="")
     check("非 policy 且零省名：维持旧口径不过滤（对照）", "bjeea.cn" in out, repr(out))
 
+    # ── 8. 日志回归修复（2026-12-18 P1/P3/P4/P5）──────────────
+    print("\n── 8. 日志回归修复（P1/P3/P4/P5）──")
+    # P1：区全称抽取（检索查询拼区用）
+    check("P1 区全称：「海淀区（本会话已知）」→ 海淀区",
+          server._district_full("海淀区（本会话已知）") == "海淀区",
+          server._district_full("海淀区（本会话已知）"))
+    check("P1 区全称：简称「东城」→ 东城区",
+          server._district_full("东城") == "东城区", server._district_full("东城"))
+    check("P1 区全称：「全市」/无区名 → 空",
+          server._district_full("全市") == ""
+          and server._district_full("幼升小怎么报名") == "")
+    # P3：幼小初材料词进政策词表（is_policy/证据预算）
+    from layers import rag as _rag
+    check("P3 政策词表含四证/社保/务工/非京籍/审核细则",
+          all(w in _rag.POLICY_WORDS for w in ("四证", "社保", "务工", "非京籍", "审核细则")),
+          str([w for w in ("四证", "社保", "务工", "非京籍", "审核细则")
+               if w not in _rag.POLICY_WORDS]))
+    # P4：选科—专业—就业提醒按入口排除
+    _cc = ((CFG_DATA.get("intent") or {}).get("career_chain") or {})
+    check("P4 career_chain 开启（对照前提）", _cc.get("enabled") is True)
+    check("P4 policy 入口不追加选科提醒（「就业」不误触发）",
+          server._career_chain_note("在京务工就业材料要社保缴到什么时候",
+                                    CFG_DATA, agent_id="policy") == "")
+    check("P4 admission 入口照常追加（对照）",
+          "选科" in server._career_chain_note("在京务工就业材料要社保缴到什么时候",
+                                              CFG_DATA, agent_id="admission"),
+          str(server._career_chain_note("在京务工就业材料", CFG_DATA, agent_id="admission"))[:60])
+    # P5：G-14 未来年份豁免
+    from core import refcheck as _rc
+    _ev26 = [{"content": "2026年入学政策全文", "year": "2026"}]
+    _r1 = _rc.number_check("以上为2026年口径，2027年及以后以官方公布为准", _ev26)
+    check("P5 未来年份（2027）不报无据数字", "2027" not in (_r1.get("untraceable") or []),
+          str(_r1))
+    _r2 = _rc.number_check("按2019年的规定执行", _ev26)
+    check("P5 往年年份（2019）照常报", "2019" in (_r2.get("untraceable") or []), str(_r2))
+    _r3 = _rc.number_check("2027年以官方公布为准", [])
+    check("P5 无资料年份时不豁免（保守）", "2027" in (_r3.get("untraceable") or []), str(_r3))
+
     # ── 汇总 ─────────────────────────────────────────────────
     print("\n" + "=" * 50)
     if FAIL:
