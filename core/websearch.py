@@ -145,6 +145,17 @@ def _aspect_of(ref):
 # 角标 [4][5] 全挂在无关内容上。所以短追问必须从上文借主语。
 _POLICY_TOPICS = ("选科", "选考", "高考", "赋分", "等级考", "合格考", "招生",
                   "志愿", "录取", "分数线", "批次", "强基", "综合评价")
+# 幼小初升学主题词（2026-12-18 升学政策入口）：**只供 followup_query 抽上文主题**，
+# 不进 is_short_followup 的判据——「那材料呢」本身零主题，要当追问还原；
+# 若把这些词并进 _POLICY_TOPICS，它会被判成「自带主题」不再还原，检索反而空。
+_XUESHENG_TOPICS = ("幼升小", "小升初", "中考", "中招", "入学", "派位", "学区",
+                    "划片", "报名", "材料", "审核", "学位", "转学", "非京籍",
+                    "京籍", "集体户", "信息采集", "划片入学", "登记入学")
+# 北京区级名（与 server._DISTRICT_ALIASES 同源；本模块不反向依赖 server，
+# 本地列一份。只用于追问还原时补区名，不参与省份判定）。
+BEIJING_DISTRICTS = ("东城", "西城", "朝阳", "丰台", "石景山", "海淀", "门头沟",
+                     "房山", "通州", "顺义", "昌平", "大兴", "怀柔", "平谷",
+                     "密云", "延庆", "燕山", "经开")
 # 政策题分层判据（2026-12-10，ADR-0073 补四收口）：_POLICY_TOPICS 里的词按
 # 「是否自带政策对象」分两档。两处消费：server._policy_need（判政策题）与
 # 本模块 _topic_terms（联网结果逐条核主题，ADR-0091）——前者整表参与追问
@@ -156,6 +167,13 @@ _POLICY_TOPICS = ("选科", "选考", "高考", "赋分", "等级考", "合格�
 _POLICY_TOPIC_STRONG = ("赋分", "等级考", "合格考", "招生", "志愿",
                         "录取", "分数线", "批次", "强基", "综合评价")
 _POLICY_TOPIC_SOFT = ("选科", "选考", "高考", "报考")
+# 升学政策入口（2026-12-18）：幼小初升学政策题的判据。强词单命中即政策题；
+# 软词（入学/报名/材料/审核）必须与 _POLICY_OBJECT_WORDS 共现才算——
+# 「孩子刚入学不适应」「材料买什么」是习惯/生活题，不能因泛词就联网。
+_POLICY_STRONG_XUESHENG = ("幼升小", "小升初", "中考", "中招", "派位", "划片",
+                           "学区", "登记入学", "多校划片", "单校划片", "校额到校",
+                           "公民同招", "非京籍", "集体户", "无房家庭")
+_POLICY_SOFT_XUESHENG = ("入学", "报名", "材料", "审核", "学位", "转学", "信息采集")
 _POLICY_OBJECT_WORDS = ("政策", "规定", "要求", "文件", "办法", "通知", "方案",
                         "时间", "流程", "条件", "限制", "门槛", "资格", "规则",
                         "改革", "变化", "模式", "制度", "标准", "能报", "不能报")
@@ -393,6 +411,10 @@ def followup_query(question, prev_question):
         return q
     topics = [t for t in _POLICY_TOPICS if t in prev]
     if not topics:
+        # 升学政策入口（2026-12-18）：「那材料呢」+「东城区幼升小怎么报名」里，
+        # 主题词全是幼小初词，_POLICY_TOPICS 一个都不中 → 不还原 → 检索零命中。
+        topics = [t for t in _XUESHENG_TOPICS if t in prev]
+    if not topics:
         asp = _aspect_of(prev)
         if asp:
             topics = [asp]
@@ -404,7 +426,14 @@ def followup_query(question, prev_question):
         if t not in seen:
             seen.add(t)
             picked.append(t)
-    return "%s %s" % (q, " ".join(picked[:3]))
+    # 升学政策入口（2026-12-18）：追问不带区名时把上文点到的区补进查询，
+    # 「那材料呢」→「那材料呢 东城 幼升小 报名 材料」，检索才召回该区细则；
+    # 当前追问自带区名（「那西城呢」）时以它为准，不拼上文区。
+    d_hit = ""
+    if not any(d in q for d in BEIJING_DISTRICTS):
+        d_hit = next((d for d in BEIJING_DISTRICTS if d in prev), "")
+    parts = ([d_hit] if d_hit else []) + picked[:3]
+    return "%s %s" % (q, " ".join(parts))
 
 
 def _subject_of(ref):

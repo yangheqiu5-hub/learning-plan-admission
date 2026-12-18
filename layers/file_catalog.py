@@ -179,6 +179,21 @@ def category_of(file_name):
     return str((row or {}).get("cat") or "?")
 
 
+def rel_of(file_name):
+    """文件名 -> rel 相对路径（目录表里没有返回空串）。
+
+    用于按目录段判语料归属（如 升学政策/北京/01-东城区/… 判区），
+    桥接证据的 title/file_name 常常不带路径，靠这张表兜底。
+    """
+    name = str(file_name or "").replace("\\", "/").rsplit("/", 1)[-1]
+    if not name:
+        return ""
+    if not _CATALOG["by_file"]:
+        load_catalog()
+    row = _CATALOG["by_file"].get(name)
+    return str((row or {}).get("rel") or "")
+
+
 def _scope_globs(agent):
     """agent 的 kb_scope globs（含 shared）；None = 不过滤。
 

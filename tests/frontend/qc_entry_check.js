@@ -255,6 +255,30 @@ ok('关闭弹层', q('#entrySheetMask').classList.contains('hidden'));
     el.innerHTML.slice(-220));
 }
 
+/* 12. 升学政策入口 report:false：AI 气泡不出「生成规划报告」（2026-12-18） */
+{
+  const POL = { id: 'policy', name: '升学政策', desc: '幼升小、小升初、中考怎么报名',
+    group: '升学政策', featured: true, report: false, opening: '说说孩子是哪个区。',
+    examples: ['东城区幼升小怎么报名？'] };
+  T.applyHealth({ app: { deep_mode: true }, llm: { ready: true }, rag: { enabled: true },
+    auth: false, entries: [POL, ...HEALTH_ENTRIES], entry_ui: HEALTH_UI });
+  const mkMsg = () => ({ id: 'mpol', role: 'ai', done: true, thinking: false, streaming: false,
+    text: '东城区幼升小报名分三步 [1]。', agent: { id: 'policy', name: '升学政策' },
+    flow: 'direct', evidence: [], trace: [] });
+  const m = mkMsg();
+  T.S.convs = [{ id: 'p1', title: '幼升小', entryId: 'policy', updatedAt: Date.now(), msgs: [m] }];
+  T.S.activeConvId = 'p1'; T.S.msgs = T.S.convs[0].msgs;
+  const el = T.aiEl(m);
+  ok('升学政策入口：气泡不出「生成规划报告」', el.innerHTML.indexOf('生成规划报告') < 0,
+    el.innerHTML.slice(-160));
+  const m2 = mkMsg(); m2.agent = { id: 'admission', name: '高中选科' };
+  T.S.convs = [{ id: 'a1', title: '选科', entryId: 'admission', updatedAt: Date.now(), msgs: [m2] }];
+  T.S.activeConvId = 'a1'; T.S.msgs = T.S.convs[0].msgs;
+  const el2 = T.aiEl(m2);
+  ok('高中选科入口：气泡照常出「生成规划报告」', el2.innerHTML.indexOf('生成规划报告') >= 0,
+    el2.innerHTML.slice(-160));
+}
+
 /* ---------------- 输出 ---------------- */
 setTimeout(() => {
   const bad = out.filter(x => !x.pass);

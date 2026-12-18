@@ -670,7 +670,7 @@ def rag_search(question, cfg, rid=None, hint=None, skip_coverage=False,
             payload["per_doc_cap"] = int(per_doc_cap or rag.get("per_doc_cap") or 3)
             payload["retrieve_k"] = int(rag.get("retrieve_k") or 100)
             payload["quota"] = bool(rag.get("pool_quota", True))
-            # 按官分流（ADR-0023）：升学政策官/职业探索导师走 hybrid（文号、
+            # 按官分流（ADR-0023）：高中选科官/职业探索导师走 hybrid（文号、
             # 政策术语、院校专业名密集），其余官保持 retrieval_mode。
             # 没配 by_agent 或 agent 不在表里 → 回退全局 retrieval_mode。
             by_agent = rag.get("retrieval_mode_by_agent") or {}

@@ -311,7 +311,7 @@ def _profile_province_list(child):
     return child_explicit_province(str((child or {}).get("province") or ""))
 
 
-def append_official_links(text, evidence, question="", profile_province=None):
+def append_official_links(text, evidence, question="", profile_province=None, agent_id=""):
     """正文没自带官方链接时，在末尾补一份「政策原文」清单。
 
     默认只列正文真正引用到的编号，不把检索结果全倒出来；模型已经写出链接的不重复列。
@@ -335,6 +335,12 @@ def append_official_links(text, evidence, question="", profile_province=None):
     cited = {int(m) for m in _LINK_CITE_RE.findall(body)}
     explicit_provs = child_explicit_province(question)
     provs = explicit_provs
+    if not provs and agent_id == "policy":
+        # 升学政策入口=北京库（2026-12-18）：问题只点区名（「东城区幼升小」）不点省名时，
+        # 省闸门按「点名北京」处理——否则 explicit_provs 为空 → 闸门整段跳过 →
+        # 联网条目只要 tier=official（含他省 *.gov.cn）就能挂，踩 ADR-0061 红线。
+        # 边界：家长明说他省（「上海幼升小」）以点名为准，本兜底只在零点名时生效。
+        provs = ["北京"]
     if not provs:
         # ADR-0075：问题没点名省份时用档案省份兜底过滤。否则本地题（本校资源）
         # 会挂上他省考试院的官方链接，家长点开发现答非所问（2026-12-09 实测
@@ -625,6 +631,13 @@ def _policy_need(question, evidence, cfg=None):
             return True
     elif any(t in q for t in getattr(websearch, "_POLICY_TOPICS", ())):
         return True
+    # ④ 幼小初升学（2026-12-18 升学政策入口）：强词单命中即算；软词（入学/报名/
+    #    材料/审核）需与政策对象词共现——「孩子刚入学不适应」是习惯题，不联网。
+    if any(t in q for t in getattr(websearch, "_POLICY_STRONG_XUESHENG", ())):
+        return True
+    if (any(t in q for t in getattr(websearch, "_POLICY_SOFT_XUESHENG", ()))
+            and any(o in q for o in getattr(websearch, "_POLICY_OBJECT_WORDS", ()))):
+        return True
     if _entity_gap(q, evidence, majors=False):
         return True
     try:
@@ -711,6 +724,10 @@ def _health_entries(cfg):
             # 其余/全部走底部弹层，按 group 分组 —— 专家多了也不挤占首屏。
             "group": str(item.get("group") or "其他"),
             "featured": bool(item.get("featured", True)),
+            # 报告入口（2026-12-18 升学政策入口）：report=false 的入口不显示
+            # 「生成规划报告」按钮（政策事实题对话闭环，不带九板块报告）。
+            # 只是前端按钮门，/api/report 本身不按入口拦（与既有报告门在前端一致）。
+            "report": bool(item.get("report", True)),
         })
     return out
 
@@ -739,6 +756,8 @@ def _prepare_split_response(cfg, rid, question, search_query, child, trace, subs
                 it["query"], cfg, rid, top_k=pool_top_k, per_doc_cap=per_doc_cap,
                 agent=ag["id"])
             ev, _dropped = _filter_evidence_by_province(ev, it["query"], rid)
+            ev, _dist_dropped = _filter_evidence_by_district(
+                ev, it["query"], "", child, ag["id"], rid)
         except Exception as exc:
             LOG.warning("[%s] D-02 子问题检索失败（%s），放弃拆分：%s",
                         rid, ag["id"], str(exc)[:120])
@@ -926,6 +945,77 @@ def _province_gap(question, evidence):
     hay = "\n".join("%s\n%s" % (e.get("title") or "", e.get("file_name") or "")
                    for e in evidence or [])
     return [p for p in provs if p not in hay]
+
+
+# 北京区级行政区名（升学政策语料按区建目录：01-东城区 … 17-燕山、18-经开区）。
+# 简称用于问题文本与证据标题匹配；正式名只用于人读，不参与比较。
+_DISTRICT_ALIASES = (
+    ("东城", "东城区"), ("西城", "西城区"), ("朝阳", "朝阳区"), ("丰台", "丰台区"),
+    ("石景山", "石景山区"), ("海淀", "海淀区"), ("门头沟", "门头沟区"), ("房山", "房山区"),
+    ("通州", "通州区"), ("顺义", "顺义区"), ("昌平", "昌平区"), ("大兴", "大兴区"),
+    ("怀柔", "怀柔区"), ("平谷", "平谷区"), ("密云", "密云区"), ("延庆", "延庆区"),
+    ("燕山", "燕山地区"), ("经开", "经开区"),
+)
+_DISTRICT_DIR_RE = re.compile(r"^升学政策/北京/\d{2}-([^/]+)/")
+
+
+def _districts_in(text):
+    """文本里点名的区（返回简称集合）。「全市」不在此列（=不过滤哨兵）。"""
+    s = str(text or "")
+    return {short for short, _full in _DISTRICT_ALIASES if short in s}
+
+
+def _district_of_evidence(e):
+    """证据归属的区（简称集合）：先看标题/文件名，抽不到查目录表 rel 的目录段。
+
+    实测（2026-12-18）：桥接证据的 source 只带文件名、不带路径，区级文件里
+    「05-延迟入学（2026）.md」「01-2025年小学招生计划及结果（48校）.md」这类
+    标题不带区名——必须靠 kb_files.jsonl 的 rel（升学政策/北京/01-东城区/…）
+    兜底判归属。市级/国家文件、《16区幼升小横向对照》两处都抽不到 → 空集（保留）。
+    """
+    ds = _districts_in("%s %s" % (e.get("title") or "", e.get("file_name") or ""))
+    if ds:
+        return ds
+    try:
+        from layers.file_catalog import rel_of
+        rel = rel_of(e.get("file_name") or "")
+    except Exception:      # 目录表缺失不能拖垮检索
+        rel = ""
+    m = _DISTRICT_DIR_RE.match(rel or "")
+    return _districts_in(m.group(1)) if m else set()
+
+
+def _filter_evidence_by_district(evidence, question, session_district, child, agent_id, rid="-"):
+    """升学政策入口：问题点名某区时，丢掉**标题/目录属于别的区**的本地证据（E-15）。
+
+    口径与 ADR-0068 省份过滤同构：只按证据标题 + 文件名 + 目录表 rel 判归属，
+    不看正文——标题和目录都抽不到区名的（市级/国家文件、《16区幼升小横向对照》）
+    必须保留，它对每个区都有用。
+
+    触发来源优先级：本轮问题文本 > session_slots 回传 > 档案 district
+    （追问换区「那西城呢」时新区必须盖过旧区）。「全市」或三处都抽不到区 → 不过滤。
+    只对 policy 生效（安全侧：其他入口既有行为不变）。
+    """
+    if agent_id != "policy" or not evidence:
+        return evidence or [], 0
+    provs = set(_districts_in(question))
+    if not provs:
+        provs = set(_districts_in(session_district))
+    if not provs:
+        provs = set(_districts_in((child or {}).get("district") or ""))
+    if not provs:
+        return evidence, 0
+    kept, dropped = [], []
+    for e in evidence or []:
+        own = _district_of_evidence(e)
+        if own and not (own & provs):
+            dropped.append(str(e.get("title") or e.get("file_name") or "")[:30])
+            continue
+        kept.append(e)
+    if dropped:
+        LOG.info("[%s] E-15 他区资料已剔除 %d 段（问 %s）| %s",
+                 rid, len(dropped), "、".join(sorted(provs)), "；".join(dropped[:3]))
+    return kept, len(dropped)
 
 
 def province_gap_needs_web(pick, cfg=None):
@@ -1555,7 +1645,8 @@ class Handler(BaseHTTPRequestHandler):
                 out.append(_cc_note)
                 self._sse_send({"t": _cc_note})
             tail = append_official_links(text, evidence, question,
-                                         _profile_province_list(child_for_prompt))
+                                         _profile_province_list(child_for_prompt),
+                                         agent_id=(agent or {}).get("id") or "")
             if tail:
                 out.append(tail)
                 self._sse_send({"t": tail})
@@ -1794,7 +1885,7 @@ class Handler(BaseHTTPRequestHandler):
                 # ADR-0065：路由也吃还原后的词。「河南呢」三个字没有任何领域信号，
                 # 实测被模型判成 general（成长罗盘规划助手），kb_scope 跟着落到 general
                 # 的 12 份语料——检索范围从一开始就错了。还原成「河南采用哪一种
-                # 选科模式」后才会落到 admission（升学政策官）。
+                # 选科模式」后才会落到 admission（高中选科官）。
                 agent, how, why, _scope = route_agent_ex(
                     search_query, cfg,
                     prev_agent=((data.get("prev_agent") or "").strip() or None),
@@ -1922,6 +2013,12 @@ class Handler(BaseHTTPRequestHandler):
             # ADR-0068：问某省时剔掉「标题属于别的省」的本地资料（如问河北却混进
             # 「1.1 北京的制度定性」）。放在 put_evidence 之前，缓存里也不留他省段。
             evidence, _prov_dropped = _filter_evidence_by_province(evidence, search_query, rid)
+            # 升学政策入口（2026-12-18 E-15）：问某区时剔掉「标题/目录属于别的区」的
+            # 本地资料（问东城却混进西城文件）；市级/国家/横向对照文件保留。
+            # 触发来源优先级：本轮问题 > session_slots 回传 > 档案 district。
+            evidence, _dist_dropped = _filter_evidence_by_district(
+                evidence, search_query, (sess_ctx or {}).get("district"),
+                child, agent["id"], rid)
             # ADR-0088 E-14：制度口径。语料 frontmatter 的「适用范围」在这里落地：
             # ① 3+1+2 下不存在的组合行（物理+历史并选）直接删掉，② 每条证据补 scope，
             # 供提示词标注「北京口径、外省仅参照」。不动数字口径（那是口径标注的事）。
@@ -2248,12 +2345,17 @@ class Handler(BaseHTTPRequestHandler):
                 ev_bg_note = True   # 同上：证据降为仅背景，交真通识（ADR-0073 遗留收口）
             # ADR-0075：档案省份归一，供联网官方域限定与挂链兜底使用。
             _pprov = _profile_province_list(child)
+            if agent.get("id") == "policy" and not child_explicit_province(search_query):
+                # 升学政策入口=北京库（2026-12-18）：问题只点区名（「东城区幼升小」）不点省名时，
+                # 官方域按「点名北京」定向；家长明说他省（「上海幼升小」）以点名为准。
+                _pprov = ["北京"]
             if web_trig and websearch.enabled(cfg):
                 _wcfg = cfg
-                if web_trig == "province-gap":
+                if web_trig == "province-gap" or agent.get("id") == "policy":
                     # ADR-0061 用户口径：省份缺口一定要官方网站。official_first
                     # 先限定官方域搜一轮（6 秒超时），空手再放开全网——搜到的
                     # 非官方条目照常进池但不会挂链接（tier 门在 1084 行）。
+                    # 升学政策入口一律 official_first（2026-12-18 Q11）：政策题只认官方来源。
                     _wcfg = dict(cfg)
                     _wcfg["web_search"] = dict(cfg.get("web_search") or {})
                     _wcfg["web_search"]["official_first"] = True
@@ -3194,7 +3296,8 @@ class Handler(BaseHTTPRequestHandler):
                     out_text.append(_cc_note)
                     self._sse_send({"t": _cc_note})
                 tail = append_official_links("".join(out_text), evidence, question,
-                                             _profile_province_list(child_for_prompt))
+                                             _profile_province_list(child_for_prompt),
+                                             agent_id=(agent or {}).get("id") or "")
                 if tail:
                     out_chars[0] += len(tail)
                     out_text.append(tail)

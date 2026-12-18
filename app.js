@@ -229,11 +229,23 @@ function reportTarget() {
   return null;
 }
 
+/* 入口是否允许出报告（2026-12-18）：app.entries.<id>.report=false 的入口
+   （升学政策）只做政策问答，不显示「生成规划报告」的气泡按钮与常驻按钮。
+   通用入口/未配置的入口照旧（缺省 true）。 */
+function entryAllowsReport() {
+  const conv = curConv();
+  const eid = (conv && conv.entryId) || '';
+  if (!eid) return true;
+  const ent = (S.entries || []).find(e => e.id === eid);
+  return !(ent && ent.report === false);
+}
+
 // 返回 {show, enabled, hint}：显隐与状态由调用方渲染，避免逻辑散在 DOM 操作里
 function reportRowState() {
   const conv = curConv();
   const target = reportTarget();
   if (S.tab !== 'chat' || !target) return { show: false, enabled: false, hint: '' };
+  if (!entryAllowsReport()) return { show: false, enabled: false, hint: '' };
   if (S.streaming) return { show: true, enabled: false, hint: '回答生成完后可生成报告' };
   if (S.reporting) return { show: true, enabled: false, hint: '报告正在生成…' };
   if (conv && conv.report && conv.report.pending)
@@ -1592,7 +1604,8 @@ function aiEl(m) {
       // 问诊流只在收口那条消息出现（问够了报告信息也够了）；历史消息没有
       // flow 字段时回退看 consult（老会话兼容）
       // 安全闸门固定文案（m.safety）不给报告入口：那不是咨询回答，无从汇总。
-      const canReport = !m.safety && (m.flow ? (m.flow !== 'consult' || !!m.consultClosed) : !!m.consult);
+      const canReport = entryAllowsReport() && !m.safety
+        && (m.flow ? (m.flow !== 'consult' || !!m.consultClosed) : !!m.consult);
       actions = '<div class="ai-actions">'
         + (canReport ? '<button class="act primary" data-act="report">生成规划报告</button>' : '')
         + (m.reportAsk ? '<button class="act primary" data-act="reportSkip">跳过提问，直接生成报告</button>' : '')

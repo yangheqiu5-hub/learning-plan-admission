@@ -241,18 +241,22 @@ def main():
         print("\n── 1. 专家收窄与对外名 ──")
         exps = load_experts(cfg=CFG_DATA)
         ids = [a["id"] for a in exps]
-        check("只启用 learning/admission/general", ids == ["learning", "admission", "general"], str(ids))
+        check("只启用 learning/policy/admission/general",
+              ids == ["learning", "policy", "admission", "general"], str(ids))
         check("general 保持末位兜底", ids[-1] == "general", str(ids))
         names = {a["id"]: a.get("display_name") for a in exps}
-        check("display_name：高中选科/学科规划",
-              names.get("admission") == "高中选科" and names.get("learning") == "学科规划", str(names))
+        check("display_name：升学政策/高中选科/学科规划",
+              names.get("policy") == "升学政策" and names.get("admission") == "高中选科"
+              and names.get("learning") == "学科规划", str(names))
         he = server._health_entries(CFG_DATA)
-        check("health entries 下发两个入口 + 文案 + 分组/常用标记",
-              [e["id"] for e in he] == ["admission", "learning"]
-              and he[0]["name"] == "高中选科" and he[1]["name"] == "学科规划"
+        check("health entries 下发三个入口 + 文案 + 分组/常用标记",
+              [e["id"] for e in he] == ["policy", "admission", "learning"]
+              and he[0]["name"] == "升学政策" and he[1]["name"] == "高中选科"
+              and he[2]["name"] == "学科规划"
               and len(he[0].get("examples") or []) >= 3
-              and he[0].get("group") == "选科与政策" and he[0].get("featured") is True,
-              json.dumps(he, ensure_ascii=False)[:160])
+              and he[0].get("group") == "升学政策" and he[0].get("featured") is True
+              and he[0].get("report") is False and he[1].get("report") is True,
+              json.dumps(he, ensure_ascii=False)[:200])
 
         # ── 2. 入口即路由 + 他领域引导卡（方案 B）───────────────────
         print("── 2. 入口即路由 + 他领域引导 ──")
@@ -294,6 +298,20 @@ def main():
               d.get("agent", {}).get("id") == "learning" and not d.get("entry_hint")
               and not d.get("entry_switch"),
               json.dumps(d.get("agent"), ensure_ascii=False))
+
+        # ── 升学政策入口（2026-12-18）─────────────────────────────────
+        d = prepare("东城区幼升小怎么报名", {"entry": "policy"})
+        check("入口=升学政策 + 升学政策题 → 锁 policy、无引导卡",
+              d.get("agent", {}).get("id") == "policy"
+              and d.get("agent", {}).get("name") == "升学政策"
+              and not d.get("entry_switch"),
+              json.dumps(d.get("agent"), ensure_ascii=False)[:160])
+        d = prepare("选科物理和化学要不要一起选", {"entry": "policy"})
+        es = d.get("entry_switch") or {}
+        check("升学政策入口内问选科 → 引导卡指向高中选科（不硬答）",
+              es.get("to") == "admission" and es.get("to_name") == "高中选科"
+              and d.get("answer_mode") == "entry_switch",
+              json.dumps(es, ensure_ascii=False)[:180])
 
         d = prepare("选科怎么选", {"entry": "admission", "flow": "consult"})
         check("入口 + DEEP（同领域题）：flow=consult 且仍锁 admission",

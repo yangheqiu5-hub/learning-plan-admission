@@ -10,6 +10,18 @@
     "auth_mode": "pin",
     "safety_gate": true,
     "entries": {
+      "policy": {
+        "desc": "幼升小、小升初、中考怎么报名、要什么条件，按官方文件说",
+        "opening": "说说孩子是哪个区、要办哪个学段（幼升小/小升初/中考），我按官方文件告诉你需要什么条件、怎么准备。",
+        "examples": [
+          "东城区幼升小怎么报名、要准备哪些材料？",
+          "非京籍在海淀区小升初需要什么条件？",
+          "西城区的学区划片是怎么分的？"
+        ],
+        "group": "升学政策",
+        "featured": true,
+        "report": false
+      },
       "admission": {
         "desc": "选科组合 · 等级赋分 · 专业选科要求与政策",
         "opening": "说说孩子的选科情况和目标方向，我帮你分析怎么选、选哪些组合更合适。",
@@ -35,7 +47,7 @@
     },
     "entry_ui": {
       "hero_title": "孩子的学业规划，从这里开始",
-      "hero_sub": "高中选科 · 学科规划",
+      "hero_sub": "升学政策 · 高中选科 · 学科规划",
       "or_text": "或者不分入口，直接提问（自动匹配专家）",
       "all_label": "全部专家",
       "sheet_title": "选择专家入口",
@@ -1715,11 +1727,6 @@
       "moe.gov.cn"
     ],
     "official_first": false,
-    "search_depth": "basic",
-    "time_range": "",
-    "filter_by_published_date": false,
-    "topic_grade": true,
-    "bocha_api_key": "",
     "content_farm_domains": [
       "zhihu.com",
       "baike.baidu.com",
@@ -1746,6 +1753,7 @@
     "serper_api_key": "",
     "serper_gl": "cn",
     "serper_hl": "zh-cn",
+    "topic_grade": true,
     "grade_max_tokens": 500
   },
   "watchdog": {

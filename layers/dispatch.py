@@ -66,19 +66,30 @@ _ROUTE_BOUNDARY = (
     "判据是「家长真正要解决的问题属于哪个领域」，不是句式、不是交付形式。\n"
     "- 问学习方法、作业习惯、专注力、某学科的提升与规划（含寒假/暑假/学期的学科安排、"
     "作息表、时间表这类「形式」诉求，领域仍是那个学科）→ learning；\n"
-    "- 问入学政策、招生规则、摇号派位、学区、报名资格与材料、**某专业/某院校要求选什么科目**"
-    "（选科要求、科目限制）、问「怎么选科」「选哪几门」「选科组合怎么定」「选科怎么规划」"
-    "→ admission；\n"
+    "- 问幼升小、小升初、中考中招的入学政策、招生规则、摇号派位、学区划片、报名资格"
+    "与材料、转学学籍、非京籍/集体户等身份审核 → policy；\n"
+    "- 问高中阶段的选科、赋分、等级考、高考志愿与专业选科要求（某专业要求选什么科目、"
+    "选科组合怎么定、选科怎么规划）→ admission；\n"
     "- 只有确实不属于以上任何领域（成长期通用安排、教育投入预算、跨领域闲聊）才 → general。\n"
     "「时间表」「作息表」「帮我安排」「规划方案」只是要什么形式，不决定领域；"
     "同一句话里既有学科又有时段诉求时，按学科归属，不要交给 general。\n"
+    "【学段优先于原词】同一句里同时出现幼小初与高中信号时，按问题的主诉学段判："
+    "问「中考怎么报名」是 policy（初中升高中属于中考中招），问「高中怎么选科」是 admission。\n"
     "【最容易混的一条】「选科」出现在句子里不等于 admission（2026-12-10 语料 2.5 实测）："
     "问的是**学科能力与学习方法**时归 learning——「背诵强的孩子选纯文科是不是更容易拿高分」"
     "「物理刷了很多题为什么不提分」「生物背书快但成绩中游」这类问题，主诉是「这门学科怎么学、"
     "这个能力够不够」，不是「政策怎么规定」。判据：答案在**学科本身**（考什么能力、怎么练）"
-    "→ learning；答案在**制度文件**（覆盖率、必选科目、赋分规则、报名资格）→ admission。"
-    "拿不准时看家长问完想要什么：要学习方法 → learning；要规则结论 → admission。"
+    "→ learning；答案在**制度文件**（覆盖率、必选科目、赋分规则、报名资格）→ admission/policy。"
+    "拿不准时看家长问完想要什么：要学习方法 → learning；要规则结论 → 按学段归 policy/admission。"
 )
+
+# 制度语汇抢占的学段锚点（2026-12-18 升学政策入口）：
+# 一句话里同时命中幼小初与高中信号时（如「中考」「高考」），按学段词优先归属；
+# 这不是路由关键词表，只是 tie-break 判据，关键词本体仍在两个 manifest 里。
+_STAGE_WORDS_POLICY = ("幼升小", "小升初", "中考", "中招", "初升高", "小学", "初中", "义务教育")
+_STAGE_WORDS_ADMISSION = ("选科", "高考", "等级考", "合格考", "学考", "赋分", "投档", "强基", "综合评价")
+# 抢占阶段跳过的泛词：只留给后面的词根最长匹配，避免「学习材料」被 policy 抢走
+_GATE_GENERIC = ("材料",)
 
 
 def _route_cache_get(question):
@@ -242,26 +253,42 @@ def _route_by_rule(question, cfg, agents, general):
 
     保留原样以支持回退；ADR-0051 的 llm 口径不走这里。
     """
-    # 1) 制度语汇抢占：词根最长命中会把「体育类目标专业必选哪些科目」判给特长专家
-    #    （「体育」2 字先命中），而特长库是教研语料、没有官方溯源，角标链接全会落空。
-    #    只要句子里出现制度语汇，这就是选科/升学规则问题，先于一切直接归 admission。
-    hits = [w for w in POLICY_WORDS if w and w in question]
-    if hits:
+    # 1) 制度语汇抢占（2026-12-18 升学政策入口）：词表单源 = policy/admission
+    #    两个 manifest 的 keywords（不再整体用 POLICY_WORDS 一律归 admission）。
+    #    POLICY_WORDS 本身继续供 rag 侧时效判定/证据预算使用，不在这里消费。
+    pol = next((a for a in agents if a["id"] == "policy"), None)
+    adm = next((a for a in agents if a["id"] == "admission"), None)
+    if pol or adm:
         # 让路段：语数外是必考科目，不是选考对象，「制度词+科名+行为词」的组合
         # 几乎都是学科学习规划题——Q17 实测：「高二语文从现在到高考怎么安排」
         # 被「高考」二字整题劫给 admission。此时制度词让路：learning 词根有
         # 命中直接归 learning，没命中回落正常词根最长匹配（不硬塞）。
-        # 物理/化学等选考科目不进让路段——Q2 那类「只选物理不选化学」仍是
-        # 政策题，抢占必须保住。
         if (any(s in question for s in _GATE_SUBJECTS)
                 and any(w in question for w in _GATE_ACTIONS)):
             lrn = next((a for a in agents if a["id"] == "learning"), None)
             lhit = next((k for k in (lrn or {}).get("keywords", []) if k and k in question), None)
             if lrn and lhit:
                 return lrn, "rule", "学科学习语境（制度词让路），词根命中「%s」" % lhit
-        adm = next((a for a in agents if a["id"] == "admission"), None)
-        if adm:
-            return adm, "rule", "制度语汇命中「%s」" % hits[0]
+        # 学段词优先：同一句可能同时命中两组（「中考报名」「高考报名」），
+        # 先按学段锚点归属；两组学段词都命中时不在这里硬判，交给下面的最长命中。
+        stage_pol = next((w for w in _STAGE_WORDS_POLICY if w in question), None)
+        stage_adm = next((w for w in _STAGE_WORDS_ADMISSION if w in question), None)
+        if stage_pol and not stage_adm and pol:
+            return pol, "rule", "学段词命中「%s」" % stage_pol
+        if stage_adm and not stage_pol and adm:
+            return adm, "rule", "学段词命中「%s」" % stage_adm
+        # 两组关键词取最长命中；同长时 policy 先遍历（幼小初升学是政策语料主体）
+        best = None
+        for ag in (pol, adm):
+            if not ag:
+                continue
+            for kw in ag.get("keywords", []):
+                if not kw or kw in _GATE_GENERIC:
+                    continue
+                if kw in question and (best is None or len(kw) > best[2]):
+                    best = (ag, kw, len(kw))
+        if best:
+            return best[0], "rule", "制度语汇命中「%s」" % best[1]
     # 2) 点名院校/专业抢占（2026-11-26）：先于普通词根，避免「计算机专业」的
     #    「计算」被 learning 抢走。只在带选考/招生口径时触发，纯学习语境让路。
     m_school = _ENTITY_SCHOOL.search(question)
