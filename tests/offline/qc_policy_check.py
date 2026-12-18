@@ -201,8 +201,7 @@ def main():
     check("非 policy 且零省名：维持旧口径不过滤（对照）", "bjeea.cn" in out, repr(out))
 
     # ── 8. 日志回归修复（2026-12-18 P1/P3/P4/P5）──────────────
-    print("\n── 8. 日志回归修复（P1/P3/P4/P5）──")
-    # P1：区全称抽取（检索查询拼区用）
+    print("\n── 8. 日志回归修复（P1/P3/P4/P5）──")    # P1：区全称抽取（检索查询拼区用）
     check("P1 区全称：「海淀区（本会话已知）」→ 海淀区",
           server._district_full("海淀区（本会话已知）") == "海淀区",
           server._district_full("海淀区（本会话已知）"))
@@ -237,6 +236,59 @@ def main():
     check("P5 往年年份（2019）照常报", "2019" in (_r2.get("untraceable") or []), str(_r2))
     _r3 = _rc.number_check("2027年以官方公布为准", [])
     check("P5 无资料年份时不豁免（保守）", "2027" in (_r3.get("untraceable") or []), str(_r3))
+
+    # ── 9. 官方原文溯源（ADR-0094：A 数据清单 + B 正文兜底）────
+    print("\n── 9. 官方原文溯源（ADR-0094）──")
+    RUKU = os.path.abspath(os.path.join(ROOT, "..", "doc", "ruku", "升学政策", "rag溯源"))
+    SP = os.path.join(RUKU, "sources.jsonl")
+    MP = os.path.join(RUKU, "rag入库包", "入库清单.jsonl")
+    check("A：溯源清单两文件存在", os.path.isfile(SP) and os.path.isfile(MP),
+          "%s / %s" % (SP, MP))
+    srcs = [json.loads(l) for l in open(SP, encoding="utf-8") if l.strip()]
+    man = [json.loads(l) for l in open(MP, encoding="utf-8") if l.strip()]
+    check("A：sources 580 条、入库清单 628 条（628 篇全覆盖）",
+          len(srcs) == 580 and len(man) == 628, "%d / %d" % (len(srcs), len(man)))
+    ids = {s["src_id"] for s in srcs}
+    bad = [m["file"] for m in man if any(i not in ids for i in (m.get("src_ids") or []))]
+    check("A：manifest 的 src_ids 全部能在 sources 里解析", not bad, str(bad[:3]))
+    withurl = sum(1 for m in man if m.get("src_ids"))
+    check("A：622/628 篇有原文链接（6 篇真无链接，走 B 或明说）",
+          withurl == 622, str(withurl))
+    check("A：src_id 用 P- 前缀（不与选科 S-xx 撞号）",
+          all(s["src_id"].startswith("P-") for s in srcs))
+    check("A：无占位机关名（（待确认）已清洗）",
+          not any("待确认" in (s.get("issuer") or "") for s in srcs))
+    # 桥接真实加载（顶层只 import stdlib；QC_REEXEC 跳过 Windows re-exec）
+    os.environ["QC_REEXEC"] = "1"
+    os.environ["KB_SOURCE_DIR"] = os.pathsep.join(
+        [r"D:\项目\261111高中选科\kb", RUKU])
+    sys.path.insert(0, os.path.join(ROOT, "..", "rag", "kotaemon"))
+    import rag_bridge as _rb  # noqa: E402
+    _f = "01-东城区教育委员会关于印发《东城区2026年义务教育阶段入学工作实施细则》的通知.md"
+    _org, _no, _date, _cred, _links = _rb.fmt_kb_meta(_rb.kb_source_meta(_f) or {})
+    check("A：桥接按文件名命中政策清单并出 links",
+          bool(_links) and "bjdch.gov.cn" in _links[0]["url"], str(_links))
+    check("A：依据链五字段补齐（机关/文号/日期）",
+          _org == "北京市东城区教育委员会" and "东教发" in _no and _date == "2026-04-28",
+          "%s | %s | %s" % (_org, _no, _date))
+    check("A：多目录合并后选科清单仍命中（对照）",
+          bool(_rb.kb_source_meta("01-001_1.1一句话定义.md")))
+    check("B：引用行「原文：」抽出",
+          [l["url"] for l in _rb._body_source_links("> 原文：https://www.bjeea.cn/a.html")]
+          == ["https://www.bjeea.cn/a.html"])
+    check("B：表格/裸链接不抽（安全侧）",
+          _rb._body_source_links("| 参考 | https://www.dcks.org.cn/x.html |\n裸 https://e.com/y") == [])
+    check("B：去重 + 上限 3 条",
+          len(_rb._body_source_links(
+              "原文URL: https://a.gov.cn/1\n原文URL: https://a.gov.cn/1\n"
+              "原文URL: https://a.gov.cn/2\n原文URL: https://a.gov.cn/3\n"
+              "原文URL: https://a.gov.cn/4")) == 3)
+    from core import websearch as _ws2
+    need = ("dcks.org.cn", "xckszx.cn", "bjhdedu.cn", "ftedu.cn", "sjsedu.cn",
+            "tzkszx.cn", "cyks.org.cn", "bjsjs.gov.cn")
+    check("省闸门：北京区考试中心/教育云域已入表",
+          all(_ws2.domain_in_province(d, ["北京"]) for d in need),
+          str([d for d in need if not _ws2.domain_in_province(d, ["北京"])]))
 
     # ── 汇总 ─────────────────────────────────────────────────
     print("\n" + "=" * 50)

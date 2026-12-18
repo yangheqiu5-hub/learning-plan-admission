@@ -1,5 +1,5 @@
 {
-  "北京": {"domains": ["bjeea.cn", "beijing.gov.cn", "bjdch.gov.cn", "bjxch.gov.cn", "bjchy.gov.cn", "bjft.gov.cn", "bjfsh.gov.cn", "bjhd.gov.cn", "bjmtg.gov.cn", "bjtzh.gov.cn", "bjshy.gov.cn", "bjchp.gov.cn", "bjdx.gov.cn", "bjhr.gov.cn", "bjpg.gov.cn", "bjmy.gov.cn", "bjyq.gov.cn", "bda.gov.cn", "yjrx.bjedu.cn"], "aliases": ["beijing"]},
+  "北京": {"domains": ["bjeea.cn", "beijing.gov.cn", "bjdch.gov.cn", "bjxch.gov.cn", "bjchy.gov.cn", "bjft.gov.cn", "bjfsh.gov.cn", "bjhd.gov.cn", "bjmtg.gov.cn", "bjtzh.gov.cn", "bjshy.gov.cn", "bjchp.gov.cn", "bjdx.gov.cn", "bjhr.gov.cn", "bjpg.gov.cn", "bjmy.gov.cn", "bjyq.gov.cn", "bda.gov.cn", "yjrx.bjedu.cn", "bjsjs.gov.cn", "dcks.org.cn", "xckszx.cn", "cyks.org.cn", "bjhdedu.cn", "ftedu.cn", "sjsedu.cn", "tzkszx.cn", "bjtzeduyun.com", "bjchyedu.cn"], "aliases": ["beijing"]},
   "天津": {"domains": ["zhaokao.net"], "aliases": ["tianjin"]},
   "河北": {"domains": ["hebeea.edu.cn"], "aliases": ["hebei", "sjz", "shijiazhuang", "xiongan"]},
   "山西": {"domains": ["sxkszx.cn"], "aliases": ["shanxi", "taiyuan"]},
