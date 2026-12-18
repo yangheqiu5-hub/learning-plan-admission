@@ -141,6 +141,11 @@ main::-webkit-scrollbar,.msgs::-webkit-scrollbar{width:0}
 .entry-cards{display:flex;gap:10px;margin:0 0 14px;overflow-x:auto;overflow-y:hidden;
   scroll-snap-type:x mandatory;-webkit-overflow-scrolling:touch;scrollbar-width:none;padding-bottom:2px}
 .entry-cards::-webkit-scrollbar{display:none}
+/* 入口卡片横向滑动（2026-12-18）：桌面鼠标用户没有触控板时，滚动条被隐藏
+   也拖不动，第三张卡点不开。app.js 用 Pointer 事件实现按住拖动；拖动中
+   临时关掉 scroll-snap，松手后恢复吸附。 */
+.entry-cards{cursor:grab}
+.entry-cards.dragging{scroll-snap-type:none;cursor:grabbing}
 .entry-card{font:inherit;text-align:left;padding:12px 12px 10px;border-radius:13px;border:1px solid var(--line);
   background:var(--card);color:var(--ink);cursor:pointer;box-shadow:var(--shadow);display:flex;flex-direction:column;
   gap:5px;min-height:102px;flex:0 0 calc(50% - 5px);scroll-snap-align:start}

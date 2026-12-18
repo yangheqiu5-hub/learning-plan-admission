@@ -895,6 +895,37 @@ function curEntry() {
   return (c && c.entryId) ? entryById(c.entryId) : null;
 }
 
+/* 入口卡片横向滑动（2026-12-18）：桌面鼠标没有触控板时，overflow-x 容器因
+   滚动条被隐藏而拖不动，第三张卡点不开。用 Pointer 事件实现按住拖动；
+   触屏保持浏览器原生滑动（pointerType=touch 不接管）。拖动后的抬起不算点击。 */
+function bindEntrySwipe(el) {
+  if (!el || el._swipeBound) return;
+  el._swipeBound = true;
+  let down = false, startX = 0, startLeft = 0, moved = false;
+  el.addEventListener('pointerdown', e => {
+    if (e.pointerType !== 'mouse' || e.button !== 0) return;
+    down = true; moved = false; startX = e.clientX; startLeft = el.scrollLeft;
+    el.classList.add('dragging');
+  });
+  el.addEventListener('pointermove', e => {
+    if (!down) return;
+    const dx = e.clientX - startX;
+    if (Math.abs(dx) > 4) moved = true;
+    el.scrollLeft = startLeft - dx;
+  });
+  const endDrag = () => {
+    if (!down) return;
+    down = false;
+    el.classList.remove('dragging');
+  };
+  el.addEventListener('pointerup', endDrag);
+  el.addEventListener('pointercancel', endDrag);
+  el.addEventListener('pointerleave', endDrag);
+  el.addEventListener('click', e => {
+    if (moved) { e.preventDefault(); e.stopPropagation(); moved = false; }
+  }, true);
+}
+
 /* 入口 UI 总开关：通用空态显示入口卡片 + hero；入口态显示上下文条 + 入口开场白。
    所有节点都做空值保护——qc_* 的 DOM 桩环境里这些节点可能不存在。 */
 function renderEntryUI() {
@@ -922,6 +953,7 @@ function renderEntryUI() {
       cards.style.display = (ent || !list.length) ? 'none' : 'flex';
       cards.classList.toggle('multi', list.length > 2);
       $$('.entry-card', cards).forEach(b => b.onclick = () => enterEntry(b.dataset.entry));
+      bindEntrySwipe(cards);
     }
     if (allBtn) {
       const total = (S.entries || []).length;
