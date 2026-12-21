@@ -33,6 +33,15 @@ _ROUTE_LOCK = threading.Lock()
 _GATE_SUBJECTS = ("语文", "数学", "英语", "外语")
 _GATE_ACTIONS = ("学习", "成绩", "复习", "预习", "练习", "刷题", "补习", "安排", "规划",
                 "提分", "打底", "积累", "启蒙", "磨耳朵")
+# 学习/教养语境词（2026-12-18 评审，Q12/Q13）：裸学段词（小学/初中）会把
+# 「注意力不集中」「学习习惯」这类教养题劫给 policy。命中本词表且题面不含
+# 任何升学政策关键词时，学段词让路、归 learning（规则回退口径）。
+_LEARNING_CONTEXT_WORDS = ("注意力", "学习习惯", "习惯", "专注力", "专注", "成绩",
+                            "作业", "学习动力", "内驱力", "学习方法", "听课",
+                            "听讲", "拖延", "磨蹭", "粗心", "马虎", "丢三落四",
+                            "坐不住", "不爱学", "偏科", "学习兴趣", "自主学习",
+                            "时间管理", "被同学欺负", "欺负", "情绪", "叛逆",
+                            "厌学", "复习", "预习", "练习", "提分", "刷题", "补习")
 
 # 点名院校/专业抢占（2026-11-26 在线验收）：题「北京工业大学计算机专业」被 learning
 # 的「计算」2 字抢走，走问诊官只问不答，联网补的 4 条官方也没用上。规则：
@@ -269,6 +278,17 @@ def _route_by_rule(question, cfg, agents, general):
             lhit = next((k for k in (lrn or {}).get("keywords", []) if k and k in question), None)
             if lrn and lhit:
                 return lrn, "rule", "学科学习语境（制度词让路），词根命中「%s」" % lhit
+        # 学习/教养语境让路（2026-12-18 评审，Q12/Q13）：裸学段词（小学/初中）会把
+        # 「注意力不集中」「学习习惯」这类教养题劫给 policy。判据：命中学习/教养
+        # 语境词，且题面不含任何升学政策关键词（policy manifest keywords）→ 归
+        # learning；带政策关键词（入学/报名/材料/学区…）的题不受影响。
+        lrn_ctx = next((w for w in _LEARNING_CONTEXT_WORDS if w in question), None)
+        if lrn_ctx:
+            pol_kw = list((pol or {}).get("keywords") or [])
+            if not any(k and k in question for k in pol_kw):
+                lrn = next((a for a in agents if a["id"] == "learning"), None)
+                if lrn:
+                    return lrn, "rule", "学习/教养语境（学段词让路），命中「%s」" % lrn_ctx
         # 学段词优先：同一句可能同时命中两组（「中考报名」「高考报名」），
         # 先按学段锚点归属；两组学段词都命中时不在这里硬判，交给下面的最长命中。
         stage_pol = next((w for w in _STAGE_WORDS_POLICY if w in question), None)

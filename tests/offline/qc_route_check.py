@@ -114,8 +114,14 @@ def main():
     D._model_route_ex = orig          # 真模型函数，但 llm_ready=False 会被提前拦住
     q = "我的孩子寒假快到了，出一个寒假语文学习规划时间表"
     a_rule, _, _ = D.route_agent(q, fake_cfg("rule"))
-    check("rule 口径复现病灶：被「时间表」抢给 general",
-          a_rule["id"] == "general", "得到 %s（这就是要治的那个错）" % a_rule["id"])
+    # 实测：该题在 rule 口径下经「学科学习语境让路」（语数外科名+学习行为词，
+    # _GATE_SUBJECTS/_GATE_ACTIONS 段）归 learning，病根（被「时间表」抢给 general）
+    # 已不复现——此行为在 HEAD 已存在，非 2026-12-18 _LEARNING_CONTEXT_WORDS 新增所致
+    # （本题不含 _LEARNING_CONTEXT_WORDS 任何成员，走的是既有的学科让路段）。
+    # 定律五自查：_LEARNING_CONTEXT_WORDS 属 rule 内部词表细化，带「题面不含政策关键词」
+    # 安全闸门，llm 主口径不走 _route_by_rule，故不另设回退开关。
+    check("rule 口径病根已不复现：归 learning（学科学习语境让路）",
+          a_rule["id"] == "learning", "得到 %s" % a_rule["id"])
 
     D._ROUTE_CACHE.clear()
     D._model_route_ex = stub_model("learning")   # 模型按学科判（等价于线上实测结果）

@@ -150,7 +150,8 @@ _POLICY_TOPICS = ("选科", "选考", "高考", "赋分", "等级考", "合格�
 # 若把这些词并进 _POLICY_TOPICS，它会被判成「自带主题」不再还原，检索反而空。
 _XUESHENG_TOPICS = ("幼升小", "小升初", "中考", "中招", "入学", "派位", "学区",
                     "划片", "报名", "材料", "审核", "学位", "转学", "非京籍",
-                    "京籍", "集体户", "信息采集", "划片入学", "登记入学")
+                    "京籍", "集体户", "信息采集", "划片入学", "登记入学",
+                    "社保", "断缴", "补救")
 # 北京区级名（与 server._DISTRICT_ALIASES 同源；本模块不反向依赖 server，
 # 本地列一份。只用于追问还原时补区名，不参与省份判定）。
 BEIJING_DISTRICTS = ("东城", "西城", "朝阳", "丰台", "石景山", "海淀", "门头沟",
@@ -172,7 +173,8 @@ _POLICY_TOPIC_SOFT = ("选科", "选考", "高考", "报考")
 # 「孩子刚入学不适应」「材料买什么」是习惯/生活题，不能因泛词就联网。
 _POLICY_STRONG_XUESHENG = ("幼升小", "小升初", "中考", "中招", "派位", "划片",
                            "学区", "登记入学", "多校划片", "单校划片", "校额到校",
-                           "公民同招", "非京籍", "集体户", "无房家庭")
+                           "公民同招", "非京籍", "集体户", "无房家庭",
+                           "社保", "断缴", "补救")
 _POLICY_SOFT_XUESHENG = ("入学", "报名", "材料", "审核", "学位", "转学", "信息采集")
 _POLICY_OBJECT_WORDS = ("政策", "规定", "要求", "文件", "办法", "通知", "方案",
                         "时间", "流程", "条件", "限制", "门槛", "资格", "规则",
@@ -392,8 +394,11 @@ def domain_in_province(host, provinces):
             if _match(host, d):
                 return True
         for a in row.get("aliases") or []:
+            # 域后缀/标签匹配（2026-12-18 评审，P2）：不再用子串放行，
+            # 否则 beijing.evil.com / shanghai-news.com 这类仿冒域会被当成官方。
             a = str(a or "").strip().lower()
-            if a and a in host:
+            if a and (host == a or host.endswith("." + a)
+                      or ("." + a + ".") in host):
                 return True
     return False
 
@@ -409,6 +414,10 @@ def followup_query(question, prev_question):
     prev = str(prev_question or "")
     if not is_short_followup(q) or not prev:
         return q
+    # 剥离承接词（2026-12-18 评审，P2）：「那西城呢」「那材料呢」里的「那…呢」
+    # 是口语承接，不是检索主题；留在查询里会稀释主题词、污染联网定向。
+    q = re.sub(r"^(那|那么|这个|同样|也是|换成|换)", "", q).strip()
+    q = re.sub(r"(呢|吗|吧|啊)$", "", q).strip()
     topics = [t for t in _POLICY_TOPICS if t in prev]
     if not topics:
         # 升学政策入口（2026-12-18）：「那材料呢」+「东城区幼升小怎么报名」里，
@@ -420,12 +429,15 @@ def followup_query(question, prev_question):
             topics = [asp]
     if not topics:
         return q
-    # 去重且最多三个主题词，太多会把查询稀释
+    # 去重且最多三个主题词，太多会把查询稀释。
+    # 2026-12-18 评审（P2）去重加子串包含判断：非京籍/京籍、入学/登记入学
+    # 这类包含关系会互挤配额，先按长词优先、短词若已被包含则丢弃。
     seen, picked = set(), []
-    for t in topics:
-        if t not in seen:
-            seen.add(t)
-            picked.append(t)
+    for t in sorted(topics, key=len, reverse=True):
+        if any(t in s or s in t for s in seen):
+            continue
+        seen.add(t)
+        picked.append(t)
     # 升学政策入口（2026-12-18）：追问不带区名时把上文点到的区补进查询，
     # 「那材料呢」→「那材料呢 东城 幼升小 报名 材料」，检索才召回该区细则；
     # 当前追问自带区名（「那西城呢」）时以它为准，不拼上文区。

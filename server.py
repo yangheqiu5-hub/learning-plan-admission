@@ -738,12 +738,16 @@ def _health_entries(cfg):
     return out
 
 
-def _prepare_split_response(cfg, rid, question, search_query, child, trace, subs, entry_hint=""):
+def _prepare_split_response(cfg, rid, question, search_query, child, trace, subs,
+                            entry_hint="", session_district=""):
     """通用入口多维度的 prepare 响应（ADR-0085）。
 
     每路子问题各自 rag_search(kb_scope=子专家) + 省籍过滤；证据合并成全局统一编号
     （chunk_id 去重），每路保留自己的 evidence 子集（全局 id）。返回 split 供
     /api/chat/stream 生成子答案与汇总；任何一路检索异常返回 None 回退单链路。
+
+    2026-12-18 评审修复（P0-2 拆分链路三断点之一）：新增 session_district，
+    子路 E-15 区过滤不再传空串，会话区优先才生效。
     """
     rag_cfg = cfg.get("rag") or {}
     use_pool = bool(rag_cfg.get("rerank", True))
@@ -763,7 +767,7 @@ def _prepare_split_response(cfg, rid, question, search_query, child, trace, subs
                 agent=ag["id"])
             ev, _dropped = _filter_evidence_by_province(ev, it["query"], rid)
             ev, _dist_dropped = _filter_evidence_by_district(
-                ev, it["query"], "", child, ag["id"], rid)
+                ev, it["query"], session_district, child, ag["id"], rid)
         except Exception as exc:
             LOG.warning("[%s] D-02 子问题检索失败（%s），放弃拆分：%s",
                         rid, ag["id"], str(exc)[:120])
@@ -775,6 +779,12 @@ def _prepare_split_response(cfg, rid, question, search_query, child, trace, subs
         # 本地 kb_scope 没有该省文件时，沿用 ADR-0061 同口径补该省官方源。否则
         # 「河北采用什么模式」换个复合问法就丢了省考试院链接（与单链路不一致）。
         if ws_cfg.get("on_province_gap") and websearch.enabled(cfg):
+            # 拆分路 policy 省名兜底（2026-12-18 评审，Q35 一致性）：policy 路零点名
+            # 省时按北京定向，与单链路 _pprov 同口径，避免拆分后挂不到北京官方域。
+            _lane_prov = list(pprov or [])
+            if ag["id"] == "policy" and not _lane_prov \
+                    and not websearch._provinces_in(it["query"]):
+                _lane_prov = ["北京"]
             pmiss = _province_gap(it["query"], ev)
             if pmiss:
                 _pk = cov.get("pick") or {}
@@ -789,7 +799,7 @@ def _prepare_split_response(cfg, rid, question, search_query, child, trace, subs
                     _wcfg["web_search"]["official_first"] = True
                     LOG.info("[%s] W-01 拆分路省份缺口联网 | 路=%s | 省=%s",
                              rid, ag["id"], "、".join(pmiss))
-                    web_res = websearch.search(it["query"], _wcfg, rid, pprov)
+                    web_res = websearch.search(it["query"], _wcfg, rid, _lane_prov)
                     if web_res:
                         cred = {"official": "网络来源（官方）",
                                 "unofficial": "网络来源（非官方平台）",
@@ -971,6 +981,16 @@ def _districts_in(text):
     return {short for short, _full in _DISTRICT_ALIASES if short in s}
 
 
+def _is_district_all(text):
+    """「全市」哨兵：文本里写了「全市」就表示不做区级过滤（不拼接档案区）。
+
+    2026-12-18 评审修复（缺口 A）：此前只在 docstring 里写「全市不过滤」，代码
+    实际未实现——问句/会话「全市」会穿透到档案区，把档案区以外的区级证据全部
+    剔掉。此函数作为统一哨兵供 P1 拼查询与 E-15 区过滤共用。
+    """
+    return "全市" in str(text or "")
+
+
 def _district_full(text):
     """文本里点名的第一个区（正式名，如「海淀区」）；没点名返回空串。
 
@@ -1015,6 +1035,10 @@ def _filter_evidence_by_district(evidence, question, session_district, child, ag
     只对 policy 生效（安全侧：其他入口既有行为不变）。
     """
     if agent_id != "policy" or not evidence:
+        return evidence or [], 0
+    # 「全市」哨兵（2026-12-18 评审修复，缺口 A）：问句或会话区点名「全市」
+    # 即不过滤——否则档案区（如海淀区）会被当成目标区，把他区证据全剔。
+    if _is_district_all(question) or _is_district_all(session_district):
         return evidence or [], 0
     provs = set(_districts_in(question))
     if not provs:
@@ -1261,12 +1285,19 @@ class Handler(BaseHTTPRequestHandler):
         if tail_guard:
             out_text.append(tail_guard)
             self._sse_send({"t": tail_guard})
-        _cc_note = _career_chain_note(question, cfg, "".join(out_text))
+        # 拆分链路 policy 兜底（2026-12-18 评审，P0-2 断点之二）：任一子路是
+        # policy 时，汇总提示词与挂链都按 policy 口径（_career_chain_note 返回空、
+        # append_official_links 走北京兜底），否则政策半边会套上选科关联提醒。
+        _split_agent_id = "policy" if any(
+            str(l["expert"].get("id") or "") == "policy" for l in lanes) else ""
+        _cc_note = _career_chain_note(question, cfg, "".join(out_text),
+                                      agent_id=_split_agent_id)
         if _cc_note:
             out_text.append(_cc_note)
             self._sse_send({"t": _cc_note})
         tail = append_official_links("".join(out_text), evidence or [], question,
-                                     _profile_province_list(child_for_prompt))
+                                     _profile_province_list(child_for_prompt),
+                                     agent_id=_split_agent_id)
         if tail:
             out_text.append(tail)
             self._sse_send({"t": tail})
@@ -2002,7 +2033,8 @@ class Handler(BaseHTTPRequestHandler):
                 _subs = split_judge.split_question(search_query, cfg, rid)
                 if _subs:
                     _split_resp = _prepare_split_response(
-                        cfg, rid, question, search_query, child, trace, _subs, entry_hint)
+                        cfg, rid, question, search_query, child, trace, _subs,
+                        entry_hint, (sess_ctx or {}).get("district") or "")
                     if _split_resp:
                         return self._json(_split_resp)
 
@@ -2036,10 +2068,14 @@ class Handler(BaseHTTPRequestHandler):
             # 顺义细则，海淀细则挑不中，回答只能给各区对照、还误称「海淀政策未收录」。
             # 只改检索词，提示词仍用原问题（ADR-0066 口径）；证据层 E-15 保留作双保险。
             if agent.get("id") == "policy" and not _districts_in(search_query):
-                _dq = (_district_full((sess_ctx or {}).get("district") or "")
-                       or _district_full((child or {}).get("district") or ""))
-                if _dq:
-                    search_query = "%s %s" % (_dq, search_query)
+                # 「全市」哨兵（2026-12-18 评审修复，缺口 A）：问句/会话点名
+                # 「全市」时不把档案区拼进检索词，否则检索范围被档案区收窄。
+                _sess_dq = (sess_ctx or {}).get("district") or ""
+                if not _is_district_all(search_query) and not _is_district_all(_sess_dq):
+                    _dq = (_district_full(_sess_dq)
+                           or _district_full((child or {}).get("district") or ""))
+                    if _dq:
+                        search_query = "%s %s" % (_dq, search_query)
             evidence, ev_src, coverage, pool = rag_search(
                 search_query, cfg, rid, top_k=pool_top_k, per_doc_cap=per_doc_cap,
                 agent=agent["id"])

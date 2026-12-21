@@ -7,7 +7,7 @@
   "辽宁": {"domains": ["lnzsks.com"], "aliases": ["liaoning", "shenyang", "dalian"]},
   "吉林": {"domains": ["jleea.edu.cn"], "aliases": ["jilin", "changchun"]},
   "黑龙江": {"domains": ["lzk.hl.cn"], "aliases": ["heilongjiang", "harbin"]},
-  "上海": {"domains": ["shmeea.edu.cn"], "aliases": ["shanghai"]},
+  "上海": {"domains": ["shmeea.edu.cn", "shjyj.shanghai.gov.cn", "huangpu.shanghai.gov.cn", "xuhui.shanghai.gov.cn", "changning.shanghai.gov.cn", "jingan.shanghai.gov.cn", "putuo.shanghai.gov.cn", "hongkou.shanghai.gov.cn", "yangpu.shanghai.gov.cn", "minhang.shanghai.gov.cn", "baoshan.shanghai.gov.cn", "jiading.shanghai.gov.cn", "pudong.shanghai.gov.cn", "jinshan.shanghai.gov.cn", "songjiang.shanghai.gov.cn", "qinpu.shanghai.gov.cn", "fengxian.shanghai.gov.cn", "chongming.shanghai.gov.cn"], "aliases": ["shanghai"]},
   "江苏": {"domains": ["jseea.cn"], "aliases": ["jiangsu", "nanjing", "suzhou", "wuxi"]},
   "浙江": {"domains": ["zjzs.net"], "aliases": ["zhejiang", "hangzhou", "ningbo", "wenzhou"]},
   "安徽": {"domains": ["ahzsks.cn"], "aliases": ["anhui", "hefei"]},

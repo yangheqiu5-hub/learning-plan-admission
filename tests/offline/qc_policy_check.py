@@ -12,6 +12,10 @@
   6. _filter_evidence_by_district：他区剔除/本区保留/市级保留/横向对照保留/全市不过滤/
      非 policy 不生效/三来源优先级（问题>会话>档案）
   7. 省名兜底（2026-12-18 新缺口）：policy 入口零省名时挂链按北京过滤，他省官方域不挂
+  8. 日志回归修复（P1/P3/P4/P5）
+  8b. 评审修复回归（Q01–Q35 评审）：缺口A 全市哨兵穿透态、缺口K 社保/断缴/补救、
+      Q12/Q13 学段词抢占学习题、P0-2 拆分链路三断点、P2 官方域/主题词/承接词、
+      Q03/Q06 缺槽不生成追问表单、上海区级官方域
 """
 import json
 import os
@@ -236,6 +240,111 @@ def main():
     check("P5 往年年份（2019）照常报", "2019" in (_r2.get("untraceable") or []), str(_r2))
     _r3 = _rc.number_check("2027年以官方公布为准", [])
     check("P5 无资料年份时不豁免（保守）", "2027" in (_r3.get("untraceable") or []), str(_r3))
+    # ── 8b. 评审修复回归（2026-12-18，Q01–Q35 评审）──────────────
+    print("\n── 8b. 评审修复回归（缺口A/K、P0-2、P2、Q12/Q13、Q03/Q06）──")
+    _SRV_SRC = open(os.path.join(ROOT, "server.py"), encoding="utf-8").read()
+
+    # P0-1 缺口 A：「全市」哨兵穿透态
+    child_hd = {"district": "海淀区"}
+    kept, n = server._filter_evidence_by_district(
+        EV, "北京全市幼升小政策", "", child_hd, "policy")
+    check("缺口A 问句含「全市」+档案海淀：不按区过滤（5 段全留）",
+          n == 0 and len(kept) == 5, "n=%d" % n)
+    kept, n = server._filter_evidence_by_district(
+        EV, "幼升小怎么报名", "全市", child_hd, "policy")
+    check("缺口A 会话区「全市」+档案海淀：不按区过滤",
+          n == 0 and len(kept) == 5, "n=%d" % n)
+    check("缺口A 哨兵函数 _is_district_all（全市/东城区）",
+          server._is_district_all("全市") is True
+          and server._is_district_all("东城区") is False)
+    check("缺口A P1 拼区带哨兵（_is_district_all(_sess_dq)）",
+          "_is_district_all(_sess_dq)" in _SRV_SRC)
+
+    # P1-1 缺口 K：_policy_need 补社保/断缴/补救
+    check("缺口K _policy_need：社保题 → True",
+          server._policy_need("社保中间断缴一个月还能补救吗", [], CFG_DATA) is True)
+    check("缺口K _policy_need：断缴题 → True",
+          server._policy_need("社保断缴了还能补救吗", [], CFG_DATA) is True)
+    check("缺口K _policy_need：补救题 → True",
+          server._policy_need("非京籍社保断缴有什么补救办法", [], CFG_DATA) is True)
+    check("缺口K 反例：学习/教养句仍 False",
+          server._policy_need("孩子刚入学不适应怎么办", [], CFG_DATA) is False)
+
+    # P1-2 Q12/Q13：裸学段词不再劫走学习/教养题
+    for _q in ("小学孩子注意力不集中怎么办", "初中生如何培养学习习惯",
+               "孩子上初中总是被同学欺负怎么办", "孩子小学成绩差怎么补"):
+        _ag, _how, _why = dispatch._route_by_rule(
+            _q, CFG_DATA, list(EXPS.values()), GENERAL)
+        check("Q12/Q13 学习/教养题不被学段词劫给 policy：「%s」" % _q,
+              (_ag or {}).get("id") != "policy", str((_ag or {}).get("id")))
+    for _q, _want in (("东城区幼升小怎么报名、要准备哪些材料？", "policy"),
+                      ("非京籍在海淀区小升初需要什么条件？", "policy"),
+                      ("中考怎么报名", "policy"),
+                      ("高中怎么选科", "admission"),
+                      ("高考怎么报名", "admission")):
+        _ag, _how, _why = dispatch._route_by_rule(
+            _q, CFG_DATA, list(EXPS.values()), GENERAL)
+        check("Q12/Q13 回归：政策/选科口径不变「%s」" % _q,
+              (_ag or {}).get("id") == _want, str((_ag or {}).get("id")))
+
+    # P2 官方域 aliases 子串漏洞 → 域后缀/标签匹配
+    check("P2 拒仿冒后缀 beijing.evil.com",
+          _ws.domain_in_province("beijing.evil.com", ["北京"]) is False)
+    check("P2 拒仿冒后缀 shanghai-news.com",
+          _ws.domain_in_province("shanghai-news.com", ["上海"]) is False)
+    check("P2 放行 www.shanghai.gov.cn（.shanghai. 标签）",
+          _ws.domain_in_province("www.shanghai.gov.cn", ["上海"]) is True)
+    check("P2 拒 shanghai.gov.cn 裸主域（安全侧不挂链；www 形态见上条放行）",
+          _ws.domain_in_province("shanghai.gov.cn", ["上海"]) is False)
+    check("P2 放行 www.bjeea.cn（子域后缀）",
+          _ws.domain_in_province("www.bjeea.cn", ["北京"]) is True)
+    check("P2 拒 notbeijing.gov.cn（伪后缀）",
+          _ws.domain_in_province("notbeijing.gov.cn", ["北京"]) is False)
+
+    # P2 主题词子串去重 + 承接词剥离
+    _fq = _ws.followup_query("那材料呢", "非京籍在海淀区小升初需要什么条件")
+    _tok = _fq.split()
+    check("P2 主题词子串去重：非京籍/京籍 不互挤配额",
+          "非京籍" in _tok and "京籍" not in _tok, repr(_fq))
+    check("P2 承接词剥离：那西城呢 查询不含「那」/「呢」",
+          "那" not in _ws.followup_query("那西城呢", "东城区幼升小怎么报名")
+          and "呢" not in _ws.followup_query("那西城呢", "东城区幼升小怎么报名"))
+
+    # P0-2 拆分链路三断点
+    from layers.intake import split as _split
+    _sys = _split._SPLIT_SYSTEM
+    check("P0-2 拆分提示词含 policy 领域", "policy" in _sys and "升学" in _sys)
+    check("P0-2 拆分提示词 admission 收窄为高中选科", "高中" in _sys)
+    check("P0-2 拆分子路 session_district 不再传空（调用跨行，按片段匹配）",
+          "_filter_evidence_by_district(" in _SRV_SRC
+          and 'ev, it["query"], session_district, child' in _SRV_SRC)
+    check("P0-2 拆分调用处传入会话区 district",
+          '(sess_ctx or {}).get("district") or ""' in _SRV_SRC)
+    check("P0-2 _chat_split 传 agent_id 给 _career_chain_note",
+          "agent_id=_split_agent_id)" in _SRV_SRC)
+    check("P0-2 _chat_split 传 agent_id 给 append_official_links",
+          _SRV_SRC.count("agent_id=_split_agent_id)") >= 2)
+
+    # Q03/Q06 预期修正：缺 stage/hukou 槽位不生成追问表单
+    from layers.intake.slots import judge_slots as _js
+    from layers.intake.conditions import condition_mode as _cm
+    _sl, _miss, _tr, _ctx = _js(EXPS["policy"], "东城区幼升小怎么报名",
+                                {}, CFG_DATA)
+    check("Q03 缺 hukou/grade 计入 missing（stage 由「幼升小」填，不当成已填）",
+          {"hukou", "grade"} <= {m["key"] for m in _miss}, str(_miss))
+    check("Q03 缺槽不触发条件核对（condition_mode False，故不下发表单）",
+          _cm("东城区幼升小怎么报名", EXPS["policy"], CFG_DATA) is False)
+    _sl2, _miss2, _tr2, _ctx2 = _js(EXPS["policy"], "中考怎么报名",
+                                    {"grade": "高二"}, CFG_DATA)
+    check("Q06 无档案缺 district 计入 missing",
+          "district" in {m["key"] for m in _miss2}, str(_miss2))
+
+    # P2 上海区级官方域补数据
+    _pj = json.load(open(os.path.join(ROOT, "data", "province_official.json"),
+                         encoding="utf-8"))
+    _sh = (_pj.get("上海") or {}).get("domains") or []
+    check("P2 上海区级官方域已补（≥16 个 .shanghai.gov.cn）",
+          sum(1 for d in _sh if ".shanghai.gov.cn" in d) >= 16, str(_sh))
 
     # ── 9. 官方原文溯源（ADR-0094：A 数据清单 + B 正文兜底）────
     print("\n── 9. 官方原文溯源（ADR-0094）──")

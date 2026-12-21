@@ -487,8 +487,9 @@ def main():
           _r72 == "内蒙古采用哪一种选科模式" and _c72, _r72)
     # ADR-0071：省级官方域表 + 挂链归属闸门（2026-12-08 上海题挂出北京文件）
     from core import websearch as _ws
-    check("省域表：上海 → shmeea.edu.cn",
-          _ws.official_domains_for(["上海"]) == ["shmeea.edu.cn"])
+    check("省域表：上海 → shmeea.edu.cn（上海区级域已补，仍含考试院主域）",
+          "shmeea.edu.cn" in _ws.official_domains_for(["上海"])
+          and any(".shanghai.gov.cn" in d for d in _ws.official_domains_for(["上海"])))
     check("省域表：港澳台不在表内（无内地选科）",
           _ws.official_domains_for(["香港", "澳门", "台湾"]) == [])
     check("归属：beijing.gov.cn 不算上海",
