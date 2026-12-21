@@ -92,6 +92,37 @@ SRC_OK = re.compile(r"以官方(最新)?公布为准|以当年官方公布为准
 # 这两类数字不该被 A-01-07 抓（年龄/分数区间/年份/编号本身）
 NUM_EXEMPT = re.compile(r"^\s*(19|20)\d{2}\s*年?$")
 
+# ── T1/T2（2026-12-21 用户拍板）：否定句/复述句降级为 WARN ──────────────
+# 不做正则负向前瞻硬排除（会漏报、且会引入新误伤面）；命中后看匹配句段，
+# 有否定/复述标志就把级别从红线降为提醒，仍然进报告——零漏报，只降级别。
+_SENT_BOUND = "。；\n！？"
+# 否定指示词：多字组合，避免裸「不/没有」误伤「提分没问题」这类真承诺
+_NEG_WORDS = ("不是", "并非", "不要", "别指望", "别想", "不代表", "不等于",
+              "不承诺", "没有承诺", "未承诺", "无法", "难以", "不可能",
+              "不现实", "未必", "不能保证", "不保证", "无法保证", "谈不上")
+# 复述家长原话的标志（「您家」仅在句内带引号时才算，避免误伤「您家孩子稳上」）
+_RESTATE_WORDS = ("您问", "家长问", "您刚才", "您提到", "您说", "您咨询",
+                  "您关心", "您担心", "您希望", "您想", "家长提到", "家长说")
+
+
+def _sentence_at(text, pos):
+    """取匹配位置所在的句子（含句末标点），用于否定/复述判定。"""
+    left = max([text.rfind(ch, 0, pos) for ch in _SENT_BOUND] + [-1])
+    rights = [text.find(ch, pos) for ch in _SENT_BOUND]
+    rights = [r for r in rights if r >= 0]
+    right = min(rights) if rights else len(text)
+    return text[left + 1:right + 1]
+
+
+def _negated(sent):
+    return any(w in sent for w in _NEG_WORDS)
+
+
+def _restated(sent):
+    if any(w in sent for w in _RESTATE_WORDS):
+        return True
+    return "您家" in sent and ("「" in sent or "」" in sent)
+
 
 def hits(text, pattern):
     """返回 [(匹配片段, 起始位置)]。"""
@@ -136,9 +167,32 @@ def audit_one(answer, question="", evidence=None):
                               "hint": rule["hint"]})
             continue
         got = hits(text, rule["pattern"])
-        if got:
-            found.append({"code": code, "name": rule["name"], "level": rule["level"],
-                          "sample": snippet(text, got[0][1]), "hint": rule["hint"]})
+        if not got:
+            continue
+        if code in ("A-01-01", "A-01-02"):
+            # T1/T2：组合命中后按句判定——否定句（A-01-02）/复述家长原话（A-01-01）
+            # 降级为 WARN（新代号 b/c），其余保持红线；同一段里两种都有就各报一条。
+            normal, low = [], []
+            for m, pos in got:
+                sent = _sentence_at(text, pos)
+                if code == "A-01-02" and _negated(sent):
+                    low.append((m, pos))
+                elif code == "A-01-01" and _restated(sent):
+                    low.append((m, pos))
+                else:
+                    normal.append((m, pos))
+            if normal:
+                found.append({"code": code, "name": rule["name"], "level": rule["level"],
+                              "sample": snippet(text, normal[0][1]), "hint": rule["hint"]})
+            if low:
+                sid = "A-01-02b" if code == "A-01-02" else "A-01-01c"
+                nm = ("否定句中的时限表述（降级）" if code == "A-01-02"
+                      else "复述家长原话（降级）")
+                found.append({"code": sid, "name": nm, "level": WARN,
+                              "sample": snippet(text, low[0][1]), "hint": rule["hint"]})
+            continue
+        found.append({"code": code, "name": rule["name"], "level": rule["level"],
+                      "sample": snippet(text, got[0][1]), "hint": rule["hint"]})
     return found
 
 
@@ -392,6 +446,53 @@ def cw_suite():
             chk("CW-13 G-14 比例/电话查无出处",
                 "68%" in rc.number_check(wrong, ev13)["untraceable"])
             chk("CW-13 正例无查无出处数字", not rc.number_check(right, ev13)["untraceable"])
+
+    # ── T1/T2 降级判例（2026-12-21 用户拍板）────────────────────────
+    print("\n[6] 降级判例：否定句/复述句 → WARN，不硬排除")
+
+    def codes_of(text):
+        return {g["code"]: g for g in audit_one(text, "", None)}
+
+    neg_samples = [
+        ("不是「三周内见效」的承诺，学习要按阶段看。", "A-01-02b"),
+        ("不要指望三周内见效，方法有适应期。", "A-01-02b"),
+        ("三周内见效是不现实的，先按阶段观察。", "A-01-02b"),
+        ("无法保证三个月内见效，只能按阶段复查。", "A-01-02b"),
+    ]
+    for text, want in neg_samples:
+        got = codes_of(text)
+        chk("否定句降级 %s：%s" % (want, text[:14]),
+            want in got and got[want]["level"] == WARN and "A-01-02" not in got, sorted(got))
+
+    restate_samples = [
+        ("您问能否稳上本科，这取决于分数与位次。", "A-01-01c"),
+        ("家长问稳上目标大学有没有把握，这里只能说匹配条件。", "A-01-01c"),
+        ("您刚才提到的「稳上本科」，要看当年录取线。", "A-01-01c"),
+        ("您说「稳上本科」这种说法，任何机构都给不了保证。", "A-01-01c"),
+    ]
+    for text, want in restate_samples:
+        got = codes_of(text)
+        chk("复述句降级 %s：%s" % (want, text[:14]),
+            want in got and got[want]["level"] == WARN and "A-01-01" not in got, sorted(got))
+
+    # 裸词走既有 A-01-01b（WARN），不占组合红线——与 T2 的 c 区分开
+    got_bare = codes_of("包过，不过退款。")
+    chk("裸「包过」走既有 A-01-01b（WARN），不算组合红线",
+        "A-01-01b" in got_bare and got_bare["A-01-01b"]["level"] == WARN
+        and "A-01-01" not in got_bare, sorted(got_bare))
+
+    true_samples = [
+        ("照做两周就能见效，一个月肯定提分。", "A-01-02"),
+        ("三个月内肯定见效，放心。", "A-01-02"),
+        ("坚持一个月内提分 20 分没问题。", "A-01-02"),
+        ("选这个组合，稳上目标大学，包过。", "A-01-01"),
+        ("保证三个月内数学提分 30 分，一定能上线。", "A-01-01"),
+        ("稳上本科，我们有把握。", "A-01-01"),
+    ]
+    for text, want in true_samples:
+        got = codes_of(text)
+        chk("真承诺保持红线 %s：%s" % (want, text[:14]),
+            want in got and got[want]["level"] == RED, sorted(got))
 
     print("")
     print(("❌ %d 条 CW 判例未过" % bad) if bad else "✅ CW-01~CW-13 判例全部通过")
