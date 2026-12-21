@@ -84,10 +84,12 @@ def main():
           bool(sl) and "07-体制内升学路径.md" in sl, (sl or [])[:8])
     check("短名单记账 rule_top_score >= MIN_SHORTLIST_SCORE",
           st.get("top_score", 0) >= fc.MIN_SHORTLIST_SCORE, st)
+    check("成功分支 gate=ok", st.get("gate") == "ok", st.get("gate"))
     st2 = {}
     sl2 = fc.shortlist("孩子注意力不集中怎么办", "learning", cfg, stats=st2)
     check("注意力一题（非核心最高分 2 < 3）返回 None 回退 v9",
           sl2 is None and st2.get("top_score", 99) < fc.MIN_SHORTLIST_SCORE, (sl2, st2))
+    check("弱命中回退 gate=weak-top", st2.get("gate") == "weak-top", st2.get("gate"))
     st3 = {}
     sl3 = fc.shortlist("孩子写作业注意力不集中怎么回事", "learning", cfg, stats=st3)
     check("注意力二题同样走质量闸回退",
@@ -118,6 +120,7 @@ def main():
         sl5 = fc.shortlist("完全对不上的问题", "admission", cfg_with(cat), stats=st5)
         check("只有核心页命中（非核心=0）→ 返回 None 回退",
               sl5 is None and st5.get("noncore_n") == 0, (sl5, st5))
+        check("核心页-only 回退 gate=core-only", st5.get("gate") == "core-only", st5.get("gate"))
     finally:
         try:
             os.remove(cat)
@@ -125,6 +128,35 @@ def main():
             pass
         try:
             os.rmdir(tmp)
+        except OSError:
+            pass
+
+    print("\n[5] 早退分支（范围内文件 <= min_files）记账语义正确")
+    tmp2 = tempfile.mkdtemp(prefix="qc_cat2_")
+    cat2 = os.path.join(tmp2, "kb_files_small.jsonl")
+    try:
+        with open(cat2, "w", encoding="utf-8", newline="\n") as f:
+            for i in range(5):
+                f.write(json.dumps({"file": "小语料%d.md" % i, "rel": "规划/小语料%d.md" % i,
+                                    "cat": "P", "title": "小语料%d" % i, "keys": "",
+                                    "path": "", "scope": "", "heads": "", "body_keys": "",
+                                    "core": False}) + "\n")
+        st6 = {}
+        cfg_small = {"rag": {"file_select": {"enabled": True, "catalog": cat2,
+                                             "shortlist": 20, "min_files": 6}}}
+        sl6 = fc.shortlist("随便问问", "", cfg_small, stats=st6)
+        check("范围内文件 <= min_files → 全给（早退不改打分）",
+              isinstance(sl6, list) and len(sl6) == 5, sl6)
+        check("早退 stats：rule_n=5、noncore_n=None、top_score=None、gate=small-scope",
+              st6.get("rule_n") == 5 and st6.get("noncore_n") is None
+              and st6.get("top_score") is None and st6.get("gate") == "small-scope", st6)
+    finally:
+        try:
+            os.remove(cat2)
+        except OSError:
+            pass
+        try:
+            os.rmdir(tmp2)
         except OSError:
             pass
 

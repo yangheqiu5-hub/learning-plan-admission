@@ -264,19 +264,25 @@ def shortlist(question, agent, cfg, stats=None):
     以及配置里 file_select 关着。
     4/5 是 2026-12-21 新增的质量闸：让弱短名单回退 v9，而不是硬发 6 个核心页。
 
-    stats 若传入 dict，会写入本次打分的 rule_n / noncore_n / top_score，供 E-11 记账。
+    stats 若传入 dict，会写入本次打分的 rule_n / noncore_n / top_score / gate，供 E-11 记账：
+      gate = ok | small-scope | catalog-empty | scope-empty |
+             too-few-hits | core-only | weak-top（后三者为质量闸「弱命中回退」）。
     """
     fs = ((cfg or {}).get("rag") or {}).get("file_select") or {}
     if not fs.get("enabled"):
         return None
     rows = load_catalog(fs.get("catalog") or DEFAULT_CATALOG)
     if not rows:
+        if isinstance(stats, dict):
+            stats["gate"] = "catalog-empty"
         return None
     pats = _scope_globs(agent)
     if pats:
         rows = [r for r in rows
                 if any(fnmatch.fnmatch(str(r.get("rel") or ""), p) for p in pats)]
         if not rows:
+            if isinstance(stats, dict):
+                stats["gate"] = "scope-empty"
             LOG.warning("文件短名单 | agent=%s 的 kb_scope 范围内没有任何文件，回退", agent or "-")
             return None
     from layers.rag import core_pages  # 放在函数内：rag 反向上依赖本模块，顶层会循环
@@ -289,9 +295,11 @@ def shortlist(question, agent, cfg, stats=None):
         need, take = DEFAULT_MIN_FILES, DEFAULT_SHORTLIST
     need = max(1, min(need, len(rows)))
     if len(rows) <= need:
-        # 该官语料本来就少（learning/talent 只有几份）：全给，别按分数筛掉
+        # 该官语料本来就少（learning/talent 只有几份）：全给，别按分数筛掉；
+        # 早退没有打分，noncore_n/top_score 不造假，记 None（E-11 日志打「-」）
         if isinstance(stats, dict):
-            stats.update(rule_n=len(rows), noncore_n=len(rows), top_score=-1)
+            stats.update(rule_n=len(rows), noncore_n=None, top_score=None,
+                         gate="small-scope")
         return [str(r["file"]) for r in rows]
     qgrams = _grams(question)
     aliasg = _alias_terms(question)
@@ -308,17 +316,25 @@ def shortlist(question, agent, cfg, stats=None):
     if isinstance(stats, dict):
         stats.update(rule_n=len(cands), noncore_n=len(noncore), top_score=top_score)
     if len(cands) < need:
+        if isinstance(stats, dict):
+            stats["gate"] = "too-few-hits"
         LOG.info("文件短名单 | 分数>0 只有 %d 份（< min_files=%d），回退分类召回", len(cands), need)
         return None
     if not noncore:
+        if isinstance(stats, dict):
+            stats["gate"] = "core-only"
         LOG.info("文件短名单 | 非核心命中 0 份（全是核心页加分），回退分类召回")
         return None
     if top_score < MIN_SHORTLIST_SCORE:
+        if isinstance(stats, dict):
+            stats["gate"] = "weak-top"
         LOG.info("文件短名单 | 非核心最高分 %d 过低（< %d），回退分类召回",
                  top_score, MIN_SHORTLIST_SCORE)
         return None
     cands.sort(key=lambda x: (-x[0], x[1]))
     out = [f for _s, f in cands[:max(1, take)]]
+    if isinstance(stats, dict):
+        stats["gate"] = "ok"
     # 核心页一定进短名单（不占 shortlist 名额）：覆盖判定的「定义/定性/算例」页
     for c in sorted(cores):
         if c not in out:

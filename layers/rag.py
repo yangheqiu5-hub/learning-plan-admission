@@ -706,6 +706,8 @@ def rag_search(question, cfg, rid=None, hint=None, skip_coverage=False,
                     for _k in ("noncore_n", "top_score"):
                         if sl_stats.get(_k) is not None:
                             file_info["rule_" + _k] = sl_stats[_k]
+                    if sl_stats.get("gate"):
+                        file_info["rule_gate"] = sl_stats["gate"]
                     for _k in ("picked", "core_added", "reason", "elapsed"):
                         if (llm_info or {}).get(_k) is not None:
                             file_info[_k] = llm_info[_k]
@@ -725,14 +727,20 @@ def rag_search(question, cfg, rid=None, hint=None, skip_coverage=False,
                                  rid or "-", len(selected),
                                  sum(1 for f in selected if f in cores))
                 else:
+                    gate = sl_stats.get("gate") or ""
+                    weak = gate in ("too-few-hits", "core-only", "weak-top")
+                    reason = "weak-hit gate" if weak else "shortlist empty"
                     file_info = {"enabled": True, "mode": "fallback",
-                                 "reason": "shortlist empty"}
+                                 "reason": reason, "gate": gate or "-"}
                     for _k in ("rule_n", "noncore_n", "top_score"):
                         if sl_stats.get(_k) is not None:
                             file_info["rule_" + _k] = sl_stats[_k]
-                    LOG.info("[%s] [rag] E-11 文件短名单回退 | reason=shortlist empty | rule_n=%s noncore=%s top=%s",
-                             rid or "-", sl_stats.get("rule_n"), sl_stats.get("noncore_n"),
-                             sl_stats.get("top_score"))
+
+                    def _dash(v):
+                        return "-" if v is None else v
+                    LOG.info("[%s] [rag] E-11 文件短名单回退 | reason=%s | gate=%s | rule_n=%s noncore=%s top=%s",
+                             rid or "-", reason, gate or "-", _dash(sl_stats.get("rule_n")),
+                             _dash(sl_stats.get("noncore_n")), _dash(sl_stats.get("top_score")))
             if not file_mode and rag.get("core_boost", True):
                 cores = core_pages(agent)
                 if cores:
