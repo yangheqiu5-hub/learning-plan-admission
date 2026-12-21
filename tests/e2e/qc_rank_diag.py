@@ -34,7 +34,7 @@ OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 CASES = [
     # ── 现有 13 题 ────────────────────────────────────────────────
     {"q": "国发〔2014〕35号", "agent": "admission", "expected": ["01-002"]},
-    {"q": "校额到校是什么", "agent": "admission", "expected": ["07-"]},
+    {"q": "校额到校是什么", "agent": "admission", "expected": ["07-体制内升学路径"]},
     {"q": "等级考赋分是怎么算的", "agent": "admission",
      "expected": ["05-053", "05-051", "05-052"]},
     {"q": "2027年北京选科补报是什么时候", "agent": "admission", "expected": ["13-192"]},

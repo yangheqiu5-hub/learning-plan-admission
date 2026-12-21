@@ -41,6 +41,11 @@ _CATALOG = {"path": "", "mtime": None, "rows": [], "by_file": {}}
 DEFAULT_CATALOG = "data/kb_files.jsonl"
 DEFAULT_SHORTLIST = 20
 DEFAULT_MIN_FILES = 6
+# 2026-12-21 短名单质量闸（硬编码，标定依据见 qc_file_catalog_check.py）：
+# 扣掉 W_CORE 核心页加分后，非核心文件最高分低于此值说明只有一两个泛词
+# 偶然命中（如「注意力」两题最高分=2，靠「怎么/什么」凑数），短名单不可信，
+# 回退 v9 分类召回/全范围检索。权重都不动（ADR-0027 不为过门调权重）。
+MIN_SHORTLIST_SCORE = 3
 
 # 打分权重（与 SPEC F2 的规则版一致；改这里等于改实验口径，别为过门调）
 W_KEY = 5          # 一个 key 原样出现在问题里
@@ -247,11 +252,19 @@ def _score_row(row, question, qgrams, cores, aliasg=None):
     return score
 
 
-def shortlist(question, agent, cfg):
+def shortlist(question, agent, cfg, stats=None):
     """规则短名单：返回文件名列表（含核心页）；None = 不给短名单，调用方回退。
 
-    None 的三种情形：目录表缺失/为空；agent 范围内命中分数>0 的文件少于
-    min_files（说明规则没认出这道题，别硬塞）；配置里 file_select 关着。
+    None 的五种情形：
+      1) 目录表缺失/为空（load_catalog 返回空）；
+      2) agent 范围内没有文件；
+      3) 范围内分数>0 的文件少于 min_files（说明规则没认出这道题，别硬塞）；
+      4) 扣掉核心页加分后，非核心命中为 0（名单完全靠核心页凑出来）；
+      5) 非核心最高分低于 MIN_SHORTLIST_SCORE（只有泛词偶然命中，如注意力两题=2）。
+    以及配置里 file_select 关着。
+    4/5 是 2026-12-21 新增的质量闸：让弱短名单回退 v9，而不是硬发 6 个核心页。
+
+    stats 若传入 dict，会写入本次打分的 rule_n / noncore_n / top_score，供 E-11 记账。
     """
     fs = ((cfg or {}).get("rag") or {}).get("file_select") or {}
     if not fs.get("enabled"):
@@ -277,13 +290,32 @@ def shortlist(question, agent, cfg):
     need = max(1, min(need, len(rows)))
     if len(rows) <= need:
         # 该官语料本来就少（learning/talent 只有几份）：全给，别按分数筛掉
+        if isinstance(stats, dict):
+            stats.update(rule_n=len(rows), noncore_n=len(rows), top_score=-1)
         return [str(r["file"]) for r in rows]
     qgrams = _grams(question)
     aliasg = _alias_terms(question)
-    scored = [(_score_row(r, question, qgrams, cores, aliasg), str(r["file"])) for r in rows]
-    cands = [(s, f) for s, f in scored if s > 0]
+    scored = [(_score_row(r, question, qgrams, cores, aliasg), str(r["file"]), r) for r in rows]
+    cands = [(s, f) for s, f, _r in scored if s > 0]
+    # 非核心命中：扣掉 W_CORE 加分（核心页必进名单，不能当「规则认出了这道题」的证据）
+    noncore = []
+    for s, f, r in scored:
+        base = s - (W_CORE if (f in cores or r.get("core") is True) else 0)
+        if base > 0:
+            noncore.append((base, f))
+    noncore.sort(key=lambda x: (-x[0], x[1]))
+    top_score = noncore[0][0] if noncore else 0
+    if isinstance(stats, dict):
+        stats.update(rule_n=len(cands), noncore_n=len(noncore), top_score=top_score)
     if len(cands) < need:
         LOG.info("文件短名单 | 分数>0 只有 %d 份（< min_files=%d），回退分类召回", len(cands), need)
+        return None
+    if not noncore:
+        LOG.info("文件短名单 | 非核心命中 0 份（全是核心页加分），回退分类召回")
+        return None
+    if top_score < MIN_SHORTLIST_SCORE:
+        LOG.info("文件短名单 | 非核心最高分 %d 过低（< %d），回退分类召回",
+                 top_score, MIN_SHORTLIST_SCORE)
         return None
     cands.sort(key=lambda x: (-x[0], x[1]))
     out = [f for _s, f in cands[:max(1, take)]]

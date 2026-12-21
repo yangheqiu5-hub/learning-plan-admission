@@ -10,7 +10,7 @@
     python tools/build_kb_files.py --ruku D:/项目/261106/doc/ruku --out data/kb_files.jsonl
 
 前置（仅 --check）：桥接 http://127.0.0.1:7871 就绪（/health 的 sources 是索引里的
-文件全名）。--check 通过标准：rows=285、missing_in_index=[]、missing_in_catalog=[]；
+文件全名）。--check 通过标准：rows 与语料一致、missing_in_index=[]、missing_in_catalog=[]；
 不一致就退出码 1 —— 说明 doc/ruku 与索引漂移，先修入库再谈检索实验。
 
 字段口径：
@@ -21,7 +21,9 @@
   heads   文件里各级标题（# 开头）拼成 | 分隔串：小标题往往就是主题名
           （「7.2 幼儿园如何择园」），比正文更干净、比文件名更细。
   body_keys  正文关键词（确定性 tf-idf 2-gram）：排除 > 头与 # 标题后切 2-gram，
-          取「df≤8 且 tf≥2」的候选按 tf*(1+ln(285/df)) 降序留 12 个。
+          取「df≤max(8, total*0.10) 且 tf≥2」的候选按 tf*(1+ln(total/df))
+          降序留 12 个。df 上限随语料规模缩放（2026-12-21 修：原绝对 df≤8 是
+          285 篇时代的阈值，1043 篇下「校额到校」df=59 被整词丢掉）。
           存在的意义：像「校额到校」这种只在正文表格里出现的主题，title/keys
           完全对不上，靠它才能把文件选进短名单（2026-11-20 实测：07-体制内
           升学路径的标题与 keys 都不含「校额到校」）。
@@ -69,8 +71,17 @@ _CJK_RE = re.compile(r"[\u4e00-\u9fff]+")
 # 两份手工维护已漂移，build 侧曾少「什么怎」）；ROOT 已进 sys.path 可直接 import
 from layers.file_catalog import _STOP_CHARS  # noqa: E402
 BODY_KEYS_N = 12
-BODY_KEYS_MAX_DF = 8
+# df 上限：原 BODY_KEYS_MAX_DF=8 是 285 篇语料的绝对阈值（约 2.8%）；语料涨到
+# 1043 篇后「校额到校」df=59、「注意力」df=9 全被滤掉。改为按总行数取比例，
+# 小语料仍保底 8，超高频词（孩子 df=228 / 学习 179 / 升学 202）仍会被滤掉。
+BODY_KEYS_MAX_DF_RATIO = 0.10
+BODY_KEYS_MAX_DF_MIN = 8
 BODY_KEYS_MIN_TF = 2
+
+
+def _max_df(total):
+    """body_keys 的 df 上限：随语料规模缩放，至少 8。"""
+    return max(BODY_KEYS_MAX_DF_MIN, int((total or 0) * BODY_KEYS_MAX_DF_RATIO))
 
 
 def category_of(file_name, rel):
@@ -173,12 +184,13 @@ def body_grams(text):
 
 
 def pick_body_keys(tf, df, total):
-    """tf-idf 取关键词：df≤8 且 tf≥2，按 tf*(1+ln(N/df)) 降序留 N 个。"""
+    """tf-idf 取关键词：df≤max(8,total*0.10) 且 tf≥2，按 tf*(1+ln(N/df)) 降序留 N 个。"""
     import math
+    cap = _max_df(total)
     cand = []
     for g, n in tf.items():
         d = df.get(g) or 1
-        if d > BODY_KEYS_MAX_DF or n < BODY_KEYS_MIN_TF:
+        if d > cap or n < BODY_KEYS_MIN_TF:
             continue
         cand.append((n * (1.0 + math.log(float(total) / d)), g))
     cand.sort(key=lambda x: (-x[0], x[1]))
@@ -189,7 +201,7 @@ def build_rows(ruku):
     """扫 doc/ruku/**/*.md，按字段口径生成行（顺序按 rel 稳定排序）。
 
     body_keys 需要全库 df 才能算 tf-idf，所以两遍：第一遍收行 + 词频，
-    第二遍按 df 出关键词（不落任何中间文件，285 份语料毫秒级）。
+    第二遍按 df 出关键词（不落任何中间文件，千份语料秒级内）。
     """
     cores = load_cores()
     rels = []

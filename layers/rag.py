@@ -685,7 +685,8 @@ def rag_search(question, cfg, rid=None, hint=None, skip_coverage=False,
             # 同时下发只会互相打架（桥接见 files 也会丢掉 category_recall）。
             if fs_cfg.get("enabled") and not skip_coverage and pick is not False:
                 from layers.file_catalog import shortlist
-                selected = shortlist(question, agent, cfg)
+                sl_stats = {}
+                selected = shortlist(question, agent, cfg, stats=sl_stats)
                 if selected:
                     # 两段式第二段（rag.file_select.llm，用户拍板 2026-11-23）：
                     # LLM 从短名单精挑 ≤top_files 份；失败发全短名单兜底
@@ -702,6 +703,9 @@ def rag_search(question, cfg, rid=None, hint=None, skip_coverage=False,
                     file_info = {"enabled": True, "n": len(selected),
                                  "rule_n": short_n, "llm_mode": llm_mode,
                                  "files": list(selected)}
+                    for _k in ("noncore_n", "top_score"):
+                        if sl_stats.get(_k) is not None:
+                            file_info["rule_" + _k] = sl_stats[_k]
                     for _k in ("picked", "core_added", "reason", "elapsed"):
                         if (llm_info or {}).get(_k) is not None:
                             file_info[_k] = llm_info[_k]
@@ -723,7 +727,12 @@ def rag_search(question, cfg, rid=None, hint=None, skip_coverage=False,
                 else:
                     file_info = {"enabled": True, "mode": "fallback",
                                  "reason": "shortlist empty"}
-                    LOG.info("[%s] [rag] E-11 文件短名单回退 | reason=shortlist empty", rid or "-")
+                    for _k in ("rule_n", "noncore_n", "top_score"):
+                        if sl_stats.get(_k) is not None:
+                            file_info["rule_" + _k] = sl_stats[_k]
+                    LOG.info("[%s] [rag] E-11 文件短名单回退 | reason=shortlist empty | rule_n=%s noncore=%s top=%s",
+                             rid or "-", sl_stats.get("rule_n"), sl_stats.get("noncore_n"),
+                             sl_stats.get("top_score"))
             if not file_mode and rag.get("core_boost", True):
                 cores = core_pages(agent)
                 if cores:

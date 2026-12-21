@@ -1,0 +1,140 @@
+# -*- coding: utf-8 -*-
+"""qc_file_catalog_check.py —— 文件级目录表与短名单质量闸的离线自检（2026-12-21）。
+
+测什么（不依赖服务、不调模型）：
+    1. body_keys 的 df 阈值随语料规模缩放（千篇语料下不再写死 8）；
+       「孩子/学习/升学」这类超高频词仍被滤掉（防短名单区分度被稀释）。
+    2. 校额到校：同义词表把「校额到校」映射到「体制内升学路径」，admission 短名单
+       必须收录 07-体制内升学路径.md（原 body_keys 丢词 + 6 份核心页硬下发的双重堵点）。
+    3. 短名单质量闸（MIN_SHORTLIST_SCORE=3）：非核心命中为 0 或最高分过低时返回
+       None（回退 v9 分类召回），不许把纯核心页/泛词命中硬发成短名单。
+    4. 关键金标题短名单行为锁：校额到校必含 07；注意力两题走质量闸回退（None）。
+
+用法：
+    python .venv/Scripts/python.exe tests/offline/qc_file_catalog_check.py
+口径：任何一条 ❌ 都 exit 1。
+"""
+import importlib.util
+import json
+import os
+import sys
+import tempfile
+
+sys.stdout.reconfigure(encoding="utf-8")
+ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+sys.path.insert(0, ROOT)
+
+import layers.file_catalog as fc  # noqa: E402
+
+FAIL = 0
+
+
+def check(name, cond, detail=""):
+    global FAIL
+    if cond:
+        print("  ✅ %s" % name)
+    else:
+        FAIL += 1
+        print("  ❌ %s%s" % (name, ("：" + str(detail)) if detail else ""))
+
+
+def load_build():
+    spec = importlib.util.spec_from_file_location(
+        "build_kb_files", os.path.join(ROOT, "tools", "build_kb_files.py"))
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def cfg_with(catalog="data/kb_files.jsonl"):
+    return {"rag": {"file_select": {"enabled": True, "catalog": catalog,
+                                    "shortlist": 20, "min_files": 6}}}
+
+
+def main():
+    print("[1] body_keys 的 df 阈值随语料规模缩放")
+    bkb = load_build()
+    check("小语料保底 8（_max_df(10) == 8）", bkb._max_df(10) == 8, bkb._max_df(10))
+    check("1043 篇阈值随规模放大（> 8）", bkb._max_df(1043) > 8, bkb._max_df(1043))
+    # df=59 的「校额」可进候选；df=228 的「孩子」仍被滤掉
+    got = bkb.pick_body_keys({"校额": 17}, {"校额": 59}, 1043)
+    check("df=59 的校额可进入候选", "校额" in got, got)
+    got2 = bkb.pick_body_keys({"孩子": 20}, {"孩子": 228}, 1043)
+    check("df=228 的超高频「孩子」仍被滤掉", got2 == "", got2)
+
+    print("\n[2] 目录表本身：超高频词不进 body_keys、校额到校靠同义词表命中")
+    rows = fc.load_catalog()
+    check("目录表非空（rows >= 400）", len(rows) >= 400, len(rows))
+    for w in ("孩子", "学习", "升学"):
+        n = sum(1 for r in rows if w in str(r.get("body_keys") or ""))
+        check("超高频 %s 不出现在任何 body_keys" % w, n == 0, n)
+    row07 = [r for r in rows if str(r.get("file") or "") == "07-体制内升学路径.md"]
+    check("目录表含 07-体制内升学路径.md", len(row07) == 1, len(row07))
+    ag = fc.load_alias()
+    check("同义词表含 校额到校 → 体制内升学路径 映射",
+          "校额到校" in ag and any("体制内升学路径" in x for x in ag["校额到校"]),
+          ag.get("校额到校"))
+
+    print("\n[3] 短名单质量闸：校额到校命中 07；注意力两题回退")
+    cfg = cfg_with()
+    st = {}
+    sl = fc.shortlist("校额到校是什么", "admission", cfg, stats=st)
+    check("校额到校 admission 短名单非空", bool(sl), sl)
+    check("短名单含 07-体制内升学路径.md",
+          bool(sl) and "07-体制内升学路径.md" in sl, (sl or [])[:8])
+    check("短名单记账 rule_top_score >= MIN_SHORTLIST_SCORE",
+          st.get("top_score", 0) >= fc.MIN_SHORTLIST_SCORE, st)
+    st2 = {}
+    sl2 = fc.shortlist("孩子注意力不集中怎么办", "learning", cfg, stats=st2)
+    check("注意力一题（非核心最高分 2 < 3）返回 None 回退 v9",
+          sl2 is None and st2.get("top_score", 99) < fc.MIN_SHORTLIST_SCORE, (sl2, st2))
+    st3 = {}
+    sl3 = fc.shortlist("孩子写作业注意力不集中怎么回事", "learning", cfg, stats=st3)
+    check("注意力二题同样走质量闸回退",
+          sl3 is None and st3.get("top_score", 99) < fc.MIN_SHORTLIST_SCORE, (sl3, st3))
+    st4 = {}
+    sl4 = fc.shortlist("数学计算总出错怎么练", "learning", cfg, stats=st4)
+    check("数学计算题仍走回退（分数>0 不足 6 份的既有条件）", sl4 is None, (sl4, st4))
+    check("MIN_SHORTLIST_SCORE 锁在 3（硬编码，不入 config）",
+          fc.MIN_SHORTLIST_SCORE == 3, fc.MIN_SHORTLIST_SCORE)
+
+    print("\n[4] 质量闸：只有核心页加分时不得下发（合成目录表）")
+    tmp = tempfile.mkdtemp(prefix="qc_cat_")
+    cat = os.path.join(tmp, "kb_files_test.jsonl")
+    try:
+        cores = ("01-001_1.1一句话定义.md", "02-012_1.1模式总览对比.md",
+                 "04-029_1.1北京的制度定性.md", "04-030_1.2与3+1+2省份的硬对比（避免用错攻略）.md",
+                 "05-051_3.完整21级档位表（请直接保存，后续所有分析都要回看这张表.md",
+                 "06-070_1.1政策背景：2021版《选考科目要求指引》.md")
+        with open(cat, "w", encoding="utf-8", newline="\n") as f:
+            for name in cores:
+                f.write(json.dumps({"file": name, "rel": "选科/" + name, "cat": "C",
+                                    "title": "", "keys": "", "path": "", "scope": "",
+                                    "heads": "", "body_keys": "", "core": False}) + "\n")
+            f.write(json.dumps({"file": "无关文件A.md", "rel": "选科/无关文件A.md", "cat": "C",
+                                "title": "无关", "keys": "", "path": "", "scope": "",
+                                "heads": "", "body_keys": "", "core": False}) + "\n")
+        st5 = {}
+        sl5 = fc.shortlist("完全对不上的问题", "admission", cfg_with(cat), stats=st5)
+        check("只有核心页命中（非核心=0）→ 返回 None 回退",
+              sl5 is None and st5.get("noncore_n") == 0, (sl5, st5))
+    finally:
+        try:
+            os.remove(cat)
+        except OSError:
+            pass
+        try:
+            os.rmdir(tmp)
+        except OSError:
+            pass
+
+    print("")
+    if FAIL:
+        print("❌ %d 项未过" % FAIL)
+        return 1
+    print("✅ 目录表与短名单质量闸口径全部通过")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
