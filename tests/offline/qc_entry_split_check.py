@@ -286,9 +286,12 @@ def main():
                   any("→ entry（" in (t.get("text") or "") for t in (d.get("trace") or []))
                   and "R-03" not in [t.get("code") for t in (d.get("trace") or [])],
                   json.dumps(d.get("trace"), ensure_ascii=False)[:200])
-            check("无选科字眼 → 检索词补「（高中选科）」且 trace 记 W-11",
-                  "（高中选科）" in (STATE.get("last_rag_query") or "")
-                  and "W-11" in [t.get("code") for t in (d.get("trace") or [])],
+            # ADR-0099：W-11 收窄为「弱短名单才补」。本句虽无选科字眼，但
+            # shortlist 对 admission 返回 gate=ok，因此不补词、不记 W-11。
+            check("无选科字眼但短名单 gate=ok → 不补词、不记 W-11（ADR-0099）",
+                  "（高中选科）" not in (STATE.get("last_rag_query") or "")
+                  and STATE.get("last_rag_query") == "数学总粗心怎么办"
+                  and "W-11" not in [t.get("code") for t in (d.get("trace") or [])],
                   "query=%s trace=%s" % (STATE.get("last_rag_query"),
                                          json.dumps(d.get("trace"), ensure_ascii=False)))
 

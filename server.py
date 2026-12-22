@@ -31,9 +31,9 @@ from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 import qclog
 
 from core.child import (child_brief, current_grade, detect_updates, explicit_grade,
-                        explicit_province as child_explicit_province, loc_of, norm_grade,
+                        explicit_province as child_explicit_province, grade_idx, loc_of, norm_grade,
                         norm_region, plan_target, province_mode, question_mode, question_span,
-                        stamp_grade_anchor, with_current_grade)
+                        school_year, stamp_grade_anchor, with_current_grade)
 from core.config import (CONFIG_PATH, DATA, FAST, MIME, PROFILE_PATH, ROOT,
                          SESSION_PATH, ensure_config, load_config)
 from core.llm import (LLM_STATE, _complete_with, llm_candidates, llm_complete,
@@ -57,7 +57,7 @@ from core import curriculum as curriculum_map
 from core import dsh_planner, plan_brief, plan_check, plan_pipeline, plan_queries
 from core import websearch
 from layers.intake.slots import (_apply_conflict, ask_conflict, clean_conflict_value,
-                                 judge_slots, plan_clarify, session_grade)
+                                 derived_slot_value, judge_slots, plan_clarify, session_grade)
 from layers import occupation
 # ADR-0064：answer_hint / cached_evidence / rerank 随「追问轮复用首轮证据」一并退役——
 # 每轮都按当前（还原后的）问题独立完整检索，不再跨问题复用缓存与规则重排。
@@ -538,6 +538,11 @@ _ENTITY_GENERIC = ("目标", "未来", "将来", "不确定", "热门", "冷门"
 _ENTITY_BAD_HEAD = ("考", "报", "想", "读", "选", "填", "挑", "看", "找", "要",
                     "不", "无", "未", "该", "这", "那", "本", "个", "类",
                     "在", "到", "去", "上", "进")
+# ADR-0099：_ENTITY_MAJOR 的前置捕获会把「体检结果对专业」这类短语当专业名
+# （「三体检结果对专业」→ 去检索「选考科目要求」，跑偏）。只在专业名位置，
+# 拒掉以连词/助词收尾、或含谓词/疑问/体检泛词的候选。
+_ENTITY_MAJOR_REJECT = ("结果", "影响", "选择", "关于", "是否", "怎么", "如何",
+                         "哪些", "哪个", "什么", "体检")
 
 
 def _strip_entity_prefix(name, words):
@@ -577,6 +582,13 @@ def _entity_gap(question, evidence, majors=True):
             if cap.startswith("学") and len(cap) - 1 >= 4:
                 cap = cap[1:]
             if not (2 <= len(cap) <= 8):
+                continue
+            # ADR-0099：拒「体检结果对专业」这类谓词短语——以 对/的/和/与/及 收尾，
+            # 或整段是「结果/影响/选择/…」的泛词描述。专有名词（临床医学、人工智能、
+            # 对外汉语）不受影响。
+            if cap.endswith(("对", "的", "和", "与", "及")):
+                continue
+            if any(w in cap for w in _ENTITY_MAJOR_REJECT):
                 continue
             if cap.startswith(_ENTITY_BAD_HEAD) or any(w in cap for w in _ENTITY_GENERIC):
                 continue
@@ -652,7 +664,8 @@ def _policy_need(question, evidence, cfg=None):
 # （2026-12-22 评审实测），会把本分支要救的题挡在门外；策略类 partial 的缺项
 # （中等生选科策略/组合推荐/冲稳保梯度）不含这些强标记，不会误触发。
 # 不用裸「时间」「调整」——「缺时间安排建议」「缺调整心态方法」会误伤。
-_PARTIAL_OFFICIAL_WORDS = ("官方", "规定", "报名", "补报", "截止", "时间节点", "锁科")
+_PARTIAL_OFFICIAL_WORDS = ("官方", "规定", "报名", "补报", "截止", "时间节点", "锁科",
+                          "专业受限", "体检结论")
 
 
 def _partial_official_gap(pk):
@@ -666,6 +679,146 @@ def _partial_official_gap(pk):
         if w and w in miss:
             return miss
     return ""
+
+
+# ── ADR-0099 阶段三：W-14 联网是否真的补上了官方缺口（W-15 三态）──────
+# 只给「有把握没补上」的题记 W-15 并追加软口径；不确定一律 None，宁漏勿误。
+_WEB_GAP_TIME_NEED = ("时间节点", "报名", "补报", "截止", "日期", "时间表", "时间安排")
+_WEB_GAP_TIME_ANCHORS = ("报名", "补报", "截止", "时间节点", "时间表", "时间安排", "日程",
+                         "什么时候", "何时", "几月")
+_WEB_GAP_ADJUST = ("调整", "改选", "改科", "换科", "变更", "锁科")
+_WEB_GAP_ADJUST_ACTS = ("调整", "改选", "改科", "换科", "变更", "退选", "重选", "锁科")
+_WEB_GAP_SUBJECT = ("选科", "选考")
+_WEB_GAP_BODY_TOPIC = ("体检", "色弱", "色盲", "视力", "身体条件", "指导意见",
+                       "不宜就读", "不予录取")
+_WEB_GAP_LIMIT = ("受限", "专业", "限制", "不宜就读", "不予录取", "录取")
+
+
+def _web_gap_filled(ans_missing, web_items):
+    """W-14 联网结果是否覆盖缺项：True 覆盖 / False 明确没覆盖 / None 判断不稳。"""
+    miss = str(ans_missing or "")
+    texts = ["%s\n%s" % ((it or {}).get("title") or "", (it or {}).get("content") or "")
+             for it in (web_items or [])]
+    if not miss or not texts:
+        return None
+
+    def _has(words, text):
+        return any(w in text for w in words)
+
+    def _both(a_words, b_words):
+        return any(_has(a_words, t) and _has(b_words, t) for t in texts)
+
+    if any(w in miss for w in _WEB_GAP_SUBJECT):
+        if any(w in miss for w in _WEB_GAP_TIME_NEED):
+            if _both(_WEB_GAP_SUBJECT, _WEB_GAP_TIME_ANCHORS):
+                return True
+            if any(_has(_WEB_GAP_TIME_ANCHORS, t) for t in texts):
+                return None
+            return False
+        if any(w in miss for w in _WEB_GAP_ADJUST):
+            if _both(_WEB_GAP_SUBJECT, _WEB_GAP_ADJUST_ACTS):
+                return True
+            if any(_has(_WEB_GAP_SUBJECT, t) or _has(_WEB_GAP_ADJUST_ACTS, t) for t in texts):
+                return None
+            return False
+        if _both(_WEB_GAP_SUBJECT, ("规定", "政策", "办法", "通知", "意见", "方案")):
+            return True
+        return None
+
+    if "受限" in miss or "细则" in miss:
+        if _both(_WEB_GAP_BODY_TOPIC, _WEB_GAP_LIMIT):
+            return True
+        if any(_has(_WEB_GAP_BODY_TOPIC, t) for t in texts):
+            return None
+        return False
+    return None
+
+
+# ── ADR-0099 阶段二：届别护栏 G-19 ─────────────────────────────────
+# 问的是 2028 届高二/2029 届高一，资料最新只到 2027 届 → 必须把「往届参考」的
+# 口径钉进 answer_note，防止模型把上届日期说成「现在正是窗口期」。
+_COHORT_TIME_WORDS = ("调整", "改选", "改科", "换科", "变更", "什么时候", "何时",
+                      "报名", "补报", "截止", "时间节点", "锁科")
+_COHORT_GAP_TIME_WORDS = ("时间节点", "报名", "补报", "截止", "日期")
+_COHORT_ADJUST_WORDS = ("调整", "改选", "改科", "换科", "变更")
+_COHORT_PREV_DATE = re.compile(r"(20\d{2})\s*届|(20\d{2})\s*年\s*\d{1,2}\s*月\s*\d{1,2}")
+# 条件③的日期/届别必须带「时间事件」语境才算上届流程；只在政策背景里写
+# 「北京 2027 届口径…」且题目不问时间的不算（2026-12-22 真实验收 Q1 误触发）。
+_COHORT_DATE_CONTEXT = _COHORT_TIME_WORDS + ("时间", "日期", "日程", "窗口", "时间表", "时间安排", "安排")
+
+
+def _grade_base(grade):
+    """剥掉槽位后缀括号（（家长本次说明）/（本会话已知）…）并归一。"""
+    g = re.sub(r"（[^）]*）", "", str(grade or ""))
+    g = re.sub(r"\([^)]*\)", "", g).strip()
+    return norm_grade(g) or g
+
+
+def _evidence_years(evidence, web_items=None):
+    """同 validity_gate 口径取证据年份（e.year 优先，否则正文首个 20xx 年）。"""
+    years = []
+    for e in list(evidence or []) + list(web_items or []):
+        e = e or {}
+        y = e.get("year") or ""
+        y = re.sub(r"\D", "", str(y))[:4]
+        if not y:
+            text = "%s\n%s" % (e.get("title") or "", e.get("content") or "")
+            mm = re.search(r"(20\d{2})\s*年", text)
+            y = mm.group(1) if mm else ""
+        if y:
+            try:
+                years.append(int(y))
+            except Exception:
+                pass
+    return years
+
+
+def _cohort_guard(grade, year, question, evidence, web_items=None, ans_missing="",
+                  search_query=None):
+    """届别护栏（ADR-0099）：有效年级的毕业届晚于资料最新年份且题碰时间 → 硬约束。"""
+    base = _grade_base(grade)
+    idx = grade_idx({"grade": base})
+    if idx is None or idx < 9 or idx > 11:
+        return None
+    try:
+        guard_year = int(year) + 12 - idx
+    except Exception:
+        return None
+    years = _evidence_years(evidence, web_items)
+    if not years or guard_year <= max(years):
+        return None
+    q = "%s %s" % (question or "", search_query or "")
+    reasons = []
+    if any(w in q for w in _COHORT_TIME_WORDS):
+        reasons.append("时间敏感")
+    if ans_missing and any(w in str(ans_missing) for w in _COHORT_GAP_TIME_WORDS):
+        reasons.append("官方缺项=时间")
+    prev_date = False
+    for e in list(evidence or []) + list(web_items or []):
+        e = e or {}
+        text = "%s\n%s" % (e.get("title") or "", e.get("content") or "")
+        if not any(w in text for w in _COHORT_DATE_CONTEXT):
+            continue
+        for mm in _COHORT_PREV_DATE.finditer(text):
+            yy = int(mm.group(1) or mm.group(2))
+            if yy < guard_year:
+                prev_date = True
+                break
+        if prev_date:
+            break
+    if prev_date:
+        reasons.append("含往届日期/届别")
+    if not reasons:
+        return None
+    note = ("本轮按 %d 届%s作答（家长本次说明优先于档案）。证据里的上一届报名/补报日期"
+            "只能作为上届流程参考。不得说「现在正是窗口期」「今年 3 月」；每条具体日期"
+            "必须标明所属届别；%d 届安排如未公布，只写「参考上届流程，具体以当年官方通知"
+            "为准。」" % (guard_year, base, guard_year))
+    if idx in (9, 10) and any(w in q for w in _COHORT_ADJUST_WORDS):
+        note += ("还要分清两条路径：①校内走班调整——按学校教务安排，没有统一官方窗口；"
+                 "②高考报名时选报等级考科目/变更——按当届官方通知。不要用「北京允许在"
+                 "高考报名时改」统摄全题。")
+    return {"grade": base, "year": guard_year, "reasons": reasons, "note": note}
 
 
 def _intent_guard(question, cfg, child=None, agent=None):
@@ -1944,22 +2097,38 @@ class Handler(BaseHTTPRequestHandler):
             entry_force = bool(data.get("entry_force"))
 
             # ── ADR-0097：入口已选时补检索锚点（预防性）─────────────────
-            # 家长选了入口，但问题本身可能不带入口字眼（「物理和历史哪个好」），
-            # 检索容易跑到泛化资料。按 app.entries.<id>.query_augment 配置，在
-            # 还原后的检索词末尾补锚点词；问题已含任一触发词则不补（题3 的
-            # 「物理类有哪些选科组合」已含「选科」，不重复污染检索词）。
-            _qa_applied = ""
+            # 入口已选、问题不带锚点词时，补词只是「弱短名单兜底」（ADR-0099）：
+            # 这里只算布尔量 _rag_augment，绝不改写 search_query——它还被联网、
+            # 实体缺口、时效校验共用。真正的检索问句 rag_query 在 policy 区名拼接
+            # 之后才派生（见下方 2073-2081 之后），避免把区名定向检索回滚。
+            _rag_augment = False
+            _rag_append = ""
+            _rag_gate = ""
             if entry_id and not dp_on:
                 _qa = (_entry_cfg.get(entry_id) or {}).get("query_augment") or {}
                 _qa_triggers = [str(w) for w in (_qa.get("trigger_words") or []) if str(w)]
                 _qa_append = str(_qa.get("append") or "").strip()
                 if (_qa.get("enabled", True) and _qa_append
                         and not any(w in search_query for w in _qa_triggers)):
-                    search_query = "%s%s" % (search_query, _qa_append)
-                    _qa_applied = _qa_append
-                    LOG.info("[%s] W-11 入口检索补词 | 入口=%s | 补「%s」→「%s」",
-                             qclog.bind(data.get("qid"), question), entry_id,
-                             _qa_append, search_query[:60])
+                    # 预检短名单：只在 file_select 开着且确实拿到 gate 时判，
+                    # 与 rag_search:689 同一把尺（同参同函数）。gate=ok/small-scope
+                    # 不补；catalog-empty/scope-empty/too-few-hits/core-only/weak-top
+                    # 才算弱名单。fs.enabled=false 或无 gate 键 → 保守不补。
+                    _fs_qa = ((cfg.get("rag") or {}).get("file_select") or {})
+                    if _fs_qa.get("enabled"):
+                        try:
+                            from layers.file_catalog import shortlist as _qa_shortlist
+                            _qa_stats = {}
+                            _qa_shortlist(search_query, entry_id, cfg, stats=_qa_stats)
+                            _rag_gate = str(_qa_stats.get("gate") or "")
+                        except Exception as _qa_exc:
+                            LOG.warning("[%s] W-11 短名单预检失败，不补词：%s",
+                                        qclog.bind(data.get("qid"), question), _qa_exc)
+                            _rag_gate = ""
+                    if _rag_gate and (_qa.get("require_weak", True) is False
+                                      or _rag_gate not in ("ok", "small-scope")):
+                        _rag_augment = True
+                        _rag_append = _qa_append
 
             t = time.time()
             _scope = False
@@ -2019,8 +2188,6 @@ class Handler(BaseHTTPRequestHandler):
                         "evidence": [], "evidence_pool": [], "intent": None, "flow": "direct",
                     })
             trace = [{"code": "R-01", "text": "路由「%s」→ %s（%s）" % (agent["name"], how, why)}]
-            if _qa_applied:
-                trace.append({"code": "W-11", "text": "入口检索补词「%s」" % _qa_applied})
             LOG.info("[%s] R-01 路由 → %s | 方式=%s | %s | %.2fs", rid, agent["name"], how, why, time.time() - t)
 
             # ── 通用入口复合问题拆分（ADR-0085）────────────────────────────
@@ -2079,8 +2246,17 @@ class Handler(BaseHTTPRequestHandler):
                            or _district_full((child or {}).get("district") or ""))
                     if _dq:
                         search_query = "%s %s" % (_dq, search_query)
+            # ADR-0099：rag_query 只能在 policy 区名拼接之后派生。W-11 补词只进
+            # 检索问句（桥接 payload / 挑文件 / 挑证），不回写 search_query；
+            # 下游省/区过滤、时效校验、W-14、实体缺口、web_query 继续吃规范问句。
+            rag_query = "%s%s" % (search_query, _rag_append if _rag_augment else "")
+            if _rag_augment:
+                trace.append({"code": "W-11", "text": "入口检索补词「%s」（短名单 gate=%s）" % (
+                    _rag_append, _rag_gate or "-")})
+                LOG.info("[%s] W-11 入口检索补词 | 入口=%s | gate=%s | 规范问句=%s | 检索问句=%s",
+                         rid, entry_id, _rag_gate or "-", search_query[:60], rag_query[:60])
             evidence, ev_src, coverage, pool = rag_search(
-                search_query, cfg, rid, top_k=pool_top_k, per_doc_cap=per_doc_cap,
+                rag_query, cfg, rid, top_k=pool_top_k, per_doc_cap=per_doc_cap,
                 agent=agent["id"])
             # ADR-0068：问某省时剔掉「标题属于别的省」的本地资料（如问河北却混进
             # 「1.1 北京的制度定性」）。放在 put_evidence 之前，缓存里也不留他省段。
@@ -2287,6 +2463,7 @@ class Handler(BaseHTTPRequestHandler):
             # 权威性优先（Q10 档位漂移的教训：网页数字没经过人工校准）。
             web_trig = None
             web_query = search_query
+            _web_gap_note = ""
             # 「本地未覆盖」的机器可判信号（票07 + 2026-11-25 答案级扩展）：
             # ①E-05 none：短名单空回落全量检索后的覆盖判定 / 非 files 路径挑空；
             # ②文件挑选 LLM 明确挑 0 份（llm_mode=fallback 且 reason 以
@@ -2491,6 +2668,20 @@ class Handler(BaseHTTPRequestHandler):
                     trace.append({"code": "W-01", "text": "联网检索补充 %d 条（官方 %d / 非官方 %d）｜触发=%s" % (
                         len(web_res), coverage["web"]["official"],
                         coverage["web"]["unofficial"], web_trig)})
+                    # ADR-0099：W-14 补搜回来是否真命中缺项（三态，宁漏勿误）。
+                    # 只有明确 False 才记 W-15 + 软口径；不删证据、不改 E-08、不拒答。
+                    if web_trig == "answer-partial":
+                        _wgf = _web_gap_filled(_partial_official_gap(pk), web_res)
+                        if _wgf is False:
+                            _web_gap_note = (
+                                "已联网补搜但未找到能直接支撑该缺项的官方材料；"
+                                "如以下内容来自往届或经验，请说明仅供参考，具体以当年官方通知为准。"
+                            )
+                            trace.append({"code": "W-15",
+                                          "text": "官方缺口联网补搜未命中（缺：%s）→ 往届/经验口径仅作参考"
+                                                  % _partial_official_gap(pk)[:60]})
+                            LOG.info("[%s] W-15 官方缺口补搜未命中 | 缺=%s | 联网=%d 条均未同时覆盖主题与时间/受限条件",
+                                     rid, _partial_official_gap(pk)[:60], len(web_res))
                     # 证据缓存要带上 web 段：追问轮复用同一 qid 的证据列表
                     put_evidence(qid, evidence, ev_src, coverage, pool)
                 else:
@@ -3039,6 +3230,34 @@ class Handler(BaseHTTPRequestHandler):
             # 本地证据只许当背景看——防「拿选科政策文件答教养题」把视角带偏
             # （2.4 实测：「纠结怎么办」答成「先锁专业门槛」）。走 answer_note
             # 通道（前端已回传），生成侧直接读到，不新增请求体字段。
+            # ADR-0099 阶段二：届别护栏 G-19（ADR 见 0099）。只在本轮有效年级的毕业届
+            # 晚于资料最新年份、且题目碰时间/官方缺项是时间/证据含往届明确日期时触发。
+            # 高一/高二问调整选科再加「校内走班 vs 高考报名变更」两条路径区分。
+            _guard = _cohort_guard(
+                str((slots or {}).get("grade") or ""), school_year(), question,
+                evidence, None,
+                _partial_official_gap(pk) if web_trig == "answer-partial" else "",
+                search_query=search_query)
+            if _guard:
+                trace.append({"code": "G-19",
+                              "text": "届别护栏：按 %d 届%s 作答（%s）" % (
+                                  _guard["year"], _guard["grade"], "、".join(_guard["reasons"]))})
+                LOG.info("[%s] G-19 届别护栏 | 按 %d 届%s 作答 | 资料最新年份=%s | 依据=%s",
+                         rid, _guard["year"], _guard["grade"],
+                         max(_evidence_years(evidence) or [0]), "、".join(_guard["reasons"]))
+                _gseg = _guard["note"]
+                answer_note = (answer_note + "；" + _gseg) if answer_note else _gseg
+                # target_year 槽位同步重算：把有效年级代入 derived_slot_value（保留
+                # 小升初/中考/高考的学段分支，不能裸用高中公式）。
+                _eff_child = dict(child or {})
+                _eff_child["grade"] = _guard["grade"]
+                _new_ty = derived_slot_value({"key": "target_year"}, question, _eff_child)
+                if _new_ty:
+                    slots["target_year"] = "%s（按年级推算）" % _new_ty
+            # ADR-0099 阶段三收口：W-15 的软口径（不拒答、不改 E-08、不删证据）
+            if _web_gap_note:
+                answer_note = (answer_note + "；" + _web_gap_note) if answer_note else _web_gap_note
+
             if ev_bg_note:
                 _bgseg = ("本题是教养/方法类问题，不需要官方知识或政策：【参考资料】只作背景理解，"
                           "正文一律不得出现引用编号与网址，资料里的数字、比例、名单不得照搬；"

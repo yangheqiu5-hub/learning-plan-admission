@@ -421,6 +421,21 @@ def main():
     check("意图前置守卫可调用（异常不外抛）",
           callable(_srv67._intent_guard))
 
+    # ADR-0099 阶段三：实体缺口误抽回归。旧正则从「高三体检结果对专业选择影响大吗」
+    # 抓出「三体检结果对专业」并拼「选考科目要求」，把体检题搜成选科题。
+    check("实体抽取：体检结果对专业选择影响 → 不误抽专业",
+          _srv67._entity_gap("高三体检结果对专业选择影响大吗？", []) == [],
+          _srv67._entity_gap("高三体检结果对专业选择影响大吗？", []))
+    check("实体抽取：临床医学专业仍认",
+          _srv67._entity_gap("读临床医学专业", []) == ["临床医学专业"],
+          _srv67._entity_gap("读临床医学专业", []))
+    check("实体抽取：人工智能专业仍认",
+          _srv67._entity_gap("人工智能专业", []) == ["人工智能专业"],
+          _srv67._entity_gap("人工智能专业", []))
+    check("实体抽取：对外汉语专业仍认（只拒结尾「对」，不拒开头）",
+          _srv67._entity_gap("对外汉语专业", []) == ["对外汉语专业"],
+          _srv67._entity_gap("对外汉语专业", []))
+
     # 意图判定必须在检索之前（源码顺序）
     _src67 = __import__("inspect").getsource(_srv67.Handler.do_POST)
     _seg67 = _src67[_src67.index('path == "/api/prepare"'):]
