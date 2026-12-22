@@ -9,6 +9,8 @@
     3. 短名单质量闸（MIN_SHORTLIST_SCORE=3）：非核心命中为 0 或最高分过低时返回
        None（回退 v9 分类召回），不许把纯核心页/泛词命中硬发成短名单。
     4. 关键金标题短名单行为锁：校额到校必含 07；注意力两题走质量闸回退（None）。
+    5. 第5讲检索词行与题3短名单召回（ADR-0097）：源文件头部「> 检索词」、
+       kb_files 第5讲行 keys 含检索词、题3短名单含第5讲；防源文件丢词/重建回滚。
 
 用法：
     python .venv/Scripts/python.exe tests/offline/qc_file_catalog_check.py
@@ -49,6 +51,33 @@ def load_build():
 def cfg_with(catalog="data/kb_files.jsonl"):
     return {"rag": {"file_select": {"enabled": True, "catalog": catalog,
                                     "shortlist": 20, "min_files": 6}}}
+
+
+def lesson5_path():
+    """第5讲源文件：兼容 qicheng-consult 与 twin worktree 两种位置。"""
+    rel = os.path.join("doc", "ruku", "选科", "选科15讲内容_RAG版",
+                       "第5讲-选考组合解析·3+1+2模式-授课版.md")
+    candidates = [os.path.join(os.path.dirname(ROOT), rel),
+                  os.path.join(os.path.dirname(os.path.dirname(ROOT)), rel)]
+    for p in candidates:
+        if os.path.isfile(p):
+            return p
+    return candidates[0]
+
+
+def header_terms(path):
+    """按 build_kb_files.parse_header 的口径读前 80 行的「> 检索词：」行。"""
+    try:
+        with open(path, encoding="utf-8-sig") as f:
+            for i, line in enumerate(f):
+                if i >= 80:
+                    break
+                s = line.strip()
+                if s.startswith("> 检索词："):
+                    return s[len("> 检索词："):].strip()
+    except OSError:
+        return ""
+    return ""
 
 
 def main():
@@ -159,6 +188,26 @@ def main():
             os.rmdir(tmp2)
         except OSError:
             pass
+
+    print("\n[6] 第5讲检索词行与题3短名单召回（ADR-0097）")
+    src5 = lesson5_path()
+    check("第5讲源文件存在", os.path.isfile(src5), src5)
+    terms = header_terms(src5)
+    check("源文件头部含检索词行「3+1+2|物理类|选科组合」",
+          all(t in terms for t in ("3+1+2", "物理类", "选科组合")), terms)
+    row5 = [r for r in rows if "第5讲-选考组合解析·3+1+2模式-授课版" in str(r.get("file") or "")]
+    check("目录表第5讲行唯一", len(row5) == 1, len(row5))
+    check("kb_files 第5讲行 keys 已带检索词",
+          bool(row5) and all(t in str(row5[0].get("keys") or "") for t in
+                             ("3+1+2", "物理类", "选科组合")),
+          (row5 or [{}])[0].get("keys"))
+    q3 = "新高考3+1+2模式下，物理类有哪些选科组合"
+    st7 = {}
+    sl7 = fc.shortlist(q3, "admission", cfg, stats=st7)
+    check("题3短名单非空且 gate=ok", bool(sl7) and st7.get("gate") == "ok", st7)
+    check("题3短名单含第5讲-选考组合解析·3+1+2模式-授课版",
+          bool(sl7) and any("第5讲-选考组合解析·3+1+2模式-授课版" in str(f) for f in sl7),
+          (sl7 or [])[:10])
 
     print("")
     if FAIL:
