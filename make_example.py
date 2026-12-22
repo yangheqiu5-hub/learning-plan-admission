@@ -96,6 +96,8 @@ def main():
     _ws["official_first"] = False
     # 答案级联网触发（2026-11-25）：挑证 answerable=no 才联网，模板恒关
     _ws["on_answer_no"] = False
+    # 部分可答且缺项涉官方硬事实（ADR-0098）：实验开关，模板恒关
+    _ws["on_answer_partial"] = False
     # 实体缺口触发（2026-11-25）：问题点名校/专业而证据里没有才联网，模板恒关
     _ws["on_entity_gap"] = False
     # 省份缺口触发（ADR-0061）：问题点名省份而库里无该省政策文件才联网搜官方，

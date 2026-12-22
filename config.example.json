@@ -1766,6 +1766,7 @@
     ],
     "_note": "联网检索兜底层（lan-share 票07，2026-11-23 拍板；2026-11-24 修订）：只在 E-05 none（本地未覆盖）或 V-03 blocked（年份超出）触发——机器可判定缺口，不给模型自由裁量。结果并入证据列表继续编号，来源分三档标注：官方（official_domains，相等或真子域，*.gov.cn 与 gov.cn 等价）/ 非官方平台（content_farm_domains，只作线索，不作政策依据）/ 未标注（公开资料，仅参考）；official_domains 显式写 [] 表示没有官方域，不再回落默认。official_first=true 时先限定官方域搜一次（该段超时压到 6 秒），结果逐条核查询主题词（官方条目必须自己命中，PDF 只看标题），不足 max_results 用全网补位；问某省时官方域只剩「国家层面 + 该省考试机构域」（他省考试院与 edu.cn 均为未标注）；他省政府站直接丢弃（W-05 丢弃他省政府站）。失败/空按原无资料路径（W-02）不阻塞主链路。回退：enabled=false 全关 / official_first=false 回到单次全网检索。API key 与 llm 同级敏感，永不进模板。2026-12-14：official_domains 移除 edu.cn（整域=院校站+研究中心+媒体转载全算官方，2026-12-08 上海题实测 4 条「官方」全是这几家）；省级考试院走 data/province_official.json，国家层面只认 www.gov.cn/moe.gov.cn/yz.chsi.com.cn；配置里残留 edu.cn 记 W-09 忽略。include_domains 外发前把整域 gov.cn 换成国家层面精确主机（外发 gov.cn=后缀匹配，会搜进所有省级政府站）。search_depth 默认 basic（advanced 召回更宽但要 2 credits，实测烧穿后 432 全灭，撞额度自动退回 basic 记 W-13）；include_published_date 恒开，结果带 published（RFC-822/ISO 归一 YYYY-MM-DD），同档内新者优先；time_range/filter_by_published_date 默认关——政策原文常无发布日期，硬过滤会把它们一起删掉。bocha_api_key 留空则第二路不生效，填了就在主 provider 失败/空手时顶上（W-10），其 isNavigational 导航页直接丢（W-11）。topic_grade 语义判定 2026-12-17 转正为默认开（ADR-0090）：主题判定以模型逐条语义判定为主判据（结构化 JSON 数组，判主题/属地/现行有效性），不依赖封闭词表；模型不可用（异常/空输出/坏 JSON）保守降级——official 降为 unknown 保留（W-12），绝不退回词表（词表 miss 的 fail-open 是事故根因）；模型判全部不相关（空数组）则清空走 W-02。候选池扩到 2×max_results。显式 false 回退字符串规则。grade_max_tokens=语义判定模型单次输出上限（默认 500）。",
     "on_answer_no": false,
+    "on_answer_partial": false,
     "on_entity_gap": false,
     "on_province_gap": false,
     "on_pick_rule": false,

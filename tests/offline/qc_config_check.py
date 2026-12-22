@@ -108,8 +108,8 @@ def main():
     check("rag.evidence.digest_k=0", (rag.get("evidence") or {}).get("digest_k") == 0)
     check("rag.type_backfill=False", rag.get("type_backfill") is False)
     ws = ex.get("web_search") or {}
-    off_keys = ("enabled", "official_first", "on_answer_no", "on_entity_gap",
-                "on_province_gap", "on_pick_rule")
+    off_keys = ("enabled", "official_first", "on_answer_no", "on_answer_partial",
+                "on_entity_gap", "on_province_gap", "on_pick_rule")
     bad = [k for k in off_keys if ws.get(k) is not False]
     check("web_search 实验开关全关", not bad, bad)
     app = ex.get("app") or {}

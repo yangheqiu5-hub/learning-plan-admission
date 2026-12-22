@@ -11,6 +11,9 @@
     4. 关键金标题短名单行为锁：校额到校必含 07；注意力两题走质量闸回退（None）。
     5. 第5讲检索词行与题3短名单召回（ADR-0097）：源文件头部「> 检索词」、
        kb_files 第5讲行 keys 含检索词、题3短名单含第5讲；防源文件丢词/重建回滚。
+    6. 选科时间节点 / 中途调整检索词与短名单召回（ADR-0098）：13-188、13-192、
+       第1讲源文件头部检索词与 kb_files keys；题③含 13-188+第1讲、题④含 13-192；
+       副作用：恢复旧 keys 后 6 题短名单逐项一致（零变化，防泛词误抬）；13-195 不动。
 
 用法：
     python .venv/Scripts/python.exe tests/offline/qc_file_catalog_check.py
@@ -57,6 +60,17 @@ def lesson5_path():
     """第5讲源文件：兼容 qicheng-consult 与 twin worktree 两种位置。"""
     rel = os.path.join("doc", "ruku", "选科", "选科15讲内容_RAG版",
                        "第5讲-选考组合解析·3+1+2模式-授课版.md")
+    candidates = [os.path.join(os.path.dirname(ROOT), rel),
+                  os.path.join(os.path.dirname(os.path.dirname(ROOT)), rel)]
+    for p in candidates:
+        if os.path.isfile(p):
+            return p
+    return candidates[0]
+
+
+def ruku_path(*parts):
+    """doc/ruku 下源文件：兼容 qicheng-consult 与 twin worktree 两种位置。"""
+    rel = os.path.join("doc", "ruku", *parts)
     candidates = [os.path.join(os.path.dirname(ROOT), rel),
                   os.path.join(os.path.dirname(os.path.dirname(ROOT)), rel)]
     for p in candidates:
@@ -208,6 +222,95 @@ def main():
     check("题3短名单含第5讲-选考组合解析·3+1+2模式-授课版",
           bool(sl7) and any("第5讲-选考组合解析·3+1+2模式-授课版" in str(f) for f in sl7),
           (sl7 or [])[:10])
+
+    print("\n[7] 选科时间节点/中途调整检索词与短名单召回（ADR-0098）")
+    p188 = ruku_path("选科", "13-188_二、锁科三级链条.md")
+    p192 = ruku_path("选科", "13-192_三、北京独有的例外：2027年3月10—12日补报窗口.md")
+    p195 = ruku_path("选科", "13-195_六、年度变动点（每年必须核对）.md")
+    p1 = ruku_path("选科", "选科15讲内容_RAG版",
+                   "第1讲-高中职业生涯规划与新高考概述-授课版.md")
+    check("13-188 源文件存在", os.path.isfile(p188), p188)
+    check("13-192 源文件存在", os.path.isfile(p192), p192)
+    t188, t192 = header_terms(p188), header_terms(p192)
+    check("13-188 头部检索词含 锁科/定选科/选科时间",
+          all(t in t188 for t in ("锁科", "定选科", "选科时间")), t188)
+    check("13-192 头部检索词含 还能调整选科/补报/中途调整",
+          all(t in t192 for t in ("还能调整选科", "补报", "中途调整")), t192)
+    check("13-195 本轮未加检索词（防泛词误抬）", header_terms(p195) == "", header_terms(p195))
+    row188 = [r for r in rows if "13-188" in str(r.get("file") or "")]
+    row192 = [r for r in rows if "13-192" in str(r.get("file") or "")]
+    row1 = [r for r in rows if "第1讲-高中职业生涯规划与新高考概述-授课版" in str(r.get("file") or "")]
+    check("目录表 13-188 行 keys 已带检索词（定选科）",
+          len(row188) == 1 and "定选科" in str(row188[0].get("keys") or ""),
+          (row188 or [{}])[0].get("keys"))
+    check("目录表 13-192 行 keys 已带检索词（还能调整选科）",
+          len(row192) == 1 and "还能调整选科" in str(row192[0].get("keys") or ""),
+          (row192 or [{}])[0].get("keys"))
+    check("目录表第1讲行 keys 已带检索词（什么时候定选科）",
+          len(row1) == 1 and "什么时候定选科" in str(row1[0].get("keys") or ""),
+          (row1 or [{}])[0].get("keys"))
+
+    q_fix = "高一年级什么时候定选科最合适"
+    q_adj = "高二中途还能调整选科吗"
+    st33, st34 = {}, {}
+    sl33 = fc.shortlist(q_fix, "admission", cfg, stats=st33)
+    sl34 = fc.shortlist(q_adj, "admission", cfg, stats=st34)
+    check("题③（什么时候定选科）短名单 gate=ok", bool(sl33) and st33.get("gate") == "ok", st33)
+    check("题③短名单含 13-188 与第1讲",
+          bool(sl33) and any("13-188" in str(f) for f in sl33)
+          and any("第1讲-高中职业生涯规划与新高考概述-授课版" in str(f) for f in sl33),
+          (sl33 or [])[:20])
+    check("题④（中途还能调整选科）短名单 gate=ok", bool(sl34) and st34.get("gate") == "ok", st34)
+    check("题④短名单含 13-192",
+          bool(sl34) and any("13-192" in str(f) for f in sl34), (sl34 or [])[:20])
+
+    # 副作用基线：把三个源文件头部检索词从 keys 里剥掉 = 改动前的目录表，逐项对比
+    tmp3 = tempfile.mkdtemp(prefix="qc_cat3_")
+    cat_old = os.path.join(tmp3, "kb_files_old.jsonl")
+    try:
+        strip = {}
+        for _p in (p1, p188, p192):
+            _terms = set(x for x in header_terms(_p).split("|") if x)
+            if _terms:
+                strip[os.path.splitext(os.path.basename(_p))[0]] = _terms
+        with open(cat_old, "w", encoding="utf-8", newline="\n") as f:
+            for r in rows:
+                o = dict(r)
+                stem = os.path.splitext(os.path.basename(str(o.get("file") or "")))[0]
+                if stem in strip:
+                    o["keys"] = "|".join(
+                        x for x in str(o.get("keys") or "").split("|")
+                        if x and x not in strip[stem])
+                f.write(json.dumps(o, ensure_ascii=False) + "\n")
+        cfg_old = cfg_with(cat_old)
+        side = ["新高考3+1+2模式下，物理类有哪些选科组合", "中等生必须选物理吗？",
+                "基础差的学生，选什么组合更容易上本科",
+                "高三志愿填报“冲稳保”的梯度怎么把握？",
+                "校额到校是什么", "孩子注意力不集中怎么办"]
+        diffs = []
+        for _q in side:
+            a = fc.shortlist(_q, "admission", cfg) or []
+            b = fc.shortlist(_q, "admission", cfg_old) or []
+            if a != b:
+                diffs.append((_q, [x for x in a if x not in b], [x for x in b if x not in a]))
+        check("6 题副作用：旧 keys 与现表短名单逐项一致（零变化）", not diffs, diffs)
+        old33 = fc.shortlist(q_fix, "admission", cfg_old) or []
+        old34 = fc.shortlist(q_adj, "admission", cfg_old) or []
+        check("对照：旧口径题③短名单不含 13-188 / 第1讲",
+              not any("13-188" in str(f) for f in old33)
+              and not any("第1讲-高中职业生涯规划与新高考概述-授课版" in str(f) for f in old33),
+              old33[:10])
+        check("对照：旧口径题④短名单不含 13-192",
+              not any("13-192" in str(f) for f in old34), old34[:10])
+    finally:
+        try:
+            os.remove(cat_old)
+        except OSError:
+            pass
+        try:
+            os.rmdir(tmp3)
+        except OSError:
+            pass
 
     print("")
     if FAIL:

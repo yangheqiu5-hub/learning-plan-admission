@@ -2543,4 +2543,29 @@ trace 记 W-11；admission 默认开（选科/选考/3+1+2/3+3/赋分/等级赋�
 验证：qc_entry_split_check 重写第 2 节 46 项、qc_route_check 10、qc_policy_check 93、
 qc_file_catalog_check、qc_llm_conf 11、qc_config_check 全绿；config.example.json 仅三入口
 query_augment 块变化（27+/3-）。口径：入口内问别的领域不再提示切换，家长自己点入口。
-遗留台账：docs/internal/E-08-可答性缺口台账.md（五题 partial 案例 + 通用入口「开班」路由误判 P2；核心缺口闸门等第二个「列举题缺列举物」再设计）。
+遗留台账：docs/internal/E-08-可答性缺口台账.md（五题 partial 案例 + 通用入口「开班」路由误判 P2；核心缺口闸门等第二个同类案例再设计；判据已被 ADR-0098 泛化为「核心官方硬事实 / 列举物缺口」）。
+【2026-12-22 选科时间节点与中途调整（ADR-0098，检索词 + W-14 官方硬事实缺口联网）】
+背景：12-22 14:58–15:00 六题重跑（145850/145909/145924/145945/150001/150021）均模型路由落 admission、后验全过。
+其中③「高一年级什么时候定选科最合适」E-08 partial 缺「官方选科报名时间节点」、④「高二中途还能调整
+选科吗」partial 缺「中途调整选科的具体规定」——语料有对症内容（第1讲选科时间表、13-188 锁科三级链条、
+13-192 北京 2027-03-10—12 补报窗口）但短名单整词不命中未捞到（同题3第5讲型），且 partial 是 truthy 不触发
+联网；⑤体检题 E-08=full 是唯一实体缺口联网题。评审（D:/项目/261106/选科时间节点与调整类问题解决方案-评审.md）
+需修改后通过：原 A 词表 13-188 score7<9、13-192 score5<8 不足；B 原拟用 _policy_need 对③④皆 False 且裸「时间/
+「调整」不可做官方法词；分支须插 ans_missing 后 / stale 前；C 判据泛化。
+决策：① 方案A：第1讲加 `> 检索词：什么时候定选科|选科时间|选科时间表|选科节点|定选科`；13-188 加
+`锁科|选科链条|什么时候定选科|选科时间|分班走班|定选科`；13-192 加 `调整选科|补报|改选|中途调整|选考科目调整|还能调整选科`；
+13-195 不动。tools/build_kb_files.py 重建 data/kb_files.jsonl（1043 行仅 3 行变化），不调 W_* 权重。
+② 方案B：server.py:649-666 新增 _PARTIAL_OFFICIAL_WORDS=(官方,规定,报名,补报,截止,时间节点,锁科) 与
+_partial_official_gap(pk)（answerable=='partial' 且 ans_missing 含强标记才返回缺项）；server.py:2352-2366 在 ans_missing
+分支后/stale 前插 `elif web_search.on_answer_partial and _partial_official_gap(pk): web_trig='answer-partial'`，
+trace W-14、LOG.info W-14、coverage.web.trigger=answer-partial、W-01 触发=answer-partial；web_query=search_query；
+server.py:2439 条件并入 "answer-partial" → official_first=True。**不用 _policy_need**，策略类/方法类 partial（①②⑥）不触发。
+③ 配置：config.json web_search.on_answer_partial=true（live 开）；make_example.py 置 False（模板恒关）并重跑，
+config.example.json 仅 +1 行；README W-01 行补 answer-partial、W-11 后新增 W-14 行（`| W-14 | 官方硬事实缺口联网（ADR-0098）…`）。
+④ 方案C（P2 暂缓）：判据泛化为「核心官方硬事实 / 列举物缺口（语料有、检索没捞到）」，A/B 落地后再设计，不新起模型调用。
+验证（离线）：qc_file_catalog_check 第[7]节 16 项全绿（③ gate=ok top=13 新增 13-188 rank8+第1讲 rank9、挤出06-088/08-162；
+④ gate=ok top=13 新增 13-192 rank15、挤出04-036；6 题副作用新旧短名单零变化，题3第5讲仍 rank6）；新建
+tests/offline/qc_partial_web_check.py（进程内 8790）17 项全绿：③④触发 W-14/W-01/official_first/联网查询=search_query，
+5 个不触发负例（①②⑥策略类+学习方法/时间安排类）、full 不触发、on_answer_partial=False 回退旧行为/改回 True 恢复；
+qc_config_check off_keys 加 on_answer_partial 后全绿。
+待办：重启 8779 真实 prepare/stream 终验③④及①②⑥不误触发；qc_entry_split_check/qc_route_check/qc_policy_check/qc_llm_conf 回归；回发评审会话复核。

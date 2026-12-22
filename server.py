@@ -646,6 +646,26 @@ def _policy_need(question, evidence, cfg=None):
         return False
 
 
+# W-14 官方硬事实缺口（ADR-0098，2026-12-22）：挑证判 partial 且缺项是官方硬事实
+# （时间节点/规定/报名/补报/截止/锁科）时也补一轮定向官方域联网。只认缺项文本，
+# 不叠 _policy_need：那套词表对「什么时候定选科」「中途还能调整选科吗」恒 False
+# （2026-12-22 评审实测），会把本分支要救的题挡在门外；策略类 partial 的缺项
+# （中等生选科策略/组合推荐/冲稳保梯度）不含这些强标记，不会误触发。
+# 不用裸「时间」「调整」——「缺时间安排建议」「缺调整心态方法」会误伤。
+_PARTIAL_OFFICIAL_WORDS = ("官方", "规定", "报名", "补报", "截止", "时间节点", "锁科")
+
+
+def _partial_official_gap(pk):
+    """挑证 partial 且缺项是官方硬事实 → 返回缺项文本，否则空串（W-14 判据）。"""
+    if str((pk or {}).get("answerable") or "") != "partial":
+        return ""
+    miss = str((pk or {}).get("ans_missing") or "")
+    for w in _PARTIAL_OFFICIAL_WORDS:
+        if w and w in miss:
+            return miss
+    return ""
+
+
 def _intent_guard(question, cfg, child=None, agent=None):
     """判题型，异常不外抛（ADR-0067 意图前置用）。
 
@@ -2329,6 +2349,21 @@ class Handler(BaseHTTPRequestHandler):
                         web_query = "%s，%s" % (_bg, search_query)
                     LOG.info("[%s] W-01 联网背景=%s | 学段=%s | 查询=%s",
                              rid, _bg, _span or "-", str(web_query or "")[:60])
+            elif ((cfg.get("web_search") or {}).get("on_answer_partial", True)
+                  and _partial_official_gap(pk)):
+                # W-14 官方硬事实缺口（ADR-0098，2026-12-22）：挑证判 partial 且缺项是
+                # 官方硬事实（时间节点/规定/报名/补报/截止/锁科）→ 定向官方域补一轮。
+                # 「什么时候定选科最合适」「中途还能调整选科吗」的缺项就是这个，旧触发链
+                # 只认 answerable=no/缺失（ans_missing），partial 是 truthy 永远够不着。
+                # 只认缺项文本，不叠 _policy_need（评审实测 ③④ 的 _policy_need 恒 False）；
+                # 策略类 partial 的缺项不含强标记，不误触发。开关关闭回旧行为。
+                web_trig = "answer-partial"
+                _pgap = _partial_official_gap(pk)
+                trace.append({"code": "W-14",
+                              "text": "挑证判部分可答，缺项涉官方硬事实 → 联网补官方来源（缺：%s）"
+                                      % _pgap[:60]})
+                LOG.info("[%s] W-14 官方硬事实缺口联网（partial）| 缺=%s",
+                         rid, str(_pgap or "")[:60])
             elif gate.get("status") == "blocked":
                 web_trig = "stale"
             # ⑤省份缺口（ADR-0061）：问题点名了省份、但证据里没有该省的本地
@@ -2401,7 +2436,7 @@ class Handler(BaseHTTPRequestHandler):
                 _pprov = ["北京"]
             if web_trig and websearch.enabled(cfg):
                 _wcfg = cfg
-                if web_trig == "province-gap" or agent.get("id") == "policy":
+                if web_trig in ("province-gap", "answer-partial") or agent.get("id") == "policy":
                     # ADR-0061 用户口径：省份缺口一定要官方网站。official_first
                     # 先限定官方域搜一轮（6 秒超时），空手再放开全网——搜到的
                     # 非官方条目照常进池但不会挂链接（tier 门在 1084 行）。
