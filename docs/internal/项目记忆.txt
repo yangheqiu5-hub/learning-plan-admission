@@ -2568,4 +2568,4 @@ config.example.json 仅 +1 行；README W-01 行补 answer-partial、W-11 后新
 tests/offline/qc_partial_web_check.py（进程内 8790）17 项全绿：③④触发 W-14/W-01/official_first/联网查询=search_query，
 5 个不触发负例（①②⑥策略类+学习方法/时间安排类）、full 不触发、on_answer_partial=False 回退旧行为/改回 True 恢复；
 qc_config_check off_keys 加 on_answer_partial 后全绿。
-待办：重启 8779 真实 prepare/stream 终验③④及①②⑥不误触发；qc_entry_split_check/qc_route_check/qc_policy_check/qc_llm_conf 回归；回发评审会话复核。
+终验（16:13–16:19）：重启 8779 后真实 prepare/stream 验③④——W-14 触发、W-01 触发=answer-partial、official_first=True、E-11 含 13-188+第1讲（③）/13-192（④），stream ③ 3444 字 G-14 9 数全对/G-13 31 处全在证据内，④ 2189 字 G-14 12 数全对/G-13 14 处全在证据内；①②⑥ 无 W-14 未联网，⑤ 仍走 entity-gap。全量离线回归全绿（entry_split 46/route 10/policy 93/llm_conf 11/config/file_catalog/partial_web 18）。评审复核通过（e5daf55）；按评审可选加固给 _partial_official_gap 加 pk.mode=='model' 守卫（规则序/fallback 带 partial 也不触发，测试加 mode=rule 负例共 18 项）。已知局限：E-08 挑证在联网前，W-14 补网后 prepare 的 E-08 仍可能显示 partial（缺项文本不随 web 刷新），看 W-14/W-01 行、coverage.web.trigger 与证据池判断是否生效，答案以 stream 后验为准。云端上线：源文件检索词行（doc/ruku git 外）scp + kb_files.jsonl 随提交 + live config 手工合并 on_answer_partial:true。

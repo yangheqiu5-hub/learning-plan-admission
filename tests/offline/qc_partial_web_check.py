@@ -8,7 +8,7 @@
      走 official_first（即使基础配置为 False，传给 websearch 的也是 True）。
   2. 策略类 partial（缺项不含强标记：①②⑥）不触发、不联网、无 W-14。
   3. 裸词负向：缺项只有「时间」「调整」不触发（防「缺时间安排建议/调整心态方法」误伤）。
-  4. answerable=full 不触发。
+  4. 仅认模型挑证（pk.mode==model）：mode=rule 即便带 partial 官方缺项也不触发；answerable=full 不触发。
   5. 开关 on_answer_partial=False → 回退旧行为（不联网、无 W-14）；改回 True 恢复。
 
 用法：python tests/offline/qc_partial_web_check.py
@@ -224,6 +224,17 @@ def main():
                   "W-14" not in cd and "W-01" not in cd and not STATE["web_calls"]
                   and web_trigger_of(d) is None,
                   "codes=%s web=%s calls=%d" % (cd, web_trigger_of(d), len(STATE["web_calls"])))
+
+        # 可选加固（评审建议）：只认模型挑证；规则序/fallback 即便带 partial 也不触发
+        STATE["pick"] = {"mode": "rule", "answerable": "partial",
+                        "ans_missing": "官方选科报名时间节点"}
+        STATE["web_calls"].clear()
+        d = prepare("高一年级什么时候定选科最合适")
+        cd = codes_of(d)
+        check("mode=rule（非模型挑证）→ 不触发 W-14/W-01、不联网",
+              "W-14" not in cd and "W-01" not in cd and not STATE["web_calls"]
+              and web_trigger_of(d) is None,
+              "codes=%s web=%s calls=%d" % (cd, web_trigger_of(d), len(STATE["web_calls"])))
 
         STATE["pick"] = {"mode": "model", "answerable": "full", "ans_missing": ""}
         STATE["web_calls"].clear()

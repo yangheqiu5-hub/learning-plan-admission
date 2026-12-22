@@ -657,6 +657,8 @@ _PARTIAL_OFFICIAL_WORDS = ("官方", "规定", "报名", "补报", "截止", "�
 
 def _partial_official_gap(pk):
     """挑证 partial 且缺项是官方硬事实 → 返回缺项文本，否则空串（W-14 判据）。"""
+    if (pk or {}).get("mode") != "model":
+        return ""
     if str((pk or {}).get("answerable") or "") != "partial":
         return ""
     miss = str((pk or {}).get("ans_missing") or "")
