@@ -739,7 +739,7 @@ def _health_entries(cfg):
 
 
 def _prepare_split_response(cfg, rid, question, search_query, child, trace, subs,
-                            entry_hint="", session_district=""):
+                            session_district=""):
     """通用入口多维度的 prepare 响应（ADR-0085）。
 
     每路子问题各自 rag_search(kb_scope=子专家) + 省籍过滤；证据合并成全局统一编号
@@ -913,7 +913,6 @@ def _prepare_split_response(cfg, rid, question, search_query, child, trace, subs
         "deep_plan_offer": False,
         "deep_plan_text": "",
         "split": out_subs,
-        "entry_hint": entry_hint or "",
     }
 
 
@@ -1918,12 +1917,30 @@ class Handler(BaseHTTPRequestHandler):
             _entry_cfg = (cfg.get("app") or {}).get("entries") or {}
             if not isinstance(_entry_cfg, dict) or entry_id not in _entry_cfg:
                 entry_id = ""
-            entry_hint = ""
-            # 入口内他领域引导卡（ADR-0085 ①）：家长点「仍在这里问」后带 entry_force=true
-            # 再请求一次，跳过引导、按当前入口硬答。
+            # entry_force 仅保留解析：旧前端可能仍传；ADR-0097 起入口内不再做他领域
+            # 引导（入口即路由），该参数没有行为。
             entry_force = bool(data.get("entry_force"))
 
+            # ── ADR-0097：入口已选时补检索锚点（预防性）─────────────────
+            # 家长选了入口，但问题本身可能不带入口字眼（「物理和历史哪个好」），
+            # 检索容易跑到泛化资料。按 app.entries.<id>.query_augment 配置，在
+            # 还原后的检索词末尾补锚点词；问题已含任一触发词则不补（题3 的
+            # 「物理类有哪些选科组合」已含「选科」，不重复污染检索词）。
+            _qa_applied = ""
+            if entry_id and not dp_on:
+                _qa = (_entry_cfg.get(entry_id) or {}).get("query_augment") or {}
+                _qa_triggers = [str(w) for w in (_qa.get("trigger_words") or []) if str(w)]
+                _qa_append = str(_qa.get("append") or "").strip()
+                if (_qa.get("enabled", True) and _qa_append
+                        and not any(w in search_query for w in _qa_triggers)):
+                    search_query = "%s%s" % (search_query, _qa_append)
+                    _qa_applied = _qa_append
+                    LOG.info("[%s] W-11 入口检索补词 | 入口=%s | 补「%s」→「%s」",
+                             qclog.bind(data.get("qid"), question), entry_id,
+                             _qa_append, search_query[:60])
+
             t = time.time()
+            _scope = False
             if dp_on:
                 # 详细规划轮直派 learning：这条追问只在 learning+规划词的直答后出现
                 # （用户拍板），点击后也只在 learning 内重排，不再让路由判一次。
@@ -1931,6 +1948,17 @@ class Handler(BaseHTTPRequestHandler):
                 agent = next((a for a in _ags if a["id"] == "learning"),
                              _ags[-1] if _ags else {})
                 how, why = "deep_plan", "详细规划轮，沿用学习指导师"
+            elif entry_id:
+                # 入口即路由（ADR-0097）：家长已经选了入口，不再让模型判领域——
+                # 直接锁入口专家。此前这里每次仍调 route_agent_ex，只为判「他入口」
+                # 弹 R-03 引导卡；用户拍板去掉引导卡后，这次调用没有存在必要，
+                # 顺带每问省一次模型调用。
+                _ags = load_experts(cfg=cfg)
+                _locked = next((a for a in _ags if a["id"] == entry_id), None)
+                agent = _locked or (_ags[-1] if _ags else
+                                    {"id": "general", "name": "成长罗盘规划助手"})
+                how, why = "entry", "入口锁定「%s」" % _display_name(agent)
+                _scope = False
             else:
                 # ADR-0065：路由也吃还原后的词。「河南呢」三个字没有任何领域信号，
                 # 实测被模型判成 general（成长罗盘规划助手），kb_scope 跟着落到 general
@@ -1940,55 +1968,6 @@ class Handler(BaseHTTPRequestHandler):
                     search_query, cfg,
                     prev_agent=((data.get("prev_agent") or "").strip() or None),
                     ask_round=ask_round)
-                if entry_id:
-                    # 入口即路由（ADR-0085）：答题专家锁定入口专家；上面那次路由调用
-                    # 只用于业务范围门（_scope）与「他入口」判定，不改变答题专家。
-                    _ags = load_experts(cfg=cfg)
-                    _locked = next((a for a in _ags if a["id"] == entry_id), None)
-                    if _locked:
-                        _other = None
-                        if (_scope and how != "inherit" and agent.get("id") != entry_id
-                                and agent.get("id") in _entry_cfg):
-                            _other = agent
-                            entry_hint = "这类问题更适合到「%s」入口细聊。" % _display_name(agent)
-                        if _other is not None and not entry_force:
-                            # ADR-0085 ①：入口内他领域问题不硬答（方案 B）——先给引导卡；
-                            # 前端可一键切到目标入口带原问题重问，或选「仍在这里问」
-                            # （带 entry_force=true 再来，跳过本分支按当前入口硬答）。
-                            LOG.info("[%s] R-03 入口内他领域引导 | 入口=%s | 路由=%s | %s",
-                                     rid, _display_name(_locked), _display_name(_other),
-                                     qclog.brief(question, 24))
-                            return self._json({
-                                "agent": {"id": "general", "name": "成长罗盘规划助手",
-                                          "persona": "入口引导"},
-                                "trace": [
-                                    {"code": "R-01", "text": "路由「%s」→ 入口锁定「%s」" % (
-                                        _display_name(_other), _display_name(_locked))},
-                                    {"code": "R-03", "text": "入口内他领域问题：建议切换到「%s」入口" % (
-                                        _display_name(_other))},
-                                ],
-                                "entry_switch": {
-                                    "from": entry_id, "from_name": _display_name(_locked),
-                                    "to": _other["id"], "to_name": _display_name(_other),
-                                    "question": question,
-                                    "text": "这看起来是「%s」的问题。要切换到「%s」入口回答吗？" % (
-                                        _display_name(_other), _display_name(_other)),
-                                },
-                                "slots": {}, "missing": [],
-                                "form": None, "post_form": None,
-                                "answer_mode": "entry_switch", "profile_mask": [],
-                                "answer_note": "", "grade_conflict_note": "",
-                                "flow": "direct", "flow_note": "",
-                                "evidence": [], "coverage": {"status": "none"}, "retrieval": {},
-                                "evidence_pool": [], "gate": {"status": "skip"}, "kind": "GENERAL",
-                                "child_brief": child_brief(child),
-                                "intent": None, "session_context": {},
-                                "mode": "real" if llm_ready(cfg) else "mock",
-                                "rag_source": "-", "suggestion": "",
-                                "deep_plan_offer": False, "deep_plan_text": "",
-                                "entry_hint": "",
-                            })
-                        agent, how, why = _locked, "entry", "入口锁定「%s」" % _display_name(_locked)
                 # ── 业务范围判断（2026-12-11）──────────────────────────────
                 # 跑题处理不是成本问题，是内容边界问题：「没有护照如何过境」这类
                 # 问句原来会走完整链路并输出 940 字出入境流程，出现在学业规划产品里很怪。
@@ -1998,7 +1977,7 @@ class Handler(BaseHTTPRequestHandler):
                 # 绝不能按「落兜底即跑题」判——那样会误伤一半正题。
                 # 入口内不拦（2026-12-18）：家长在入口里问的是本领域追问（「社保断缴
                 # 还能补救吗」接在非京籍入学社保之后），模型看不到上下文容易判 false；
-                # 入口是用户显式选择，跑题交给 R-03 引导卡，general 落点锁入口硬答。
+                # 入口是用户显式选择（ADR-0097 起入口即路由），跑题由家长自己切入口。
                 if (ask_round == 0 and not dp_on and not _scope
                         and not entry_id
                         and bool((cfg.get("routing") or {}).get("scope_gate", True))):
@@ -2018,6 +1997,8 @@ class Handler(BaseHTTPRequestHandler):
                         "evidence": [], "evidence_pool": [], "intent": None, "flow": "direct",
                     })
             trace = [{"code": "R-01", "text": "路由「%s」→ %s（%s）" % (agent["name"], how, why)}]
+            if _qa_applied:
+                trace.append({"code": "W-11", "text": "入口检索补词「%s」" % _qa_applied})
             LOG.info("[%s] R-01 路由 → %s | 方式=%s | %s | %.2fs", rid, agent["name"], how, why, time.time() - t)
 
             # ── 通用入口复合问题拆分（ADR-0085）────────────────────────────
@@ -2034,7 +2015,7 @@ class Handler(BaseHTTPRequestHandler):
                 if _subs:
                     _split_resp = _prepare_split_response(
                         cfg, rid, question, search_query, child, trace, _subs,
-                        entry_hint, (sess_ctx or {}).get("district") or "")
+                        (sess_ctx or {}).get("district") or "")
                     if _split_resp:
                         return self._json(_split_resp)
 
@@ -2821,7 +2802,6 @@ class Handler(BaseHTTPRequestHandler):
                     "mode": "mock" if not llm_ready(cfg) else "real",
                     "rag_source": ev_src,
                     "suggestion": "跳过" if missing else "",
-                    "entry_hint": entry_hint,
                 })
 
             # 追问规划用的 llm_ask / ack / tree 已在类型判定前置段（ADR-0045）产出。
@@ -3121,7 +3101,6 @@ class Handler(BaseHTTPRequestHandler):
                     and agent.get("id") == "learning" and flow == "direct"
                     and any(k in question for k in (dp_cfg.get("keywords") or []))),
                 "deep_plan_text": str(dp_cfg.get("offer_text") or ""),
-                "entry_hint": entry_hint,
             })
 
         if path == "/api/checklist":

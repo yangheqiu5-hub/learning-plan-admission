@@ -2525,3 +2525,22 @@ doc/企微问答知识库.xlsx  394 条阿留/e生涯实测问答（字数基准
 仅在其上补立场收口，不把事实门改写成立场。
 验证：py_compile 过；河北 3+1+2 实测历史类「如何选择」现「默认建议与代价」+「替代
 方案与适配差异」+自主挑选收口句；语料经 --only 重新入库生效（语料源不入 git）。
+【2026-12-22 入口即路由与入口检索补词（ADR-0097，去 R-03/entry_hint + W-11 + 第5讲检索词）】
+背景：12-22 五题里题1「学校开班最关键的限制」入口=admission，路由模型判 policy，被 R-03
+引导卡兜回（answer_mode=entry_switch），多一次模型调用约 0.45s；入口是家长显式选择，跑题
+应由家长自己切入口，不该由系统二次判领域再弹卡（ADR-0085 第 12 行本就写「入口即路由」，
+R-03 是后续加的保护）。同批题3「物理类有哪些选科组合」入口=admission 但问题无「选科」
+二字，检索查询原样进检索（属预防性加固，五题无一因缺锚点失败）。
+决策：① server.py 入口命中 app.entries 即用 load_experts 按 id 锁专家，how="entry"，
+完全不调 route_agent_ex；删整套 R-03 entry_switch 分支与 entry_hint 全链路（拆分/追问/
+最终响应都不再回传）；entry_force 只留解析无行为；R-02 门同样排除入口已选。② app.js 删
+entryHint 赋值与渲染，entry_switch 渲染分支保留为死代码（兼容旧会话）。③ app.entries.<id>.
+query_augment={enabled,trigger_words,append}：入口已选且问题不含触发词时检索查询后补锚点，
+trace 记 W-11；admission 默认开（选科/选考/3+1+2/3+3/赋分/等级赋分/选科组合/专业选科 →
+补「（高中选科）」），policy/learning 默认关。④ 题3 第5讲源文件头部加
+`> 检索词：3+1+2|物理类|选科组合`（ADR-0077 机制，不调 W_* 权重），重建 data/kb_files.jsonl
+仅 1 行变化；短名单从落榜变第 7（rule_n=106/noncore_n=105/top_score=20/gate=ok）。
+验证：qc_entry_split_check 重写第 2 节 46 项、qc_route_check 10、qc_policy_check 93、
+qc_file_catalog_check、qc_llm_conf 11、qc_config_check 全绿；config.example.json 仅三入口
+query_augment 块变化（27+/3-）。口径：入口内问别的领域不再提示切换，家长自己点入口。
+遗留台账：docs/internal/E-08-可答性缺口台账.md（五题 partial 案例 + 通用入口「开班」路由误判 P2；核心缺口闸门等第二个「列举题缺列举物」再设计）。

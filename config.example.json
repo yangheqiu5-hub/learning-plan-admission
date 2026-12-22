@@ -20,7 +20,12 @@
         ],
         "group": "升学政策",
         "featured": true,
-        "report": false
+        "report": false,
+        "query_augment": {
+          "enabled": false,
+          "trigger_words": [],
+          "append": ""
+        }
       },
       "admission": {
         "desc": "选科组合 · 等级赋分 · 专业选科要求与政策",
@@ -31,7 +36,21 @@
           "新高考赋分制怎么算，选哪几科更占优势？"
         ],
         "group": "选科与政策",
-        "featured": true
+        "featured": true,
+        "query_augment": {
+          "enabled": true,
+          "trigger_words": [
+            "选科",
+            "选考",
+            "3+1+2",
+            "3+3",
+            "赋分",
+            "等级赋分",
+            "选科组合",
+            "专业选科"
+          ],
+          "append": "（高中选科）"
+        }
       },
       "learning": {
         "desc": "学习方法 · 学科提升 · 偏科与习惯",
@@ -42,7 +61,12 @@
           "孩子偏科严重，物理和语文怎么平衡？"
         ],
         "group": "学科学习",
-        "featured": true
+        "featured": true,
+        "query_augment": {
+          "enabled": false,
+          "trigger_words": [],
+          "append": ""
+        }
       }
     },
     "entry_ui": {

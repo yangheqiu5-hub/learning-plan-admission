@@ -1647,11 +1647,9 @@ function aiEl(m) {
     }
   }
 
-  // 入口他领域提示（ADR-0085）：回答完成后在正文下方给一句「可到 XX 入口细聊」
-  const hint = (m.entryHint && m.done) ? '<div class="msg-hint">' + esc(m.entryHint) + '</div>' : '';
   // 资料溯源（2026-12-09）：回答完成后展开可见；生成中不占位
   const evp = (m.done && !m.streaming) ? evPanel(m) : '';
-  d.innerHTML = head + think + gate + body + hint + evp + (m.done && m.kind !== 'MEDICAL' ? '' : '') + ev + actions;
+  d.innerHTML = head + think + gate + body + evp + (m.done && m.kind !== 'MEDICAL' ? '' : '') + ev + actions;
   $$('button[data-act]', d).forEach(b => b.onclick = () => {
     if (b.dataset.act === 'report') makeReport(m);
     if (b.dataset.act === 'reportSkip') skipReportAsks();
@@ -1861,9 +1859,8 @@ async function runTurn(m, question, extra, keepText, skipForm, touched, retry) {
   m.profileMask = prep.profile_mask || [];
   m.answerMode = prep.answer_mode || null;
   m.answerNote = prep.answer_note || '';
-  // 通用入口多维度拆分（ADR-0085）：回传 split 给 /api/chat/stream；入口他领域提示
+  // 通用入口多维度拆分（ADR-0085）：回传 split 给 /api/chat/stream
   m.split = (prep.split && Array.isArray(prep.split) && prep.split.length >= 2) ? prep.split : null;
-  m.entryHint = prep.entry_hint || '';
   m.entrySwitch = prep.entry_switch || null;
   // 入口内他领域引导卡（ADR-0085 ① 方案 B）：不硬答错库，先问是否切到目标入口
   if (prep.entry_switch) {

@@ -5,7 +5,7 @@
 用法：python qc_entry_split_check.py（离线、无参数；模型/检索用替身，不联网）
 覆盖：
   1. 专家收窄：只启用 learning/admission/general；对外名 高中选科/学科规划
-  2. 入口即路由 + 他领域引导卡：另一开放入口命中→引导切换（entry_force 可强制本入口答）；非法 entry 忽略
+        2. 入口即路由（ADR-0097）：选了入口直接锁入口专家、不判领域、不弹引导卡；query_augment 按入口补检索锚点
   3. 通用入口拆分：拆分判定 → 两路各自 kb_scope 检索 → 证据合并全局编号（去重）
   4. DEEP / ask_round>0 不拆
   5. chat/stream 子答案 → 分节汇总 → 保真重试 → 原样拼接降级 → 子答案失败回退单链路
@@ -260,60 +260,88 @@ def main():
               and he[0].get("report") is False and he[1].get("report") is True,
               json.dumps(he, ensure_ascii=False)[:200])
 
-        # ── 2. 入口即路由 + 他领域引导卡（方案 B）───────────────────
-        print("── 2. 入口即路由 + 他领域引导 ──")
+        # ── 2. 入口即路由（ADR-0097：不再判领域、不弹他领域引导卡）─────
+        print("── 2. 入口即路由（不判领域、不弹引导卡）──")
         STATE["split"] = "none"
-        d = prepare("数学总粗心怎么办", {"entry": "admission"})
-        es = d.get("entry_switch") or {}
-        check("入口内他领域 → 换入口引导卡（不硬答）",
-              es.get("to") == "learning" and es.get("to_name") == "学科规划"
-              and es.get("from") == "admission" and es.get("question") == "数学总粗心怎么办"
-              and "学科规划" in (es.get("text") or "")
-              and d.get("answer_mode") == "entry_switch" and not d.get("evidence"),
-              json.dumps(es, ensure_ascii=False)[:180])
-        check("引导卡 trace 含 R-03",
-              "R-03" in [t.get("code") for t in (d.get("trace") or [])],
-              json.dumps(d.get("trace"), ensure_ascii=False)[:160])
+        ROUTE_CALLS = {"n": 0}
+        _orig_route = server.route_agent_ex
 
-        d = prepare("数学总粗心怎么办", {"entry": "admission", "entry_force": True})
-        check("仍在这里问（entry_force）→ 锁 admission + hint 指向 学科规划",
-              d.get("agent", {}).get("id") == "admission"
-              and d.get("agent", {}).get("name") == "高中选科"
-              and "学科规划" in (d.get("entry_hint") or "")
-              and not d.get("entry_switch") and not d.get("split"),
-              json.dumps({k: d.get(k) for k in ("agent", "entry_hint", "entry_switch")},
-                         ensure_ascii=False)[:160])
+        def _counting_route(*a, **k):
+            ROUTE_CALLS["n"] += 1
+            return _orig_route(*a, **k)
 
-        d = prepare("数学总粗心怎么办", {"entry": "learning"})
-        check("入口=学科规划 + 学法题 → 正常锁 learning、无引导卡",
-              d.get("agent", {}).get("id") == "learning"
-              and d.get("agent", {}).get("name") == "学科规划"
-              and not d.get("entry_switch"), json.dumps(d.get("agent"), ensure_ascii=False))
+        server.route_agent_ex = _counting_route
+        try:
+            d = prepare("数学总粗心怎么办", {"entry": "admission"})
+            check("入口=高中选科 + 学科题 → 直接锁 admission（不再弹引导卡）",
+                  d.get("agent", {}).get("id") == "admission"
+                  and d.get("agent", {}).get("name") == "高中选科"
+                  and not d.get("entry_switch") and not d.get("entry_hint")
+                  and d.get("answer_mode") != "entry_switch",
+                  json.dumps({k: d.get(k) for k in ("agent", "entry_switch", "entry_hint")},
+                             ensure_ascii=False)[:180])
+            check("入口已选 → 不调领域路由（route_agent_ex 零次）",
+                  ROUTE_CALLS["n"] == 0, "calls=%d" % ROUTE_CALLS["n"])
+            check("入口 trace 记「方式=entry」且无 R-03",
+                  any("→ entry（" in (t.get("text") or "") for t in (d.get("trace") or []))
+                  and "R-03" not in [t.get("code") for t in (d.get("trace") or [])],
+                  json.dumps(d.get("trace"), ensure_ascii=False)[:200])
+            check("无选科字眼 → 检索词补「（高中选科）」且 trace 记 W-11",
+                  "（高中选科）" in (STATE.get("last_rag_query") or "")
+                  and "W-11" in [t.get("code") for t in (d.get("trace") or [])],
+                  "query=%s trace=%s" % (STATE.get("last_rag_query"),
+                                         json.dumps(d.get("trace"), ensure_ascii=False)))
 
-        d = prepare("帮我安排学习计划", {"entry": "admission"})
-        check("路由落 general（非另一开放入口）→ 仍锁 admission、不弹引导",
-              d.get("agent", {}).get("id") == "admission"
-              and not d.get("entry_switch"), json.dumps(d.get("agent"), ensure_ascii=False))
+            d = prepare("选科物理和化学要不要一起选", {"entry": "admission"})
+            check("问题已含「选科」→ 不补锚点（不重复污染检索词）",
+                  "（高中选科）" not in (STATE.get("last_rag_query") or "")
+                  and d.get("agent", {}).get("id") == "admission",
+                  str(STATE.get("last_rag_query"))[:80])
 
-        d = prepare("数学总粗心怎么办", {"entry": "career"})
-        check("非法 entry 忽略，回落自动路由",
-              d.get("agent", {}).get("id") == "learning" and not d.get("entry_hint")
-              and not d.get("entry_switch"),
-              json.dumps(d.get("agent"), ensure_ascii=False))
+            n_before = ROUTE_CALLS["n"]
+            d = prepare("数学总粗心怎么办", {"entry": "admission", "entry_force": True})
+            check("entry_force 兼容解析但不改行为（同锁 admission、无引导卡）",
+                  d.get("agent", {}).get("id") == "admission"
+                  and not d.get("entry_switch") and ROUTE_CALLS["n"] == n_before,
+                  json.dumps(d.get("agent"), ensure_ascii=False))
 
-        # ── 升学政策入口（2026-12-18）─────────────────────────────────
+            d = prepare("数学总粗心怎么办", {"entry": "learning"})
+            check("入口=学科规划 + 学法题 → 锁 learning、无引导卡",
+                  d.get("agent", {}).get("id") == "learning"
+                  and d.get("agent", {}).get("name") == "学科规划"
+                  and not d.get("entry_switch"), json.dumps(d.get("agent"), ensure_ascii=False))
+
+            d = prepare("帮我安排学习计划", {"entry": "admission"})
+            check("入口内无论路由落哪 → 仍锁 admission、不弹引导",
+                  d.get("agent", {}).get("id") == "admission"
+                  and not d.get("entry_switch"), json.dumps(d.get("agent"), ensure_ascii=False))
+
+            n_before = ROUTE_CALLS["n"]
+            d = prepare("数学总粗心怎么办", {"entry": "career"})
+            check("非法 entry 忽略，回落自动路由（路由调用恢复）",
+                  d.get("agent", {}).get("id") == "learning" and not d.get("entry_hint")
+                  and not d.get("entry_switch") and ROUTE_CALLS["n"] == n_before + 1,
+                  json.dumps(d.get("agent"), ensure_ascii=False))
+        finally:
+            server.route_agent_ex = _orig_route
+
+        # ── 升学政策入口（2026-12-18；ADR-0097 起入口即路由）──────────
         d = prepare("东城区幼升小怎么报名", {"entry": "policy"})
         check("入口=升学政策 + 升学政策题 → 锁 policy、无引导卡",
               d.get("agent", {}).get("id") == "policy"
               and d.get("agent", {}).get("name") == "升学政策"
               and not d.get("entry_switch"),
               json.dumps(d.get("agent"), ensure_ascii=False)[:160])
+        check("query_augment 按入口独立配置：policy 未开 → 不补高中选科锚点",
+              "（高中选科）" not in (STATE.get("last_rag_query") or ""),
+              str(STATE.get("last_rag_query"))[:80])
         d = prepare("选科物理和化学要不要一起选", {"entry": "policy"})
-        es = d.get("entry_switch") or {}
-        check("升学政策入口内问选科 → 引导卡指向高中选科（不硬答）",
-              es.get("to") == "admission" and es.get("to_name") == "高中选科"
-              and d.get("answer_mode") == "entry_switch",
-              json.dumps(es, ensure_ascii=False)[:180])
+        check("升学政策入口内问选科 → 仍按入口 policy 答（ADR-0097 去掉引导卡）",
+              d.get("agent", {}).get("id") == "policy"
+              and not d.get("entry_switch")
+              and d.get("answer_mode") != "entry_switch",
+              json.dumps({k: d.get(k) for k in ("agent", "entry_switch")},
+                         ensure_ascii=False)[:180])
 
         # ── P1 检索查询拼会话区（2026-12-18 日志回归）──────────────
         STATE["last_rag_query"] = ""
