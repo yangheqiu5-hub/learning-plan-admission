@@ -36,3 +36,4 @@
 - 线上检索质量维持现状（bge-small）；本次不动任何运行时代码与索引。
 - 待办（未来会话接手时按此执行）：①评测/重算脚本落盘；②云端升内存；③按「换模型必做清单」切换 + A/B。
 - 本 ADR 与 `embed_eval_report.md` 建议一起入 git（报告当前 untracked），避免将来只有结论没有数据。
+- **2026-12-18 晚补充**：第 ② 项「云端升内存」已启动。升配目标档、内存实测账、以及「重算放本地不在服务器」「fastembed 需注册 bge-m3」「fp32 外部权重漏加载会静默产出垃圾向量」等执行细节，见 `docs/云端升配与Embedding模型切换方案.md`。另更正一处既有误述：`.memsearch/memory/2026-12-16.md:71` 称「向量库是 LanceDB」，实为**向量库 Chroma、文档库 LanceDB**（以 `rag/kotaemon/flowsettings.py:283-289` 为准），故本 ADR 第 27 行「Chroma/LanceDB 集合必须重建」只有 Chroma 那半句有效。
