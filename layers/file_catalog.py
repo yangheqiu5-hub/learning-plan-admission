@@ -199,6 +199,22 @@ def rel_of(file_name):
     return str((row or {}).get("rel") or "")
 
 
+def row_of(file_name):
+    """文件名 -> 目录表行 dict（没有返回空 dict）。
+
+    ADR-0100 评审：挑证/生成标注需要目录行里的结构化元数据
+    （system_mode/training/scope/display_scope/source_tier），桥接证据
+    不含这些字段时以目录表为准，避免运行时再从文件名猜制度。
+    """
+    name = str(file_name or "").replace("\\", "/").rsplit("/", 1)[-1]
+    if not name:
+        return {}
+    if not _CATALOG["by_file"]:
+        load_catalog()
+    row = _CATALOG["by_file"].get(name)
+    return row if isinstance(row, dict) else {}
+
+
 def _scope_globs(agent):
     """agent 的 kb_scope globs（含 shared）；None = 不过滤。
 

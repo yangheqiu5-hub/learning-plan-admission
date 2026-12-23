@@ -1073,19 +1073,27 @@ def _pick_lines(items):
 
 
 def _annotate_modes(items):
-    """ADR-0100：给候选补制度/来源标注（运行时从文件名与适用范围推，不删条目）。"""
+    """ADR-0100：给候选补制度/来源标注（目录表元数据优先，运行时推缺省，不删条目）。"""
     try:
         from core.answer_gate import (display_scope, evidence_mode,
                                       is_training_source, scope_of)
+        from layers.file_catalog import row_of
     except Exception:
         return items
     for it in items or []:
         name = str(it.get("file_name") or it.get("source") or "")
-        sc = str(it.get("scope") or scope_of(name) or "")
+        meta = row_of(name)
+        sc = str(it.get("scope") or meta.get("scope") or scope_of(name) or "")
         it["scope"] = sc
-        it["system_mode"] = str(it.get("system_mode") or evidence_mode(it, sc) or "")
-        it["training"] = bool(it.get("training") or is_training_source(it))
-        it["scope_display"] = str(it.get("scope_display") or display_scope(sc) or "")
+        # 目录表里的 system_mode/source_tier 比运行时按文件名猜更权威：
+        # 桥接证据不带 scope/system_mode/source_tier，这里直接落目录元数据。
+        it["system_mode"] = str(it.get("system_mode") or meta.get("system_mode")
+                                or evidence_mode(it, sc) or "")
+        it["training"] = bool(it.get("training")
+                              or meta.get("source_tier") == "non_official_training"
+                              or is_training_source(it))
+        it["scope_display"] = str(it.get("scope_display") or meta.get("display_scope")
+                                  or display_scope(sc) or "")
     return items
 
 

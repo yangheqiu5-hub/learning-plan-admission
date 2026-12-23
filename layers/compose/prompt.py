@@ -436,6 +436,9 @@ def build_messages(question, agent, child, slots, evidence, gate, kind, intent=N
         # ADR-0088 E-14：语料 frontmatter 的「适用范围」上到证据首页。
         # 北京口径的资料回答外省问题时不删（删了召回会空），但必须看得见——
         # 模型看不见元数据时会把 3+3 的「20 种组合」当成 3+1+2 的答案（2026-12-16 事故）。
+        # ADR-0100 评审：培训证据一律不进 _scope_provs，避免异制度培训讲次的省份
+        # 被误统计为本轮来源口径。
+        _training = bool(e.get("training")) or is_training_source(e)
         _sc = str(e.get("scope") or "").strip()
         _disp_sc = display_scope(_sc)
         _evm = str(e.get("system_mode") or "")
@@ -444,10 +447,10 @@ def build_messages(question, agent, child, slots, evidence, gate, kind, intent=N
             _prov = _sc.split("/")[0].split("、")[0].strip()
             if (_prov and not _prov.startswith("全国") and "通用" not in _prov
                     and "家长课" not in _prov and _prov not in _scope_provs
+                    and not _training
                     and not (_target_mode and _evm in ("3+3", "3+1+2")
                              and _evm != _target_mode)):
                 _scope_provs.append(_prov)
-        _training = bool(e.get("training")) or is_training_source(e)
         if _training:
             _has_training = True
             meta = (meta + "；" if meta else "") + "来源层级：%s" % TRAINING_LABEL

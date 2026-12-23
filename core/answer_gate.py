@@ -302,7 +302,8 @@ def apply_scope(evidence, question, rid=None, question_mode=None, child=None):
 # ── 2b. 生成后制度隔离、状态收口与声明补写（ADR-0100） ─────────────
 
 _FOREIGN_33 = re.compile(r"首选(?:科目|物理|历史)|物理类|历史类|再选科目|专业覆盖率|覆盖率")
-_SAFE_33 = re.compile(r"3\s*[+＋]\s*1\s*[+＋]\s*2|外省|其他省|全国|多省|广东|河北|江苏|河南|四川|不适用|不是|并非|没有首选|不存在|不同于|区别|对比|相比|而北京|以.{0,12}为例")
+_SAFE_33 = re.compile(r"3\s*[+＋]\s*1\s*[+＋]\s*2|外省|其他省|全国|多省|广东|河北|江苏|河南|四川|不适用|不是|并非|没有首选|不存在|不同于|区别|对比|相比|而北京|以.{0,12}为例"
+                      r"|不设|不区分|不采用|不涉及|不实行|不按|不分")
 
 
 def _sentences(text):
@@ -599,7 +600,8 @@ def finalize_answer(question, answer, evidence=None, note="", audit=None, child=
     aud = audit if isinstance(audit, dict) else {}
     mode = aud.get("mode") or child_mod.question_mode(question, child)
     info = {"mode": mode, "internal_fixed": 0, "mode_removed": 0,
-            "state_fixed": 0, "declarations": [], "date_tags": 0, "training_claims": 0}
+            "state_fixed": 0, "declarations": [], "date_tags": 0, "training_claims": 0,
+            "w15_triggered": False, "w15_draft_disclosed": False, "w15_injected": False}
     info["internal_fixed"] = len(internal_word_hits(answer or ""))
     t, n = enforce_mode_isolation(t, mode, rid)
     info["mode_removed"] = n
@@ -639,13 +641,19 @@ def finalize_answer(question, answer, evidence=None, note="", audit=None, child=
     if not gap and note and ("未找到能直接支撑该缺项的官方材料" in note or "W-15" in note):
         gap = {"missing": "官方缺口"}
     if gap:
+        info["w15_triggered"] = True
         where = ("%s官方原文" % where_prov) if where_prov else "对应官方原文"
         decl = ("说明：目前可核实的公开资料暂缺%s，未找到能直接支撑该缺项的官方材料；"
                 "以下相关部分主要依据通用培训资料（非官方）与公开信息，仅供参考，"
                 "具体以当年官方通知为准。" % where)
-        if "未找到能直接支撑该缺项的官方材料" not in t[:280]:
+        already = "未找到能直接支撑该缺项的官方材料" in t[:280]
+        info["w15_draft_disclosed"] = already
+        if not already:
             heads.append(decl)
             info["declarations"].append("W-15")
+            info["w15_injected"] = True
+            LOG.info("[%s] W-15b 官方缺口触发未披露 | 首稿未写固定缺口声明 → 终稿确定性补句",
+                     rid or "-")
     # 通用培训资料（非官方）必须与本地口径分开标注；不能把全国通用内容
     # 附在「按北京口径」下当作北京本地结论（ADR-0100）。
     if any(is_training_source(e) for e in (evidence or [])) and t:
@@ -660,10 +668,12 @@ def finalize_answer(question, answer, evidence=None, note="", audit=None, child=
     if heads:
         t = "\n\n".join(heads + ([t] if t else []))
     if info["internal_fixed"] or n or info["state_fixed"] or info["declarations"] or info["training_claims"]:
-        LOG.info("[%s] ADR-0100 终稿后验 | 内部词=%d | 异制度句=%d | 状态句=%d | 培训口径标注=%d | 声明=%s | 旧届日期标注=%d",
+        LOG.info("[%s] ADR-0100 终稿后验 | 内部词=%d | 异制度句=%d | 状态句=%d | 培训口径标注=%d | 声明=%s | 旧届日期标注=%d | W-15 触发=%d/披露=%d/补句=%d",
                  rid or "-", info["internal_fixed"], info["mode_removed"],
                  info["state_fixed"], info["training_claims"],
-                 ",".join(info["declarations"]) or "-", info["date_tags"])
+                 ",".join(info["declarations"]) or "-", info["date_tags"],
+                 int(info["w15_triggered"]), int(info["w15_draft_disclosed"]),
+                 int(info["w15_injected"]))
     return t, info
 
 

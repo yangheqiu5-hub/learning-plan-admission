@@ -144,6 +144,15 @@ check("system 写明本题按 3+3（6 选 3）口径", "3+3（6 选 3" in blob o
 check("参考资料标异制度外省对照", "制度：3+1+2（外省对照，不适用于本题）" in blob, blob[-900:])
 check("参考资料标培训来源层级且无内部词", "来源层级：%s" % LABEL in blob and not G.internal_word_hits(blob))
 check("来源层级提示要求条件句/以官方目录为准", "必须写成条件句" in blob and "不得写成确定结论" in blob)
+tr_prov_ev = [{"id": 1, "file_name": TR["file"], "title": TR["title"],
+               "scope": "河北/石家庄", "training": True}]
+msgs2 = P.build_messages("北京高一学生怎么选科？",
+                         {"id": "general", "name": "规划助手", "persona": "", "slots": []},
+                         {"province": "北京", "grade": "高一"}, {}, tr_prov_ev, {}, "L1",
+                         coverage={"status": "full"})
+blob2 = "\n".join(str(m.get("content") or "") for m in msgs2)
+check("ADR-0100 评审：培训证据不进入【口径归属】省份来源",
+      "口径归属" not in blob2 and "河北口径" not in blob2, blob2[-600:])
 
 print("\n── 5. 终稿后验 finalize_answer ──")
 TODAY = datetime.date(2026, 12, 23)
@@ -157,6 +166,12 @@ out, info = G.finalize_answer("北京高一怎么选科", ans, evidence=[],
 check("P0 异制度正断言已剥离", "北京考生首选历史" not in out and "历史类组合专业覆盖率" not in out, out[:200])
 check("P0 前置 3+3 口径说明", out.startswith("说明：本题按 3+3（6 选 3）口径作答") and info["mode_removed"] >= 1, out[:160])
 check("P0 否定句/外省对比句保留", "北京没有首选科目" in out and "以广东为例" in out)
+negate = "北京 3+3 不设首选科目，也不区分物理类与历史类；北京没有首选科目。"
+neg_out, neg_info = G.finalize_answer("北京高一怎么选科", negate, evidence=[],
+                                      audit={"mode": "3+3"}, today=TODAY)
+check("P0 否定式「不设/不区分」不误剥异制度句",
+      neg_info["mode_removed"] == 0 and "不设首选科目" in neg_out
+      and "不区分物理类" in neg_out, neg_out[:200])
 check("P1 无自述个人状态改写为条件句", "早已定下" not in out and "如果孩子尚未选科" in out and info["state_fixed"] >= 1)
 
 cond = "如果孩子已经选定选科，请核对目标专业要求；若尚未选科，是否仍在窗口请以学校安排为准。"
@@ -191,6 +206,17 @@ check("通用培训资料声明：非官方/非北京本地数据/不用于个�
 check("G-19/W-15/SOURCE 声明顺序：G19 最前、W15 次之、SOURCE 最后",
       out3.index("未找到能直接支撑该缺项的官方材料") < out3.index("通用培训资料（非官方）") ,
       info3["declarations"])
+check("W-15 状态：触发=1、首稿未披露=0、终稿确定性补句=1",
+      info3["w15_triggered"] is True and info3["w15_draft_disclosed"] is False
+      and info3["w15_injected"] is True, info3)
+already_ans = "未找到能直接支撑该缺项的官方材料，以下仅供参考。"
+out5, info5 = G.finalize_answer("北京高一什么时候选科报名？", already_ans,
+                                evidence=[train_ev],
+                                audit={"mode": "3+3", "web_gap": {"missing": "官方选科报名时间节点"}},
+                                today=TODAY)
+check("W-15 首稿已披露则不重复补句、状态如实",
+      info5["w15_triggered"] is True and info5["w15_draft_disclosed"] is True
+      and info5["w15_injected"] is False and "W-15" not in info5["declarations"], info5)
 
 out4, _ = G.finalize_answer("高一怎么选科", "家长您好。", evidence=[], audit={"mode": "3+3"}, today=TODAY)
 check("无缺口/无培训/无届别时不加声明", out4 == "家长您好。", out4)
