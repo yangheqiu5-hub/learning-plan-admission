@@ -54,7 +54,7 @@ _MODE_3PLUS12 = re.compile(r"3\s*[+＋]\s*1\s*[+＋]\s*2")
 _MODE_3PLUS3 = re.compile(r"3\s*[+＋]\s*3|6\s*选\s*3|七\s*选\s*3")
 
 
-def question_mode(text):
+def question_mode(text, child=None):
     """问题点名了哪种选科模式？返回 "3+1+2" / "3+3" / ""（没点名，调用方不判）。
 
     ADR-0087：政策原文清单只挂「与本题同制度」的文件。实测起因：问
@@ -75,6 +75,21 @@ def question_mode(text):
         return "3+1+2"
     if has3:
         return "3+3"
+    # ADR-0100：题面只要点名了省份（且没有同时点名多省对比），省份本身就是制度证据；
+    # 题面完全没点名时，非全国性问法才继承孩子的档案省份。
+    # 不能用档案兜底覆盖「全国/外省/多省」口径，也不能把「3+1+2 与 3+3 对比」判边。
+    provs = explicit_province(t)
+    if len(provs) == 1:
+        return province_mode(provs[0])
+    if len(provs) > 1:
+        return ""
+    if any(w in t for w in ("全国", "国家", "教育部", "外省", "异地", "各省", "通用", "不分省")):
+        return ""
+    child = child or {}
+    if isinstance(child, dict):
+        prov = str(child.get("province") or "").strip()
+        if prov:
+            return province_mode(prov)
     return ""
 
 

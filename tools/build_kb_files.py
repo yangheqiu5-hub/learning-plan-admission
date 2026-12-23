@@ -48,7 +48,9 @@ DEFAULT_OUT = os.path.join(ROOT, "data", "kb_files.jsonl")
 HEALTH_URL = os.environ.get("BRIDGE_HEALTH") or "http://127.0.0.1:7871/health"
 
 FIELDS = ("file", "rel", "cat", "doc", "title", "path", "scope", "keys",
-          "heads", "body_keys", "core", "chunks", "doc_id", "cred", "src", "year")
+          "heads", "body_keys", "core", "chunks", "doc_id", "cred", "src", "year",
+          "region", "system_mode", "audience", "source_tier", "source_relation",
+          "display_scope")
 
 # 桥接的类目规则（rag_bridge.py:doc_category）：文件名说了算，与路径无关
 _CATEGORY_PREFIXES = (("大典-", "D"), ("集成电路-", "I"))
@@ -115,6 +117,60 @@ def parse_header(text):
             if m:
                 out[field] = m.group(1).strip()
     return out
+
+
+def classify_source(name, title, scope, cred):
+    """ADR-0100 来源/制度标注（确定性、只标注不删数据；旧字段口径不变）。
+
+    system_mode: 3+3 / 3+1+2 / general / ''（无法判定）。
+    家长课按讲拆：第 5 讲 3+1+2、第 6 讲 3+3，其余 general；
+    非培训文件先看文件名/标题里的制度字样，否则由适用范围（省）推。
+    """
+    from core.child import PROVINCE_SEQ, province_mode
+
+    scope = str(scope or "").strip()
+    name = str(name or "")
+    title = str(title or "")
+    training = ("家长课" in scope or "授课版" in name or "家长课" in name
+                or "授课版" in title)
+    region = ""
+    first = scope.split("/", 1)[0].strip()
+    if scope.startswith("全国"):
+        region = "全国"
+    else:
+        for p in PROVINCE_SEQ:
+            if first.startswith(p):
+                region = p
+                break
+    if training:
+        m = re.search(r"第\s*(\d{1,2})\s*讲", name + " " + title)
+        lecture = int(m.group(1)) if m else 0
+        mode = "3+1+2" if lecture == 5 else ("3+3" if lecture == 6 else "general")
+        return {"region": region or "全国", "system_mode": mode,
+                "audience": "家长培训", "source_tier": "non_official_training",
+                "source_relation": "general_training",
+                "display_scope": "通用培训资料（非官方）"}
+    blob = name + " " + title
+    if "3+1+2" in blob:
+        mode = "3+1+2"
+    elif any(w in blob for w in ("3+3", "6选3", "7选3", "六选三", "七选三")):
+        mode = "3+3"
+    elif region == "全国":
+        mode = "general"
+    elif region:
+        mode = province_mode(region) or "general"
+    else:
+        mode = ""
+    cred_s = str(cred or "")
+    if "官方" in cred_s:
+        tier, relation = "official", "official"
+    elif "经验" in cred_s:
+        tier, relation = "experience", "reference"
+    else:
+        tier, relation = "unknown", "reference"
+    return {"region": region, "system_mode": mode, "audience": "通用",
+            "source_tier": tier, "source_relation": relation,
+            "display_scope": scope}
 
 
 def make_keys(title):
@@ -234,6 +290,7 @@ def build_rows(ruku):
         for g in tf:
             df[g] = df.get(g, 0) + 1
         tfs.append(tf)
+        extra = classify_source(name, title, hdr["scope"], hdr["cred"])
         rows.append({
             "file": name,
             "rel": rel,
@@ -251,6 +308,12 @@ def build_rows(ruku):
             "cred": hdr["cred"],
             "src": hdr["src"],
             "year": year,
+            "region": extra["region"],
+            "system_mode": extra["system_mode"],
+            "audience": extra["audience"],
+            "source_tier": extra["source_tier"],
+            "source_relation": extra["source_relation"],
+            "display_scope": extra["display_scope"],
         })
     for row, tf in zip(rows, tfs):
         row["body_keys"] = pick_body_keys(tf, df, len(rows))

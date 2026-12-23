@@ -282,7 +282,7 @@ def main():
               "W-14" in codes_of(d) and bool(STATE["web_calls"]),
               "codes=%s calls=%d" % (codes_of(d), len(STATE["web_calls"])))
 
-        print("\n── 4. ADR-0099 W-15 三态：联网没补上才记，覆盖/模糊不记 ──")
+        print("\n── 4. ADR-0100 W-15：只认官方层文本覆盖，缺项含官方硬事实时未覆盖必记 ──")
         STATE["ev"] = copy.deepcopy(EV_COHORT)
         STATE["web"] = None
         STATE["pick"] = {"mode": "model", "answerable": "partial",
@@ -293,8 +293,9 @@ def main():
         note = str(d.get("answer_note") or "")
         check("Q3 缺项=时间节点 + 联网结果无选科/时间同时覆盖 → W-15",
               "W-15" in cd and "W-14" in cd, str(cd))
-        check("W-15 追加软口径 answer_note（已联网但未找到/仅供参考）",
-              "已联网补搜但未找到能直接支撑该缺项的官方材料" in note
+        check("W-15 追加必须写进正文的缺口声明（未找到官方材料/以当年官方通知为准）",
+              "【缺口声明·必须写进正文】" in note
+              and "未找到能直接支撑该缺项的官方材料" in note
               and "具体以当年官方通知为准" in note, note[-160:])
         STATE["web"] = [{
             "title": "北京市教育委员会关于做好高考选科报名工作的通知",
@@ -315,8 +316,8 @@ def main():
         }]
         d = prepare("高一年级什么时候定选科最合适")
         note = str(d.get("answer_note") or "")
-        check("W-15 模糊态：只有时间锚点、不同时含「选科」→ 宁漏勿误不记 W-15",
-              "W-15" not in codes_of(d) and "已联网补搜但未找到" not in note,
+        check("W-15 模糊态（ADR-0100）：官方句只有时间锚点、不同时含「选科」→ 覆盖不足必记 W-15",
+              "W-15" in codes_of(d) and "未找到能直接支撑该缺项的官方材料" in note,
               "codes=%s" % codes_of(d))
         # Q5 体检结论/专业受限同型：同一结果同时含身体条件词+受限词算覆盖；只含主题词=模糊
         STATE["pick"] = {"mode": "model", "answerable": "partial",
@@ -340,8 +341,8 @@ def main():
         }]
         d = prepare("高三体检结果对专业选择影响大吗？")
         note = str(d.get("answer_note") or "")
-        check("Q5 模糊态：只含体检主题、不覆盖具体受限 → 不记 W-15",
-              "W-15" not in codes_of(d) and "已联网补搜但未找到" not in note,
+        check("Q5 模糊态（ADR-0100）：只含体检主题/泛词「专业」不覆盖具体受限 → 必记 W-15",
+              "W-15" in codes_of(d) and "未找到能直接支撑该缺项的官方材料" in note,
               "codes=%s" % codes_of(d))
 
         print("\n── 5. ADR-0099 G-19 届别护栏（时间敏感 + 有上届证据）──")

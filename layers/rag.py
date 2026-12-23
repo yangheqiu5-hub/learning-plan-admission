@@ -635,7 +635,7 @@ def _roster_recall(question, items, rag, agent, payload, send, rid, limit, keep_
 
 
 def rag_search(question, cfg, rid=None, hint=None, skip_coverage=False,
-               top_k=None, per_doc_cap=None, agent=None, pick=None):
+               top_k=None, per_doc_cap=None, agent=None, pick=None, target_mode=None):
     """检索一次，返回 (证据, 来源, 覆盖判定, 候选池)。
 
     证据是按覆盖判定清理过、并截到 final_k 的那几段；候选池是未过滤的全量召回，
@@ -843,7 +843,8 @@ def rag_search(question, cfg, rid=None, hint=None, skip_coverage=False,
             # 降级为随候选传给挑证模型的标注信息，不做段级删除；挑证后按现状的
             # 无资料纪律做最终校验（degraded 语义不变，挑空 → 按无资料作答）。
             evidence, pinfo = _pick_evidence(question, items, coverage, rag, cfg,
-                                             rid, final_k, file_mode=file_mode)
+                                             rid, final_k, file_mode=file_mode,
+                                             target_mode=target_mode)
             coverage = dict(coverage)
             if evidence:
                 if coverage.get("status") == "none":
@@ -1053,7 +1054,7 @@ def _pick_cover_note(status):
 
 
 def _pick_lines(items):
-    """候选清单行：编号 | 类别 | 文件名：章节 | 首 80 字 | 覆盖标注。"""
+    """候选清单行：编号 | 类别 | 文件名：章节 | 首 80 字 | 范围/制度/来源 | 覆盖标注。"""
     lines = []
     for it in items or []:
         head = "%s：%s" % (it.get("file_name") or it.get("source") or it.get("title") or "",
@@ -1061,9 +1062,31 @@ def _pick_lines(items):
         body = re.sub(r"\s+", " ", str(it.get("content") or ""))[:80]
         sm = it.get("subject_match")
         mark = "主体匹配" if sm is True else ("未命中" if sm is False else "未判定")
-        lines.append("%s | %s | %s | %s | %s" % (
-            it.get("id"), str(it.get("category") or "?"), head, body, mark))
+        mode_txt = str(it.get("system_mode") or "未标注")
+        if it.get("training"):
+            mode_txt += "·通用培训资料（非官方）"
+        elif it.get("scope_display"):
+            mode_txt += "·" + str(it.get("scope_display"))[:24]
+        lines.append("%s | %s | %s | %s | %s | %s" % (
+            it.get("id"), str(it.get("category") or "?"), head, body, mode_txt, mark))
     return lines
+
+
+def _annotate_modes(items):
+    """ADR-0100：给候选补制度/来源标注（运行时从文件名与适用范围推，不删条目）。"""
+    try:
+        from core.answer_gate import (display_scope, evidence_mode,
+                                      is_training_source, scope_of)
+    except Exception:
+        return items
+    for it in items or []:
+        name = str(it.get("file_name") or it.get("source") or "")
+        sc = str(it.get("scope") or scope_of(name) or "")
+        it["scope"] = sc
+        it["system_mode"] = str(it.get("system_mode") or evidence_mode(it, sc) or "")
+        it["training"] = bool(it.get("training") or is_training_source(it))
+        it["scope_display"] = str(it.get("scope_display") or display_scope(sc) or "")
+    return items
 
 
 PICK_PROMPT = """你是资料挑选员。下面是一次知识库检索的候选清单和家长的问题，请挑出最能直接支撑回答该问题的资料。
@@ -1076,7 +1099,7 @@ PICK_PROMPT = """你是资料挑选员。下面是一次知识库检索的候选
 【类别说明】C=选科政策　P=学科规划　D=职业大典　I=集成电路
 【覆盖标注】主体匹配=与问题主体相关；未命中=桥接判定与问题主体不相关（该判定有误杀先例，仅供参考）；未判定=无标注。
 
-【候选清单】编号 | 类别 | 文件名：章节 | 开头内容 | 覆盖标注
+【候选清单】编号 | 类别 | 文件名：章节 | 开头内容 | 范围/制度/来源 | 覆盖标注
 {lines}
 
 【挑选规则】
@@ -1100,9 +1123,14 @@ PICK_PROMPT = """你是资料挑选员。下面是一次知识库检索的候选
      答不了该省的官方口径（批次、文件、时间安排都要以该省发文为准）；
    - 问题没问具体省份时一律填 true。
    province_note 在 false 时用不超过 25 字说明（如「均为通用讲解，缺广东本省文件」）。
+7. **official_gap 判缺项是否属于官方硬事实**（ADR-0100）：full 填 "none"；
+   partial/no 时只在缺的是官方政策、时间节点、体检受限、退档规则、选科要求、
+   专业受限、录取规则之一时填对应类别（如「体检受限」「时间节点」「官方政策」）；
+   缺的只是方法/建议/整体判断则填 "none"。
+8. **制度/来源隔离**（ADR-0100）：{mode_note}
 
 【输出】只输出一个 JSON 对象，不要任何其他文字：
-{{"pick":[编号, ...], "spread":{{"C":n, "P":n, "D":n, "I":n}}, "answerable":"full|partial|no", "missing":"不超过20字", "province_ok":"true|false", "province_note":"不超过25字", "reason":"不超过30字"}}"""
+{{"pick":[编号, ...], "spread":{{"C":n, "P":n, "D":n, "I":n}}, "answerable":"full|partial|no", "missing":"不超过20字", "official_gap":"none|官方政策|时间节点|体检受限|退档规则|选科要求|专业受限|录取规则", "province_ok":"true|false", "province_note":"不超过25字", "reason":"不超过30字"}}"""
 
 
 def _pick_llm_cfg(pick_cfg, cfg):
@@ -1125,7 +1153,27 @@ def _llm_complete(llm, messages, max_tokens, temperature, timeout):
                           temperature=temperature, timeout=timeout)
 
 
-def _model_pick(question, items, coverage, pick_cfg, cfg, rid, final_k, file_mode=False):
+def _mode_guard(picked, target_mode, answerable, ans_missing):
+    """ADR-0100：full 必须由同制度、非培训证据支撑；否则降 partial 并补缺项。"""
+    if not target_mode or answerable != "full":
+        return answerable, ans_missing, False
+    ok = False
+    for it in picked or []:
+        if it.get("training"):
+            continue
+        evm = str(it.get("system_mode") or "")
+        if evm == target_mode:
+            ok = True
+            break
+    if ok:
+        return answerable, ans_missing, False
+    extra = "缺同制度本地依据"
+    miss = (str(ans_missing or "").strip() + "；" + extra).strip("；")[:40]
+    return "partial", miss, True
+
+
+def _model_pick(question, items, coverage, pick_cfg, cfg, rid, final_k, file_mode=False,
+                target_mode=None):
     """把候选池交给挑证模型，返回 (条目列表或 None, 信息 dict)。
 
     None = 调用失败（超时/异常/JSON 失败/未配置/空 pick 无说明），由上层回退规则序。
@@ -1156,13 +1204,18 @@ def _model_pick(question, items, coverage, pick_cfg, cfg, rid, final_k, file_mod
             "⑤组合策略。\n"
             "带整张表或整节档位的资料（如「21 级档位表」）是硬数字来源，不要因为看起来太细而跳过；"
             "五类在候选里都有时，每类至少留 1 条，剩余名额再给最相关的内容。")
+    mode_note = "本题未指定目标制度，异制度资料只作对照，通用培训资料（非官方）不能当作本地官方口径。"
+    if target_mode:
+        mode_note = ("本题目标制度为 %s：3+1+2 与 3+3 制度不同的资料只能作外省对照，"
+                     "不得作为本地结论依据；通用培训资料（非官方）不独立支撑 full。"
+                     "answerable=full 必须至少有一条同制度、非培训证据直接支撑，否则填 partial 并写缺什么。" % target_mode)
     prompt = PICK_PROMPT.format(
         question=str(question or "")[:200],
         cover=_pick_cover_note((coverage or {}).get("status")),
         missing=missing,
         policy_note=policy_note,
         lines="\n".join(_pick_lines(items)),
-        final_k=want)
+        final_k=want, mode_note=mode_note)
     t0 = time.time()
     try:
         text = _llm_complete(llm, [{"role": "user", "content": prompt}],
@@ -1186,6 +1239,13 @@ def _model_pick(question, items, coverage, pick_cfg, cfg, rid, final_k, file_mod
     if answerable not in ("full", "partial", "no"):
         answerable = ""
     ans_missing = qclog.brief(str(obj.get("missing") or "").strip(), 40)
+    _og = obj.get("official_gap")
+    if isinstance(_og, (list, tuple)):
+        _og = "、".join(str(x) for x in _og if x)
+    _og = str(_og or "").strip()
+    if _og.lower() in ("none", "no", "null", "无", "没有", "不涉及", "无缺口"):
+        _og = ""
+    official_gap = qclog.brief(_og, 30)
     # ADR-0069：省籍判断由模型给（"true"/"false"/布尔都收）。缺字段给 None = 无信号，
     # 上层按旧口径处理（不因模型没答这个字段就阻断联网判断）。
     _pok = obj.get("province_ok")
@@ -1221,15 +1281,22 @@ def _model_pick(question, items, coverage, pick_cfg, cfg, rid, final_k, file_mod
                 LOG.warning("[%s] [rag] 挑证挑空但 files 模式（范围已收敛），过严兜底按分数补 %d 段",
                             rid or "-", len(picked))
                 by_id = {it.get("id"): it for it in items or []}
-                return [by_id[i] for i in picked], {
+                pv = [by_id[i] for i in picked]
+                answerable, ans_missing, _dg = _mode_guard(pv, target_mode, answerable, ans_missing)
+                if _dg:
+                    LOG.warning("[%s] [rag] E-08 制度降级 | 目标=%s | 无同制度非培训证据，full→partial", rid or "-", target_mode)
+                return pv, {
                     "reason": qclog.brief(reason, 60), "spread": _spread_of(items, picked),
                     "backfill": len(picked), "elapsed": round(time.time() - t0, 2),
                     "answerable": answerable, "ans_missing": ans_missing,
-                    "province_ok": province_ok, "province_note": province_note}
+                    "official_gap": official_gap, "province_ok": province_ok,
+                    "province_note": province_note, "mode_downgrade": _dg}
             LOG.info("[%s] [rag] 挑证挑空（%s），按无资料作答", rid or "-", qclog.brief(reason, 30))
+            answerable, ans_missing, _dg = _mode_guard([], target_mode, answerable, ans_missing)
             return [], {"reason": qclog.brief(reason, 60), "spread": {},
                         "answerable": answerable, "ans_missing": ans_missing,
-                    "province_ok": province_ok, "province_note": province_note}
+                    "official_gap": official_gap, "province_ok": province_ok,
+                    "province_note": province_note, "mode_downgrade": _dg}
         LOG.warning("[%s] [rag] 挑证空 pick 且 reason 未说明（%s），回退规则序", rid or "-", qclog.brief(reason, 30))
         return None, {"reason": "空 pick 无说明"}
     backfill = 0
@@ -1249,11 +1316,16 @@ def _model_pick(question, items, coverage, pick_cfg, cfg, rid, final_k, file_mod
             LOG.info("[%s] [rag] 挑证 %d 段不足且 reason 未说明「不足」，按分数补 %d 段",
                      rid or "-", len(picked) - backfill, backfill)
     by_id = {it.get("id"): it for it in items or []}
+    pv = [by_id[i] for i in picked]
+    answerable, ans_missing, _dg = _mode_guard(pv, target_mode, answerable, ans_missing)
+    if _dg:
+        LOG.warning("[%s] [rag] E-08 制度降级 | 目标=%s | 无同制度非培训证据，full→partial", rid or "-", target_mode)
     info = {"reason": qclog.brief(reason, 60), "spread": _spread_of(items, picked),
             "backfill": backfill, "elapsed": round(time.time() - t0, 2),
             "answerable": answerable, "ans_missing": ans_missing,
-                    "province_ok": province_ok, "province_note": province_note}
-    return [by_id[i] for i in picked], info
+                    "official_gap": official_gap, "province_ok": province_ok,
+            "province_note": province_note, "mode_downgrade": _dg}
+    return pv, info
 
 
 def _pointed_cats(question):
@@ -1319,7 +1391,8 @@ def _ensure_category_presence(question, picked, pool, rid, final_k):
     return picked, fixed
 
 
-def _pick_evidence(question, items, coverage, rag, cfg, rid, final_k, file_mode=False):
+def _pick_evidence(question, items, coverage, rag, cfg, rid, final_k, file_mode=False,
+                   target_mode=None):
     """挑证主入口（R2）：模型挑证 → 合法性校验/分数补足 → 兜底 1 → 重编号。
 
     返回 (evidence, pick_info)：pick_info 随 coverage["pick"] 下发，含
@@ -1329,6 +1402,7 @@ def _pick_evidence(question, items, coverage, rag, cfg, rid, final_k, file_mode=
     file_mode 透传给 _model_pick（files 模式挑空兜底按分数补，见其 docstring）。
     """
     pick_cfg = rag.get("pick") or {}
+    items = _annotate_modes(items)
     want = max(1, int(final_k or 8))
     info = {"mode": "rule", "n": 0, "reason": "", "spread": {},
             "backfill": 0, "category_fallback": []}
@@ -1336,7 +1410,7 @@ def _pick_evidence(question, items, coverage, rag, cfg, rid, final_k, file_mode=
     picked = None
     if mode != "rule":
         picked, minfo = _model_pick(question, items, coverage, pick_cfg, cfg, rid, want,
-                                     file_mode=file_mode)
+                                     file_mode=file_mode, target_mode=target_mode)
         if picked is not None:
             info.update(minfo or {})
             info["mode"] = "model"
@@ -1384,9 +1458,11 @@ def _file_lines(rows):
     for i, r in enumerate(rows or [], start=1):
         path = " > ".join(str(r.get("path") or "").split(" > ")[:2])[:40]
         klist = [k for k in str(r.get("keys") or "").split("|") if k]
-        lines.append("%d | %s | %s | %s | %s | %s" % (
+        _mode = str(r.get("system_mode") or "") or "未标注"
+        _scope_txt = str(r.get("display_scope") or r.get("scope") or "-")
+        lines.append("%d | %s | %s | %s | %s | %s | %s" % (
             i, str(r.get("cat") or "?"), str(r.get("file") or ""),
-            path, str(r.get("scope") or "-"), "、".join(klist[:2])))
+            path, _scope_txt, _mode, "、".join(klist[:2])))
     return lines
 
 
@@ -1395,7 +1471,7 @@ FILE_PICK_PROMPT = """你是知识库的文件挑选员。规则引擎先筛出�
 【家长问题】{question}
 
 【类目说明】C=选科政策　P=学科规划　D=职业大典　I=集成电路
-【行格式】编号 | 类目 | 文件名 | 所属路径 | 适用范围 | 关键词
+【行格式】编号 | 类目 | 文件名 | 所属路径 | 适用范围 | 制度 | 关键词
 
 【候选短名单】
 {lines}
@@ -1409,7 +1485,9 @@ FILE_PICK_PROMPT = """你是知识库的文件挑选员。规则引擎先筛出�
    方法与心态问题时，优先挑决策流程、误区对照、评估方法与自查工具类文件
    （文件名常含「第N步」「误区」「错误认知」「正确做法」「评估」「速查」
    「自评表」「清单」），不要只挑政策条文与制度对比文件——政策文件答不了
-   「怎么办」；问政策规则、要求与数字时才以政策文件为主。
+    「怎么办」；问政策规则、要求与数字时才以政策文件为主。
+6. 「通用培训资料（非官方）」只能作参考，不能当作北京/某省的官方规定或本地政策依据；
+   制度为 3+1+2 的资料对 3+3 地区问题只作外省对照，问本地政策时优先同制度文件。
 
 【输出】只输出一个 JSON 对象，不要任何其他文字：
 {{"files":[编号, ...], "reason":"不超过30字"}}"""

@@ -7,7 +7,10 @@
 import json
 import os
 
-from core.child import child_brief, explicit_province as child_explicit_province, loc_of
+from core.child import (child_brief, explicit_province as child_explicit_province, loc_of,
+                        question_mode as child_question_mode)
+from core.answer_gate import (display_scope, clean_internal_words, is_training_source,
+                              TRAINING_LABEL)
 from core import curriculum as curriculum_mod
 from core import plan_brief as plan_brief_mod
 from core import plan_check as plan_check_mod
@@ -168,7 +171,8 @@ def digest_block(coverage):
     items = (coverage or {}).get("digest") or []
     if not items:
         return ""
-    lines = ["- %s%s" % (("《%s》" % str(it.get("title") or "")) if it.get("title") else "",
+    lines = ["- %s%s" % (("《%s》" % clean_internal_words(str(it.get("title") or "")))
+                          if it.get("title") else "",
                          str(it.get("head") or "")) for it in items]
     return (
         "【资料线索】以下内容与本题相关，可作为背景线索；它们不参与引用编号：\n"
@@ -424,6 +428,8 @@ def build_messages(question, agent, child, slots, evidence, gate, kind, intent=N
     slot_lines = "\n".join("- %s：%s" % (label_of.get(k, k), v) for k, v in slots.items()) or "- 无额外补充信息"
     ev_lines = []
     _scope_provs = []
+    _target_mode = child_question_mode(question, child)
+    _has_training = False
     for e in evidence:
         meta = "；".join([x for x in [e.get("org"), e.get("doc_no"),
                                       (e.get("publish_date") or ""), e.get("credibility")] if x])
@@ -431,16 +437,31 @@ def build_messages(question, agent, child, slots, evidence, gate, kind, intent=N
         # 北京口径的资料回答外省问题时不删（删了召回会空），但必须看得见——
         # 模型看不见元数据时会把 3+3 的「20 种组合」当成 3+1+2 的答案（2026-12-16 事故）。
         _sc = str(e.get("scope") or "").strip()
+        _disp_sc = display_scope(_sc)
+        _evm = str(e.get("system_mode") or "")
         if _sc:
-            meta = (meta + "；" if meta else "") + "适用范围：%s" % _sc
+            meta = (meta + "；" if meta else "") + "适用范围：%s" % _disp_sc
             _prov = _sc.split("/")[0].split("、")[0].strip()
-            if _prov and _prov not in ("全国", "全国通用") and _prov not in _scope_provs:
+            if (_prov and not _prov.startswith("全国") and "通用" not in _prov
+                    and "家长课" not in _prov and _prov not in _scope_provs
+                    and not (_target_mode and _evm in ("3+3", "3+1+2")
+                             and _evm != _target_mode)):
                 _scope_provs.append(_prov)
+        _training = bool(e.get("training")) or is_training_source(e)
+        if _training:
+            _has_training = True
+            meta = (meta + "；" if meta else "") + "来源层级：%s" % TRAINING_LABEL
+        if _evm in ("3+3", "3+1+2"):
+            if _target_mode and _evm != _target_mode:
+                meta = (meta + "；" if meta else "") + "制度：%s（外省对照，不适用于本题）" % _evm
+            else:
+                meta = (meta + "；" if meta else "") + "制度：%s" % _evm
         # 详细规划轮（ADR-0053）：联网条目分「安排」「教材」两类，标题上标明，
         # 任务指令（answer_note）按这个标记分工——安排类落成执行表、教材类排篇目。
         if e.get("web_kind"):
             meta = (meta + "；" if meta else "") + "本篇属%s类" % e["web_kind"]
-        head = "[%d] %s%s" % (e["id"], e["title"], ("（%s）" % meta) if meta else "")
+        _title = clean_internal_words(str(e.get("title") or ""))
+        head = "[%d] %s%s" % (e["id"], _title, ("（%s）" % meta) if meta else "")
         # 官方原文链接带上文号，模型才能把「哪句话」和「哪份文件的原文」对上。
         # 桥接没给链接的资料不补、不猜，head 保持原样。
         links = [l for l in (e.get("links") or [])
@@ -450,7 +471,7 @@ def build_messages(question, agent, child, slots, evidence, gate, kind, intent=N
                 "【%s】%s" % (l.get("no") or l.get("title") or "来源", l["url"]) for l in links
             )
             head += "\n官方原文：%s" % pairs
-        ev_lines.append("%s\n%s" % (head, e["content"]))
+        ev_lines.append("%s\n%s" % (head, clean_internal_words(str(e.get("content") or ""))))
     ev_block = "\n\n".join(ev_lines) or "（无检索结果）"
     # ADR-0055 D12：详细规划走专用骨架，不再套通用四段（能力定位/阶段任务/资源配置/避坑）。
     # 必须在 ev_block 之后插入，才能把带编号的证据原样交给专用提示词。
@@ -531,20 +552,45 @@ def build_messages(question, agent, child, slots, evidence, gate, kind, intent=N
     # 必须写明它是哪个省的、外省能不能照用；数据不删（删了召回会空），但口径看得见。
     # 题目本身没点省时也要说「这是 X 省的资料」，不能让家长误当成本省规则。
     scope_rule = ""
+    if _target_mode == "3+3":
+        scope_rule += (
+            "\n【制度口径】本题按 3+3（6 选 3，不分首选科目）作答。参考资料中凡是 "
+            "3+1+2 的「首选物理/历史」「物理类/历史类组合」「再选科目」「专业覆盖率」"
+            "都只能明标为外省 3+1+2 对照并写明本地不适用，不得作为本地结论或本题家庭的"
+            "个人结论；不得把 3+1+2 的覆盖率表直接用来指导 3+3 孩子选科。"
+            "「北京没有首选科目」这类否定说明可以保留。\n")
+    elif _target_mode == "3+1+2":
+        scope_rule += (
+            "\n【制度口径】本题按 3+1+2 作答；3+3（6 选 3）的规则与组合只可作外省对照，"
+            "不得套用到 3+1+2 家庭。\n")
     if _scope_provs:
         _ps = "、".join(_scope_provs)
-        _asked = [p for p in [child_explicit_province(question or "")] if p]
+        _asked = child_explicit_province(question or "")
         if _asked and _asked[0] not in _scope_provs:
-            scope_rule = (
+            scope_rule += (
                 "\n【口径归属】本轮资料里有 %s 口径的内容，而家长问的是 %s。"
                 "这些内容只能用来补充通用规律，必须明写「这是 %s 的数据 / 做法」，"
                 "不得写成 %s 的规则；涉及具体比例、组合名单、录取数据时，开头就标出口径。\n"
                 % (_ps, _asked[0], _ps, _asked[0]))
         else:
-            scope_rule = (
+            scope_rule += (
                 "\n【口径归属】本轮部分资料是 %s 口径。引用其中的具体比例、组合名单、"
                 "时间节点时，必须在该处标出「%s口径」，不得直接说成全国通用规则；"
                 "没有省份标记的资料才能当通用结论用。\n" % (_ps, _ps))
+
+    source_rule = ""
+    if _has_training:
+        source_rule = (
+            "\n【来源层级】带「%s」的是公开培训资料，不是官方政策或录取目录。"
+            "涉及院校/专业选考要求、体检受限、退档、录取规则时，必须写成条件句，并逐句标明"
+            "「通用培训资料口径（非官方），仅供参考，需逐校查当年招生专业目录和章程」，"
+            "同时提示「具体以目标院校当年招生专业目录/章程、体检结论及官方通知为准」；"
+            "不得写成确定结论或给出确定排序；对外只称「%s」，不得出现内部课程名。"
+            "\n" % (TRAINING_LABEL, TRAINING_LABEL))
+    state_rule = (
+        "\n【个人选科状态】家长未自述选科进度时，禁止断言「选科早已定下」「已经选定」"
+        "「现在正是定选科/选科窗口」；只能写条件分支或先问一个澄清问题，"
+        "一般背景必须注明「具体以学校当年安排为准」。\n")
 
     # 本轮有没有真正的大典条目（带定义与任务原文的那种）。只在职业题上关键：
     # 没有大典条目时，参考资料里顺带出现的职业编码就成了唯一的「像依据的东西」，
@@ -584,7 +630,8 @@ def build_messages(question, agent, child, slots, evidence, gate, kind, intent=N
     ref_rule = ""
     if evidence:
         legend = "；".join(
-            "[%s] %s" % (e.get("id"), str(e.get("title") or "")[:40]) for e in evidence[:15]
+            "[%s] %s" % (e.get("id"), clean_internal_words(str(e.get("title") or ""))[:40])
+            for e in evidence[:15]
         )
         ref_rule = (
             "\n【引用编号】本次能引的编号只有这些：%s。\n"
@@ -687,7 +734,7 @@ def build_messages(question, agent, child, slots, evidence, gate, kind, intent=N
 19. 解释固定班与走班时，固定班写「行政班建制：教室、同学、课程相对固定」，走班写「学科教室固定、学生按选科跨教室流动」，不要只说「走班流动」。
 {career_rule}
 21. 选科组合「如何选择」类问题要给框架与取舍、不替家长一锤定音：先按「明确站队」给一个参考组合作为默认建议（写清理由与适用条件），同时必须给出该组合的代价、替代方案与各组合的适配差异，并在收口处点明「最终应结合孩子的学科强弱、兴趣特质与升学目标，在可选组合里自主挑选适配度最高的那一种」。不要只给唯一答案而不讲取舍，也不要写成「因人而异、取决于」式的空话，更不要替家长把最终选择拍死。
-{intent_block}{mode_block}{note_block}{gate_rule}{cover_rule}{evidence_state_rule}{scope_rule}{no_occ_rule}{ref_rule}{adm_rule}{medical_rule}{expert_rule}
+{intent_block}{mode_block}{note_block}{gate_rule}{cover_rule}{evidence_state_rule}{scope_rule}{source_rule}{state_rule}{no_occ_rule}{ref_rule}{adm_rule}{medical_rule}{expert_rule}
 【孩子档案】
 {brief}
 
@@ -708,6 +755,8 @@ def build_messages(question, agent, child, slots, evidence, gate, kind, intent=N
         cover_rule=cover_rule,
         evidence_state_rule=evidence_state_rule,
         scope_rule=scope_rule,
+        source_rule=source_rule,
+        state_rule=state_rule,
         no_occ_rule=no_occ_rule,
         ref_rule=ref_rule,
         adm_rule=adm_rule,

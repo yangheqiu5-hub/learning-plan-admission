@@ -132,7 +132,8 @@ class OpenTrim:
     逗号/分号断成两句：只插一个句号，不删字、不改义。表格、列表、代码块等
     结构起笔不参与；没配 opening_max 的题型直接透传。
     """
-    _SKIP = "#|-*>0123456789`"
+    # 数字不是列表标记：年份/日期/分数开头的首句是普通正文（2028年…）。
+    _SKIP = "#|-*>`"
     # 断点后若紧跟这些词，说明后半句是前半句的续说/列举（「…组合：首选物理，再从…
     # 里选 2 门」），在此插句号会切出半句（2026-12-16 实测出现过
     # 「…有 6 种选科组合：首选物理。」这种截断）。宁可不断，交给 G-12 告警。
@@ -147,14 +148,32 @@ class OpenTrim:
         self.done = self.limit <= 0
         self.fired = False
 
+    @staticmethod
+    def _struct_state(head):
+        """True=真结构块（标题/列表/引用/围栏/加粗）跳过；None=前缀未收全，等待。"""
+        if not head:
+            return None
+        if head.startswith("**") or re.match(r"^#{1,6}\s", head) or head.startswith("```"):
+            return True
+        if re.match(r"^[-*+>]\s", head):
+            return True
+        if re.match(r"^\d+[.、)）]\s", head):
+            return True
+        if re.fullmatch(r"#{1,6}|[-*+>]|`{1,2}|\d+[.、)）]?", head):
+            return None
+        return False
+
     def feed(self, piece):
         if self.done or not piece:
             return piece or ""
         self.buf += piece
         head = self.buf.lstrip()
-        if head and (head[0] in self._SKIP or head.startswith("**")):
+        _st = self._struct_state(head)
+        if _st is True:
             out, self.buf, self.done = self.buf, "", True
             return out
+        if _st is None and len(head) < 8:
+            return ""
         m = re.search(r"[。！？\n]", self.buf)
         if not m and len(self.buf) <= self.limit * 3:
             return ""
@@ -665,19 +684,40 @@ def _policy_need(question, evidence, cfg=None):
 # （中等生选科策略/组合推荐/冲稳保梯度）不含这些强标记，不会误触发。
 # 不用裸「时间」「调整」——「缺时间安排建议」「缺调整心态方法」会误伤。
 _PARTIAL_OFFICIAL_WORDS = ("官方", "规定", "报名", "补报", "截止", "时间节点", "锁科",
-                          "专业受限", "体检结论")
+                          "专业受限", "体检结论", "体检受限", "退档")
+_HIGH_RISK_Q_WORDS = ("色弱", "色盲", "体检", "退档", "专业受限", "不能录取", "不宜就读")
+_HIGH_RISK_MISS_WORDS = ("规则", "规定", "要求", "受限", "退档", "体检", "条件", "限制", "政策", "细则")
+_OFFICIAL_GAP_MAP = {
+    "time": "时间节点", "official": "官方政策", "official_policy": "官方政策",
+    "medical": "体检受限", "body": "体检受限", "selection": "选科要求",
+    "major": "专业受限", "admission": "录取规则",
+}
 
 
-def _partial_official_gap(pk):
-    """挑证 partial 且缺项是官方硬事实 → 返回缺项文本，否则空串（W-14 判据）。"""
-    if (pk or {}).get("mode") != "model":
+def _partial_official_gap(pk, question=""):
+    """挑证 partial 且缺项是官方硬事实 → 返回缺项文本，否则空串（W-14 判据）。
+
+    ADR-0100：优先认 E-08 的结构化 official_gap；模型漏字段时退回关键词，
+    并对高风险政策意图（色弱/体检/退档/专业受限）+ 政策类缺项做确定性兜底。
+    """
+    pk = pk or {}
+    if pk.get("mode") != "model":
         return ""
-    if str((pk or {}).get("answerable") or "") != "partial":
+    if str(pk.get("answerable") or "") != "partial":
         return ""
-    miss = str((pk or {}).get("ans_missing") or "")
+    miss = str(pk.get("ans_missing") or "")
+    og = pk.get("official_gap") or pk.get("official_gaps") or pk.get("gap_kind") or ""
+    if isinstance(og, (list, tuple)):
+        og = "、".join(str(x) for x in og if x)
+    og = _OFFICIAL_GAP_MAP.get(str(og).strip().lower(), str(og).strip())
+    if og.lower() not in ("", "none", "no", "null", "无", "没有", "不涉及", "无缺口"):
+        return qclog.brief((og + " " + miss).strip(), 80)
     for w in _PARTIAL_OFFICIAL_WORDS:
         if w and w in miss:
             return miss
+    q = str(question or "")
+    if any(w in q for w in _HIGH_RISK_Q_WORDS) and any(w in miss for w in _HIGH_RISK_MISS_WORDS):
+        return miss
     return ""
 
 
@@ -691,16 +731,26 @@ _WEB_GAP_ADJUST_ACTS = ("调整", "改选", "改科", "换科", "变更", "退�
 _WEB_GAP_SUBJECT = ("选科", "选考")
 _WEB_GAP_BODY_TOPIC = ("体检", "色弱", "色盲", "视力", "身体条件", "指导意见",
                        "不宜就读", "不予录取")
-_WEB_GAP_LIMIT = ("受限", "专业", "限制", "不宜就读", "不予录取", "录取")
+_WEB_GAP_LIMIT = ("受限", "专业受限", "不能录取", "不予录取", "不得录取", "不宜就读", "退档", "限制")
+_WEB_GAP_STOP = ("本省官方", "官方原文", "官方文件", "官方", "本省", "文件", "规定", "通知",
+                 "细则", "政策", "要求", "规则", "相关", "具体", "对应", "内容", "说明",
+                 "材料", "信息", "条款", "原文", "最新", "相应", "部分", "方面", "以及",
+                 "与", "和", "及", "或", "的", "等")
 
 
 def _web_gap_filled(ans_missing, web_items):
-    """W-14 联网结果是否覆盖缺项：True 覆盖 / False 明确没覆盖 / None 判断不稳。"""
+    """W-14 官方层校验：True 覆盖 / False 未覆盖（必记 W-15）/ None 非官方缺口。
+
+    ADR-0100：缺口要求官方时，只看 tier=official 的条目；official 层为 0、
+    或官方条目未同时覆盖主题与条件/时间，一律 False，不再退回 True/None。
+    """
     miss = str(ans_missing or "")
-    texts = ["%s\n%s" % ((it or {}).get("title") or "", (it or {}).get("content") or "")
-             for it in (web_items or [])]
-    if not miss or not texts:
+    if not miss:
         return None
+    official = [it for it in (web_items or [])
+                if (it or {}).get("tier") == "official" or (it or {}).get("official") is True]
+    texts = ["%s\n%s" % ((it or {}).get("title") or "", (it or {}).get("content") or "")
+             for it in official]
 
     def _has(words, text):
         return any(w in text for w in words)
@@ -708,30 +758,43 @@ def _web_gap_filled(ans_missing, web_items):
     def _both(a_words, b_words):
         return any(_has(a_words, t) and _has(b_words, t) for t in texts)
 
+    category = None
     if any(w in miss for w in _WEB_GAP_SUBJECT):
         if any(w in miss for w in _WEB_GAP_TIME_NEED):
-            if _both(_WEB_GAP_SUBJECT, _WEB_GAP_TIME_ANCHORS):
-                return True
-            if any(_has(_WEB_GAP_TIME_ANCHORS, t) for t in texts):
-                return None
-            return False
-        if any(w in miss for w in _WEB_GAP_ADJUST):
-            if _both(_WEB_GAP_SUBJECT, _WEB_GAP_ADJUST_ACTS):
-                return True
-            if any(_has(_WEB_GAP_SUBJECT, t) or _has(_WEB_GAP_ADJUST_ACTS, t) for t in texts):
-                return None
-            return False
-        if _both(_WEB_GAP_SUBJECT, ("规定", "政策", "办法", "通知", "意见", "方案")):
-            return True
-        return None
-
-    if "受限" in miss or "细则" in miss:
-        if _both(_WEB_GAP_BODY_TOPIC, _WEB_GAP_LIMIT):
-            return True
-        if any(_has(_WEB_GAP_BODY_TOPIC, t) for t in texts):
-            return None
+            category = (_WEB_GAP_SUBJECT, _WEB_GAP_TIME_ANCHORS)
+        elif any(w in miss for w in _WEB_GAP_ADJUST):
+            category = (_WEB_GAP_SUBJECT, _WEB_GAP_ADJUST_ACTS)
+        elif any(w in miss for w in ("规定", "政策", "办法", "通知", "意见", "方案")):
+            category = (_WEB_GAP_SUBJECT, ("规定", "政策", "办法", "通知", "意见", "方案"))
+    if category is None and any(w in miss for w in (
+            _WEB_GAP_BODY_TOPIC + ("受限", "退档", "专业受限"))):
+        category = (_WEB_GAP_BODY_TOPIC, _WEB_GAP_LIMIT)
+    if not texts:
         return False
-    return None
+    if category is not None:
+        return bool(_both(category[0], category[1]))
+    # ADR-0100：未知类别（如「广东本省官方文件与赋分细则」）不再返回 None；
+    # 从缺项抽省份 + 主题词，官方文本必须逐项覆盖，覆盖不足一律 False → W-15。
+    # 只认官方层：未标注/非官方结果即使讲了同一主题也不算补上。
+    tokens = []
+    rem = str(ans_missing or "")
+    try:
+        for p in websearch._provinces_in(miss):
+            if p and p not in tokens:
+                tokens.append(str(p))
+            rem = rem.replace(str(p), " ")
+    except Exception:
+        pass
+    for w in sorted(_WEB_GAP_STOP, key=len, reverse=True):
+        rem = rem.replace(w, " ")
+    rem = re.sub(r"[\s，,。；;、：:（）()【】\[\]“”\"'《》?？!！]+", " ", rem)
+    for x in rem.split():
+        if len(x) >= 2 and x not in tokens:
+            tokens.append(x)
+    if not tokens:
+        return False
+    blob = "\n".join(texts).lower()
+    return all(tok.lower() in blob for tok in tokens)
 
 
 # ── ADR-0099 阶段二：届别护栏 G-19 ─────────────────────────────────
@@ -1332,7 +1395,7 @@ class Handler(BaseHTTPRequestHandler):
             raise
 
     def _chat_split(self, cfg, rid, qid, question, child_for_prompt, split_in,
-                    evidence, t_gen):
+                    evidence, t_gen, coverage=None):
         """通用入口多维度拆分生成（ADR-0085）：每路子答案独立生成 → 汇总组装
         → 保真校验（缺 → 重试一次 → 仍缺原样拼接）→ 12 字/帧伪流式推送。
 
@@ -1486,6 +1549,12 @@ class Handler(BaseHTTPRequestHandler):
         if nfix:
             out_text.append(nfix)
             self._sse_send({"t": nfix})
+        _fin, _finfo = answer_gate.finalize_answer(
+            question, "".join(out_text), evidence or [], "",
+            (coverage or {}).get("answer_gate"), child_for_prompt, rid=rid)
+        if _fin != "".join(out_text):
+            out_text[:] = [_fin]
+            self._sse_send({"set": _fin})
         self._sse_send({"done": True})
         LOG.info("[%s] G-10 生成完成 | 首字=%s | 总耗时=%.1fs | 输出=%d字", rid,
                  ("%.1fs" % first_at) if first_at else "-",
@@ -1874,6 +1943,13 @@ class Handler(BaseHTTPRequestHandler):
             if tail:
                 out.append(tail)
                 self._sse_send({"t": tail})
+            _fin, _finfo = answer_gate.finalize_answer(
+                question, "".join(out), evidence, note,
+                (coverage or {}).get("answer_gate"), child_for_prompt, rid=rid,
+                context=json.dumps(data.get("session_context") or {}, ensure_ascii=False))
+            if _fin != "".join(out):
+                out[:] = [_fin]
+                self._sse_send({"set": _fin})
             self._sse_send({"done": True, "consult_closed": closed})
             LOG.info("[%s] C-02 问诊轮完成 | 首字=%s | 耗时=%.1fs | 输出=%d字 | 收口=%s",
                      rid, ("%.1fs" % first_at) if first_at else "-",
@@ -2257,7 +2333,7 @@ class Handler(BaseHTTPRequestHandler):
                          rid, entry_id, _rag_gate or "-", search_query[:60], rag_query[:60])
             evidence, ev_src, coverage, pool = rag_search(
                 rag_query, cfg, rid, top_k=pool_top_k, per_doc_cap=per_doc_cap,
-                agent=agent["id"])
+                agent=agent["id"], target_mode=question_mode(search_query, child))
             # ADR-0068：问某省时剔掉「标题属于别的省」的本地资料（如问河北却混进
             # 「1.1 北京的制度定性」）。放在 put_evidence 之前，缓存里也不留他省段。
             evidence, _prov_dropped = _filter_evidence_by_province(evidence, search_query, rid)
@@ -2270,7 +2346,8 @@ class Handler(BaseHTTPRequestHandler):
             # ADR-0088 E-14：制度口径。语料 frontmatter 的「适用范围」在这里落地：
             # ① 3+1+2 下不存在的组合行（物理+历史并选）直接删掉，② 每条证据补 scope，
             # 供提示词标注「北京口径、外省仅参照」。不动数字口径（那是口径标注的事）。
-            evidence, _scope_info = answer_gate.apply_scope(evidence, search_query, rid)
+            evidence, _scope_info = answer_gate.apply_scope(
+                evidence, question or search_query, rid, child=child)   # ADR-0100 E-14：制度由题面/单省/档案判定
             put_evidence(qid, evidence, ev_src, coverage, pool)
             LOG.info("[%s] E-04 候选池 %d 段（单文档≤%d 段）", rid, len(pool), per_doc_cap)
             # 职业字典：确定性查询，不走向量。命中就把大典原文顶到 [1]，
@@ -2483,6 +2560,7 @@ class Handler(BaseHTTPRequestHandler):
             llm_zero = (fp.get("llm_mode") == "fallback"
                         and str(fp.get("reason") or "").startswith("挑选 0 份"))
             pk = coverage.get("pick") or {}
+            _pgap_ctx = _partial_official_gap(pk, question or search_query)
             ans_no = (pk.get("mode") == "model" and pk.get("answerable") == "no")
             # W-08 标记：挑证不可信/没料 + 非政策题 → 证据降为仅背景（ADR-0073
             # 遗留收口，2026-12-10）；answer_note 拼装段消费
@@ -2529,7 +2607,7 @@ class Handler(BaseHTTPRequestHandler):
                     LOG.info("[%s] W-01 联网背景=%s | 学段=%s | 查询=%s",
                              rid, _bg, _span or "-", str(web_query or "")[:60])
             elif ((cfg.get("web_search") or {}).get("on_answer_partial", True)
-                  and _partial_official_gap(pk)):
+                  and _pgap_ctx):
                 # W-14 官方硬事实缺口（ADR-0098，2026-12-22）：挑证判 partial 且缺项是
                 # 官方硬事实（时间节点/规定/报名/补报/截止/锁科）→ 定向官方域补一轮。
                 # 「什么时候定选科最合适」「中途还能调整选科吗」的缺项就是这个，旧触发链
@@ -2537,7 +2615,7 @@ class Handler(BaseHTTPRequestHandler):
                 # 只认缺项文本，不叠 _policy_need（评审实测 ③④ 的 _policy_need 恒 False）；
                 # 策略类 partial 的缺项不含强标记，不误触发。开关关闭回旧行为。
                 web_trig = "answer-partial"
-                _pgap = _partial_official_gap(pk)
+                _pgap = _pgap_ctx
                 trace.append({"code": "W-14",
                               "text": "挑证判部分可答，缺项涉官方硬事实 → 联网补官方来源（缺：%s）"
                                       % _pgap[:60]})
@@ -2671,23 +2749,38 @@ class Handler(BaseHTTPRequestHandler):
                     # ADR-0099：W-14 补搜回来是否真命中缺项（三态，宁漏勿误）。
                     # 只有明确 False 才记 W-15 + 软口径；不删证据、不改 E-08、不拒答。
                     if web_trig == "answer-partial":
-                        _wgf = _web_gap_filled(_partial_official_gap(pk), web_res)
+                        _wgf = _web_gap_filled(_pgap_ctx, web_res)
                         if _wgf is False:
                             _web_gap_note = (
-                                "已联网补搜但未找到能直接支撑该缺项的官方材料；"
-                                "如以下内容来自往届或经验，请说明仅供参考，具体以当年官方通知为准。"
+                                "【缺口声明·必须写进正文】目前可核实的公开资料暂缺对应官方原文，"
+                                "未找到能直接支撑该缺项的官方材料；以下相关部分依据通用培训资料（非官方）"
+                                "与公开信息，仅供参考，具体以当年官方通知为准。"
+                                "不得把非官方或往届口径写成官方规定。"
                             )
                             trace.append({"code": "W-15",
-                                          "text": "官方缺口联网补搜未命中（缺：%s）→ 往届/经验口径仅作参考"
-                                                  % _partial_official_gap(pk)[:60]})
-                            LOG.info("[%s] W-15 官方缺口补搜未命中 | 缺=%s | 联网=%d 条均未同时覆盖主题与时间/受限条件",
-                                     rid, _partial_official_gap(pk)[:60], len(web_res))
+                                          "text": "官方缺口经官方层校验未覆盖（缺：%s）→ 必写缺口声明"
+                                                  % _pgap_ctx[:60]})
+                            LOG.info("[%s] W-15 官方缺口官方层未覆盖 | 缺=%s | 联网=%d 条（官方 %d）",
+                                     rid, _pgap_ctx[:60], len(web_res),
+                                     sum(1 for _it in web_res if _it.get("tier") == "official"))
                     # 证据缓存要带上 web 段：追问轮复用同一 qid 的证据列表
                     put_evidence(qid, evidence, ev_src, coverage, pool)
                 else:
                     trace.append({"code": "W-02", "text": "联网检索失败/空手，按原路径作答（触发=%s）" % web_trig})
                     LOG.warning("[%s] W-02 联网检索空手（触发=%s），保持覆盖=%s", rid, web_trig,
                                  coverage.get("status"))
+                    # ADR-0100：官方层为空也是“未覆盖”，partial 必记 W-15 并强制缺口声明。
+                    if (web_trig == "answer-partial"
+                            and _web_gap_filled(_pgap_ctx, []) is False):
+                        _web_gap_note = (
+                            "【缺口声明·必须写进正文】目前可核实的公开资料暂缺对应官方原文，"
+                            "未找到能直接支撑该缺项的官方材料；以下相关部分依据通用培训资料（非官方）"
+                            "与公开信息，仅供参考，具体以当年官方通知为准。"
+                            "不得把非官方或往届口径写成官方规定。"
+                        )
+                        trace.append({"code": "W-15",
+                                      "text": "官方缺口联网无官方结果（缺：%s）→ 必写缺口声明" % _pgap_ctx[:60]})
+                        LOG.info("[%s] W-15 官方缺口无官方结果 | 缺=%s", rid, _pgap_ctx[:60])
 
             # ── 定向检索（ADR-0053 详细规划链 / ADR-0056 直答预检）─────────
             # 详细规划轮：两轮查询全量（执行层 + 教材层）。
@@ -3236,7 +3329,7 @@ class Handler(BaseHTTPRequestHandler):
             _guard = _cohort_guard(
                 str((slots or {}).get("grade") or ""), school_year(), question,
                 evidence, None,
-                _partial_official_gap(pk) if web_trig == "answer-partial" else "",
+                _pgap_ctx if web_trig == "answer-partial" else "",
                 search_query=search_query)
             if _guard:
                 trace.append({"code": "G-19",
@@ -3257,6 +3350,18 @@ class Handler(BaseHTTPRequestHandler):
             # ADR-0099 阶段三收口：W-15 的软口径（不拒答、不改 E-08、不删证据）
             if _web_gap_note:
                 answer_note = (answer_note + "；" + _web_gap_note) if answer_note else _web_gap_note
+            # ADR-0100：把确定性校验结果交给生成侧做必写声明/旧届标注/制度与状态后验。
+            try:
+                coverage = dict(coverage or {})
+                coverage["answer_gate"] = {
+                    "mode": _scope_info.get("mode") or "",
+                    "mismatch_items": _scope_info.get("mismatch_items") or 0,
+                    "mismatches": _scope_info.get("mismatches") or [],
+                    "web_gap": ({"missing": _pgap_ctx} if _web_gap_note else {}),
+                    "cohort": _guard or {},
+                }
+            except Exception as _aud_exc:
+                LOG.warning("[%s] ADR-0100 审计元数据组装失败：%s", rid, str(_aud_exc)[:120])
 
             if ev_bg_note:
                 _bgseg = ("本题是教养/方法类问题，不需要官方知识或政策：【参考资料】只作背景理解，"
@@ -3487,7 +3592,8 @@ class Handler(BaseHTTPRequestHandler):
                     and llm_ready(cfg)):
                 try:
                     if self._chat_split(cfg, rid, (data.get("qid") or ""), question,
-                                        child_for_prompt, _split_in, evidence, t_gen):
+                                        child_for_prompt, _split_in, evidence, t_gen,
+                                        coverage=coverage):
                         return
                 except (BrokenPipeError, ConnectionResetError):
                     LOG.warning("[%s] G-11 客户端断开，生成中断（拆分链路）", rid)
@@ -3675,6 +3781,15 @@ class Handler(BaseHTTPRequestHandler):
                                 LOG.warning("[%s] G-18 要点补齐失败，正文不改（缺失已留痕）", rid)
                     except Exception as exc:
                         LOG.warning("[%s] G-18 要点校验异常：%s", rid, str(exc)[:160])
+                # ADR-0100：终稿确定性收口（内部词/制度隔离/状态条件化/必写声明/旧届标注）。
+                _fin, _finfo = answer_gate.finalize_answer(
+                    question, "".join(out_text), evidence, note,
+                    (coverage or {}).get("answer_gate"), child_for_prompt, rid=rid,
+                    context=json.dumps(data.get("session_context") or {}, ensure_ascii=False))
+                if _fin != "".join(out_text):
+                    out_text[:] = [_fin]
+                    out_chars[0] = len(_fin)
+                    self._sse_send({"set": _fin})
                 self._sse_send({"done": True})
                 LOG.info("[%s] G-10 生成完成 | 首字=%s | 总耗时=%.1fs | 输出=%d字",
                          rid, ("%.1fs" % first_at[0]) if first_at[0] else "-",
